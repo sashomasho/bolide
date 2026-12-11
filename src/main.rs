@@ -1299,7 +1299,7 @@ impl AppView {
                         .min_w_0()
                         .truncate()
                         .font_weight(if active {
-                            FontWeight::MEDIUM
+                            FontWeight::BOLD
                         } else {
                             FontWeight::NORMAL
                         })
