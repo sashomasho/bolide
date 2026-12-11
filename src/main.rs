@@ -1,0 +1,552 @@
+mod blitz_view;
+mod mail;
+mod notmuch_db;
+mod thread_list;
+
+use blitz_view::BlitzMailView;
+use clap::{Parser, ValueEnum};
+use gpui_kit::component::{
+    ActiveTheme, Sizable,
+    button::{Button, ButtonVariants},
+    text::TextView,
+    tooltip::Tooltip,
+};
+use gpui_kit::*;
+use mail::{ParsedEmail, load_email, sample_email};
+use std::path::PathBuf;
+use thread_list::{OpenThreadEvent, ThreadListView};
+
+actions!(mail_viewer, [Quit, BackToList]);
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "gpui-mail-viewer",
+    about = "Native-Wayland GPUI notmuch email client (Astroid-inspired) with Blitz HTML rendering"
+)]
+struct Cli {
+    /// Initial notmuch search query (used when not opening a single Maildir file)
+    #[arg(short, long, default_value = "tag:inbox")]
+    query: String,
+
+    /// Open a single Maildir file or folder directly instead of the notmuch thread list
+    #[arg(short, long)]
+    file: Option<PathBuf>,
+
+    /// Render the built-in rich HTML sample email directly
+    #[arg(long)]
+    sample: bool,
+
+    /// Initial message render mode
+    #[arg(long, value_enum, default_value_t = ViewMode::Blitz)]
+    mode: ViewMode,
+
+    /// Allow Blitz to load remote http(s) images and styles by default
+    #[arg(long)]
+    allow_remote_images: bool,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
+enum ViewMode {
+    Blitz,
+    Textview,
+    Both,
+}
+
+impl ViewMode {
+    fn shows_textview(self) -> bool {
+        matches!(self, ViewMode::Both | ViewMode::Textview)
+    }
+
+    fn shows_blitz(self) -> bool {
+        matches!(self, ViewMode::Both | ViewMode::Blitz)
+    }
+}
+
+/// Emitted when the user requests to return from a message back to the thread list.
+struct CloseMessageEvent;
+
+struct MailViewer {
+    focus_handle: FocusHandle,
+    email: ParsedEmail,
+    mode: ViewMode,
+    allow_remote_images: bool,
+    show_back: bool,
+    html: SharedString,
+    /// Only created for HTML emails (`email.had_html_part`); plain-text emails
+    /// render natively in GPUI `TextView` with zero Blitz overhead.
+    blitz: Option<Entity<BlitzMailView>>,
+}
+
+impl EventEmitter<CloseMessageEvent> for MailViewer {}
+
+impl Focusable for MailViewer {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl MailViewer {
+    fn new(
+        email: ParsedEmail,
+        mode: ViewMode,
+        allow_remote_images: bool,
+        show_back: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let html: SharedString = email.html.clone().into();
+        let (mode, blitz) = if email.had_html_part {
+            let blitz_html = email.html.clone();
+            let entity = cx.new(|cx| BlitzMailView::new(blitz_html, allow_remote_images, cx));
+            (mode, Some(entity))
+        } else {
+            (ViewMode::Textview, None)
+        };
+        let focus_handle = cx.focus_handle();
+        window.focus(&focus_handle, cx);
+
+        Self {
+            focus_handle,
+            email,
+            mode,
+            allow_remote_images,
+            show_back,
+            html,
+            blitz,
+        }
+    }
+
+    fn toggle_remote_images(&mut self, cx: &mut Context<Self>) {
+        self.allow_remote_images = !self.allow_remote_images;
+        let allow = self.allow_remote_images;
+        if let Some(blitz) = &self.blitz {
+            blitz.update(cx, |blitz, cx| {
+                blitz.set_allow_remote_images(allow, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    fn set_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
+        if self.mode == mode {
+            return;
+        }
+        self.mode = mode;
+        cx.notify();
+    }
+
+    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let border = theme.border;
+        let muted_fg = theme.muted_foreground;
+        let header_bg = theme.secondary;
+
+        let mode_btn = |id: &'static str, label: &'static str, target: ViewMode| {
+            let active = self.mode == target;
+            let btn = Button::new(id).small().label(label);
+            let btn = if active { btn.primary() } else { btn.outline() };
+            btn.on_click(cx.listener(move |this, _, _, cx| {
+                this.set_mode(target, cx);
+            }))
+        };
+
+        let mut row = div()
+            .flex()
+            .flex_row()
+            .items_start()
+            .justify_between()
+            .gap_4()
+            .px_4()
+            .py_3()
+            .bg(header_bg)
+            .border_b_1()
+            .border_color(border);
+
+        if self.show_back {
+            row = row.child(
+                Button::new("back-to-list")
+                    .small()
+                    .outline()
+                    .label("← Back")
+                    .on_click(cx.listener(|_this, _, _, cx| {
+                        cx.emit(CloseMessageEvent);
+                    })),
+            );
+        }
+
+        let mut row = row.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .min_w_0()
+                .flex_1()
+                .child(
+                    div()
+                        .text_base()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .truncate()
+                        .child(self.email.subject.clone()),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted_fg)
+                        .truncate()
+                        .child(format!(
+                            "From: {}  |  To: {}  |  Date: {}",
+                            self.email.from, self.email.to, self.email.date
+                        )),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted_fg)
+                        .truncate()
+                        .child(format!("Source: {}", self.email.source_label)),
+                ),
+        );
+
+        if self.blitz.is_some() {
+            row = row.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .flex_shrink_0()
+                    .child({
+                        let label = if self.allow_remote_images {
+                            "Remote Images: On"
+                        } else {
+                            "Load Remote Images"
+                        };
+                        let btn = Button::new("toggle-remote-images").small().label(label);
+                        let btn = if self.allow_remote_images {
+                            btn.primary()
+                        } else {
+                            btn.outline()
+                        };
+                        btn.on_click(cx.listener(|this, _, _, cx| {
+                            this.toggle_remote_images(cx);
+                        }))
+                    })
+                    .child(mode_btn("mode-blitz", "Blitz", ViewMode::Blitz))
+                    .child(mode_btn("mode-textview", "TextView", ViewMode::Textview))
+                    .child(mode_btn("mode-both", "Side-by-Side", ViewMode::Both)),
+            );
+        }
+
+        row
+    }
+
+    fn render_pane_title(title: &str, subtitle: &str, cx: &Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_3()
+            .py_1()
+            .bg(theme.muted)
+            .border_b_1()
+            .border_color(theme.border)
+            .text_xs()
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title.to_string()),
+            )
+            .child(
+                div()
+                    .text_color(theme.muted_foreground)
+                    .truncate()
+                    .child(subtitle.to_string()),
+            )
+    }
+}
+
+impl Render for MailViewer {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let border = theme.border;
+        let bg = theme.background;
+
+        let show_blitz = self.blitz.is_some() && self.mode.shows_blitz();
+        let show_textview = !show_blitz || self.mode.shows_textview();
+
+        let remote_label = if self.allow_remote_images {
+            "remote images allowed"
+        } else {
+            "remote images blocked"
+        };
+
+        let mut content = div()
+            .flex()
+            .flex_row()
+            .flex_1()
+            .min_h_0()
+            .size_full()
+            .overflow_hidden();
+
+        if show_textview {
+            let mut pane = div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .h_full()
+                .bg(bg);
+
+            if show_blitz {
+                pane = pane.border_r_1().border_color(border);
+            }
+
+            let (title, subtitle) = if self.email.had_html_part {
+                ("TextView", "gpui-component::TextView::html (native GPUI)")
+            } else {
+                ("Plain Text", "native GPUI TextView")
+            };
+
+            pane = pane
+                .child(Self::render_pane_title(title, subtitle, cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .p_4()
+                        .overflow_hidden()
+                        .child(
+                            TextView::html("mail-textview", self.html.clone())
+                                .scrollable(true)
+                                .selectable(true)
+                                .on_link_click(|url, _event, _window, cx| {
+                                    if url.starts_with("http://")
+                                        || url.starts_with("https://")
+                                        || url.starts_with("mailto:")
+                                    {
+                                        cx.open_url(url);
+                                    }
+                                })
+                                .link_tooltip(|url, window, cx| {
+                                    Tooltip::new(url.clone()).build(window, cx)
+                                }),
+                        ),
+                );
+
+            content = content.child(pane);
+        }
+
+        if let Some(blitz) = self.blitz.as_ref().filter(|_| show_blitz) {
+            let subtitle = format!("blitz-dom + vello_cpu (pure Rust) · {remote_label}");
+            let pane = div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .h_full()
+                .bg(bg)
+                .child(Self::render_pane_title("Blitz", &subtitle, cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .size_full()
+                        .overflow_hidden()
+                        .child(blitz.clone()),
+                );
+
+            content = content.child(pane);
+        }
+
+        div()
+            .track_focus(&self.focus_handle)
+            .key_context("MailViewer")
+            .on_action(cx.listener(|this, _: &BackToList, _, cx| {
+                if this.show_back {
+                    cx.emit(CloseMessageEvent);
+                }
+            }))
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(bg)
+            .text_color(theme.foreground)
+            .child(self.render_header(cx))
+            .child(content)
+    }
+}
+
+/// Top-level Astroid-style workspace: shows the notmuch `ThreadListView`, and
+/// switches into `MailViewer` when the user opens a thread (Esc / q returns).
+struct AppView {
+    thread_list: Entity<ThreadListView>,
+    active_viewer: Option<Entity<MailViewer>>,
+    open_error: Option<String>,
+    default_mode: ViewMode,
+    allow_remote_images: bool,
+    _list_sub: Subscription,
+    _viewer_sub: Option<Subscription>,
+}
+
+impl AppView {
+    fn new(
+        initial_query: String,
+        default_mode: ViewMode,
+        allow_remote_images: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let thread_list = cx.new(|cx| ThreadListView::new(initial_query, window, cx));
+
+        let list_sub = cx.subscribe_in(
+            &thread_list,
+            window,
+            |this, _list, event: &OpenThreadEvent, window, cx| {
+                this.open_thread(&event.thread_id, window, cx);
+            },
+        );
+
+        Self {
+            thread_list,
+            active_viewer: None,
+            open_error: None,
+            default_mode,
+            allow_remote_images,
+            _list_sub: list_sub,
+            _viewer_sub: None,
+        }
+    }
+
+    fn open_thread(&mut self, thread_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match notmuch_db::newest_message_path(thread_id).and_then(|path| load_email(&path)) {
+            Ok(email) => {
+                let mode = self.default_mode;
+                let allow_remote = self.allow_remote_images;
+                let viewer =
+                    cx.new(|cx| MailViewer::new(email, mode, allow_remote, true, window, cx));
+                let sub = cx.subscribe_in(
+                    &viewer,
+                    window,
+                    |this, _viewer, _: &CloseMessageEvent, window, cx| {
+                        this.close_viewer(window, cx);
+                    },
+                );
+                self.active_viewer = Some(viewer);
+                self._viewer_sub = Some(sub);
+                self.open_error = None;
+            }
+            Err(err) => {
+                self.open_error = Some(format!("Could not open thread {thread_id}: {err:#}"));
+            }
+        }
+        cx.notify();
+    }
+
+    fn close_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.active_viewer = None;
+        self._viewer_sub = None;
+        self.thread_list.update(cx, |list, cx| {
+            list.focus_list(window, cx);
+        });
+        cx.notify();
+    }
+}
+
+impl Render for AppView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(viewer) = &self.active_viewer {
+            return div().size_full().child(viewer.clone()).into_any_element();
+        }
+
+        let theme = cx.theme();
+        let mut root = div().flex().flex_col().size_full();
+        if let Some(err) = &self.open_error {
+            root = root.child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .bg(theme.danger)
+                    .text_color(theme.danger_foreground)
+                    .text_xs()
+                    .child(err.clone()),
+            );
+        }
+        root.child(self.thread_list.clone()).into_any_element()
+    }
+}
+
+fn main() {
+    let cli = Cli::parse();
+    let mode = cli.mode;
+    let allow_remote_images = cli.allow_remote_images;
+
+    // Optional single-message mode (`--sample` or `--file <path>`).
+    let single_email = if cli.sample {
+        Some(sample_email())
+    } else if let Some(path) = &cli.file {
+        match load_email(path) {
+            Ok(email) => Some(email),
+            Err(err) => {
+                eprintln!("Error: {err:#}");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        None
+    };
+
+    let initial_query = cli.query;
+    let window_title = match &single_email {
+        Some(email) => format!("GPUI Mail — {}", email.subject),
+        None => format!("GPUI Notmuch — {initial_query}"),
+    };
+
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+
+            cx.on_action(|_: &Quit, cx| cx.quit());
+            cx.bind_keys([
+                KeyBinding::new("cmd-q", Quit, None),
+                KeyBinding::new("ctrl-q", Quit, None),
+                KeyBinding::new("cmd-c", blitz_view::CopySelection, Some("BlitzMailView")),
+                KeyBinding::new("ctrl-c", blitz_view::CopySelection, Some("BlitzMailView")),
+                KeyBinding::new("escape", BackToList, Some("MailViewer")),
+                KeyBinding::new("q", BackToList, Some("MailViewer")),
+            ]);
+            thread_list::bind_keys(cx);
+
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(1280.0), px(860.0)),
+                    cx,
+                ))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some(window_title.into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+
+            if let Some(email) = single_email {
+                gpui_kit::open_window(options, cx, move |window, cx| {
+                    cx.new(|cx| {
+                        MailViewer::new(email, mode, allow_remote_images, false, window, cx)
+                    })
+                })
+                .detach_and_log_err(cx);
+            } else {
+                gpui_kit::open_window(options, cx, move |window, cx| {
+                    cx.new(|cx| AppView::new(initial_query, mode, allow_remote_images, window, cx))
+                })
+                .detach_and_log_err(cx);
+            }
+        });
+}

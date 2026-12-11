@@ -1,0 +1,660 @@
+//! Astroid-inspired notmuch thread list with a query bar and virtualized rows.
+//!
+//! GPUI patterns illustrated in this module:
+//! - `Entity<InputState>` + `cx.subscribe` to react to `InputEvent::PressEnter`
+//! - `actions!` + `key_context("ThreadList")` so Vim/Astroid keys (`j`/`k`/`/`/`r`)
+//!   work on the list without interfering when typing in the query input
+//! - `cx.spawn` reading streaming search batches from a background thread
+//! - `uniform_list` + `cx.processor` + `UniformListScrollHandle` for 120 FPS
+//!   virtualized scrolling over tens of thousands of threads
+//! - `EventEmitter<OpenThreadEvent>` to decouple the list from the message viewer
+
+use crate::notmuch_db::{SearchEvent, ThreadRow, spawn_search};
+use gpui_kit::component::{
+    ActiveTheme, Sizable,
+    button::{Button, ButtonVariants},
+    input::{Input, InputEvent, InputState},
+};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
+
+actions!(
+    thread_list,
+    [
+        MoveDown,
+        MoveUp,
+        PageDown,
+        PageUp,
+        JumpTop,
+        JumpBottom,
+        FocusQuery,
+        EscapeQuery,
+        Refresh,
+        OpenSelected,
+    ]
+);
+
+/// Register keyboard shortcuts for the thread list.
+///
+/// Single-letter navigation keys are scoped to `Some("ThreadList")` so typing
+/// inside the query `Input` receives normal text input.
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("j", MoveDown, Some("ThreadList")),
+        KeyBinding::new("down", MoveDown, Some("ThreadList")),
+        KeyBinding::new("k", MoveUp, Some("ThreadList")),
+        KeyBinding::new("up", MoveUp, Some("ThreadList")),
+        KeyBinding::new("pagedown", PageDown, Some("ThreadList")),
+        KeyBinding::new("ctrl-d", PageDown, Some("ThreadList")),
+        KeyBinding::new("pageup", PageUp, Some("ThreadList")),
+        KeyBinding::new("ctrl-u", PageUp, Some("ThreadList")),
+        KeyBinding::new("home", JumpTop, Some("ThreadList")),
+        KeyBinding::new("g", JumpTop, Some("ThreadList")),
+        KeyBinding::new("end", JumpBottom, Some("ThreadList")),
+        KeyBinding::new("shift-g", JumpBottom, Some("ThreadList")),
+        KeyBinding::new("/", FocusQuery, Some("ThreadList")),
+        KeyBinding::new("ctrl-l", FocusQuery, Some("ThreadList")),
+        KeyBinding::new("cmd-l", FocusQuery, Some("ThreadList")),
+        KeyBinding::new("r", Refresh, Some("ThreadList")),
+        KeyBinding::new("enter", OpenSelected, Some("ThreadList")),
+        // Allow escaping from the query bar back to the thread list.
+        KeyBinding::new("escape", EscapeQuery, Some("QueryBar")),
+        KeyBinding::new("ctrl-l", FocusQuery, Some("QueryBar")),
+        KeyBinding::new("cmd-l", FocusQuery, Some("QueryBar")),
+    ]);
+}
+
+/// Emitted when the user opens a thread (`Enter` or double-click).
+#[derive(Clone, Debug)]
+pub struct OpenThreadEvent {
+    pub thread_id: String,
+}
+
+#[derive(Clone, Debug)]
+enum SearchStatus {
+    Searching { loaded: usize },
+    Done { count: usize, elapsed_ms: f64 },
+    Error(String),
+}
+
+pub struct ThreadListView {
+    focus_handle: FocusHandle,
+    query_input: Entity<InputState>,
+    _subscriptions: Vec<Subscription>,
+    active_query: String,
+    threads: Vec<ThreadRow>,
+    selected_index: usize,
+    scroll_handle: UniformListScrollHandle,
+    search_generation: Arc<AtomicU64>,
+    search_task: Option<Task<()>>,
+    status: SearchStatus,
+}
+
+impl EventEmitter<OpenThreadEvent> for ThreadListView {}
+
+impl Focusable for ThreadListView {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl ThreadListView {
+    pub fn new(initial_query: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let query_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Enter notmuch query (e.g. tag:inbox, from:alice, date:7d..)")
+                .default_value(initial_query.clone())
+        });
+
+        let sub = cx.subscribe_in(
+            &query_input,
+            window,
+            |this, _input, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.submit_query(window, cx);
+                }
+            },
+        );
+
+        let focus_handle = cx.focus_handle();
+        // Start with focus on the thread list so j/k/Enter work immediately.
+        window.focus(&focus_handle, cx);
+
+        let mut view = Self {
+            focus_handle,
+            query_input,
+            _subscriptions: vec![sub],
+            active_query: initial_query.clone(),
+            threads: Vec::new(),
+            selected_index: 0,
+            scroll_handle: UniformListScrollHandle::new(),
+            search_generation: Arc::new(AtomicU64::new(0)),
+            search_task: None,
+            status: SearchStatus::Searching { loaded: 0 },
+        };
+
+        view.start_search(initial_query, cx);
+        view
+    }
+
+    /// Focus the thread list (used when returning from a message view).
+    pub fn focus_list(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus_handle, cx);
+    }
+
+    fn submit_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let query = self.query_input.read(cx).value().to_string();
+        window.focus(&self.focus_handle, cx);
+        self.start_search(query, cx);
+    }
+
+    fn run_preset(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let q = query.to_string();
+        self.query_input.update(cx, |input, cx| {
+            input.set_value(q.clone(), window, cx);
+        });
+        window.focus(&self.focus_handle, cx);
+        self.start_search(q, cx);
+    }
+
+    fn start_search(&mut self, query: String, cx: &mut Context<Self>) {
+        let generation = self.search_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        self.active_query = query.clone();
+        self.threads.clear();
+        self.selected_index = 0;
+        self.status = SearchStatus::Searching { loaded: 0 };
+        self.scroll_handle.scroll_to_item(0, ScrollStrategy::Top);
+
+        let mut rx = spawn_search(query, generation, self.search_generation.clone());
+
+        // Dropping the previous Task cancels receiving from any earlier query.
+        self.search_task = Some(cx.spawn(async move |this, cx| {
+            while let Some(event) = rx.recv().await {
+                let keep_going = this
+                    .update(cx, |this, cx| {
+                        let current = this.search_generation.load(Ordering::Acquire);
+                        match event {
+                            SearchEvent::Batch {
+                                generation: g,
+                                threads,
+                            } if g == current => {
+                                this.threads.extend(threads);
+                                this.status = SearchStatus::Searching {
+                                    loaded: this.threads.len(),
+                                };
+                                cx.notify();
+                                true
+                            }
+                            SearchEvent::Finished {
+                                generation: g,
+                                count,
+                                elapsed_ms,
+                            } if g == current => {
+                                this.status = SearchStatus::Done { count, elapsed_ms };
+                                if !this.threads.is_empty()
+                                    && this.selected_index >= this.threads.len()
+                                {
+                                    this.selected_index = this.threads.len() - 1;
+                                }
+                                cx.notify();
+                                false
+                            }
+                            SearchEvent::Error {
+                                generation: g,
+                                message,
+                            } if g == current => {
+                                this.status = SearchStatus::Error(message);
+                                cx.notify();
+                                false
+                            }
+                            _ => false,
+                        }
+                    })
+                    .unwrap_or(false);
+
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
+
+        cx.notify();
+    }
+
+    fn select_index(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.threads.is_empty() {
+            self.selected_index = 0;
+            return;
+        }
+        let clamped = index.min(self.threads.len() - 1);
+        self.selected_index = clamped;
+        self.scroll_handle
+            .scroll_to_item(clamped, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    fn move_by(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.threads.is_empty() {
+            return;
+        }
+        let max = (self.threads.len() - 1) as isize;
+        let next = (self.selected_index as isize + delta).clamp(0, max) as usize;
+        self.select_index(next, cx);
+    }
+
+    fn open_thread_at(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(row) = self.threads.get(index) {
+            self.selected_index = index;
+            cx.emit(OpenThreadEvent {
+                thread_id: row.id.clone(),
+            });
+        }
+    }
+
+    fn focus_query_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input_focus = self.query_input.read(cx).focus_handle(cx);
+        window.focus(&input_focus, cx);
+        self.query_input.update(cx, |input, cx| {
+            input.select_all(window, cx);
+        });
+    }
+
+    fn render_query_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let border = theme.border;
+        let bg = theme.secondary;
+
+        let preset_btn = |id: &'static str, label: &'static str, query: &'static str| {
+            let active = self.active_query.trim() == query;
+            let btn = Button::new(id).small().label(label);
+            let btn = if active { btn.primary() } else { btn.outline() };
+            btn.on_click(cx.listener(move |this, _, window, cx| {
+                this.run_preset(query, window, cx);
+            }))
+        };
+
+        div()
+            .key_context("QueryBar")
+            .on_action(cx.listener(|this, _: &EscapeQuery, window, cx| {
+                window.focus(&this.focus_handle, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FocusQuery, window, cx| {
+                this.focus_query_bar(window, cx);
+            }))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .bg(bg)
+            .border_b_1()
+            .border_color(border)
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.muted_foreground)
+                    .child("Query:"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Input::new(&self.query_input).small().cleanable(true)),
+            )
+            .child(
+                Button::new("run-query")
+                    .small()
+                    .primary()
+                    .label("Search")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.submit_query(window, cx);
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .pl_2()
+                    .border_l_1()
+                    .border_color(border)
+                    .child(preset_btn("preset-inbox", "inbox", "tag:inbox"))
+                    .child(preset_btn("preset-unread", "unread", "tag:unread"))
+                    .child(preset_btn("preset-flagged", "flagged", "tag:flagged"))
+                    .child(preset_btn("preset-all", "all", "*")),
+            )
+    }
+
+    fn render_column_header(&self, cx: &Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .px_3()
+            .py_1()
+            .bg(theme.list_head)
+            .border_b_1()
+            .border_color(theme.border)
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme.muted_foreground)
+            .child(div().w(px(82.0)).text_right().child("Date"))
+            .child(div().w(px(46.0)).text_right().child("Msgs"))
+            .child(div().w(px(210.0)).child("Authors"))
+            .child(div().flex_1().min_w_0().child("Subject"))
+            .child(div().w(px(180.0)).text_right().child("Tags"))
+    }
+
+    fn render_row(
+        row: &ThreadRow,
+        ix: usize,
+        selected: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = cx.theme();
+        let row_bg = if selected {
+            theme.list_active
+        } else if ix % 2 == 1 {
+            theme.list_even
+        } else {
+            theme.background
+        };
+        let hover_bg = if selected {
+            theme.list_active
+        } else {
+            theme.list_hover
+        };
+
+        let weight = if row.unread {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::NORMAL
+        };
+        let fg = if row.unread {
+            theme.foreground
+        } else {
+            theme.muted_foreground
+        };
+        let count_text = if row.matched == row.total {
+            format!("({})", row.total)
+        } else {
+            format!("({}/{})", row.matched, row.total)
+        };
+
+        let mut tag_strip = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_end()
+            .gap_1()
+            .w(px(180.0))
+            .overflow_hidden()
+            .flex_shrink_0();
+
+        for tag in row.tags.iter().take(4) {
+            let (pill_bg, pill_fg) = tag_colors(tag, theme.is_dark());
+            tag_strip = tag_strip.child(
+                div()
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded_sm()
+                    .bg(pill_bg)
+                    .text_color(pill_fg)
+                    .text_xs()
+                    .child(tag.clone()),
+            );
+        }
+
+        div()
+            .id(("thread-row", ix))
+            .h(px(34.0))
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .px_3()
+            .bg(row_bg)
+            .border_b_1()
+            .border_color(theme.border.opacity(0.45))
+            .when(selected, |el| {
+                el.border_l_2().border_color(theme.list_active_border)
+            })
+            .hover(move |s| s.bg(hover_bg))
+            .cursor_pointer()
+            .text_sm()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    window.focus(&this.focus_handle, cx);
+                    this.select_index(ix, cx);
+                    if event.click_count >= 2 {
+                        this.open_thread_at(ix, cx);
+                    }
+                }),
+            )
+            .child(
+                div()
+                    .w(px(82.0))
+                    .flex_shrink_0()
+                    .text_right()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(row.date_label.clone()),
+            )
+            .child(
+                div()
+                    .w(px(46.0))
+                    .flex_shrink_0()
+                    .text_right()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(count_text),
+            )
+            .child(
+                div()
+                    .w(px(210.0))
+                    .flex_shrink_0()
+                    .truncate()
+                    .font_weight(weight)
+                    .text_color(fg)
+                    .child(row.authors.clone()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(weight)
+                    .text_color(theme.foreground)
+                    .child(row.subject.clone()),
+            )
+            .child(tag_strip)
+    }
+
+    fn render_status_bar(&self, cx: &Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (status_text, is_error) = match &self.status {
+            SearchStatus::Searching { loaded } => {
+                (format!("Searching `{}`… ({loaded} loaded)", self.active_query), false)
+            }
+            SearchStatus::Done { count, elapsed_ms } => (
+                format!(
+                    "{count} thread{} for `{}` ({elapsed_ms:.0} ms)",
+                    if *count == 1 { "" } else { "s" },
+                    self.active_query
+                ),
+                false,
+            ),
+            SearchStatus::Error(msg) => (format!("Error: {msg}"), true),
+        };
+
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_4()
+            .px_3()
+            .py_1()
+            .bg(theme.secondary)
+            .border_t_1()
+            .border_color(theme.border)
+            .text_xs()
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .text_color(if is_error {
+                        theme.danger
+                    } else {
+                        theme.muted_foreground
+                    })
+                    .child(status_text),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_color(theme.muted_foreground)
+                    .child("/ query  ·  j/k move  ·  Enter open  ·  r refresh  ·  Ctrl+Q quit"),
+            )
+    }
+}
+
+impl Render for ThreadListView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let count = self.threads.len();
+
+        let body: AnyElement = if count == 0 {
+            let empty_msg = match &self.status {
+                SearchStatus::Searching { .. } => "Searching notmuch database…".to_string(),
+                SearchStatus::Error(err) => err.clone(),
+                SearchStatus::Done { .. } => {
+                    format!("No threads matched `{}`.", self.active_query)
+                }
+            };
+            div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .p_6()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(empty_msg)
+                .into_any_element()
+        } else {
+            uniform_list(
+                "notmuch-thread-list",
+                count,
+                cx.processor(|this, range: std::ops::Range<usize>, _window, cx| {
+                    let selected = this.selected_index;
+                    range
+                        .filter_map(|ix| {
+                            this.threads
+                                .get(ix)
+                                .cloned()
+                                .map(|row| Self::render_row(&row, ix, ix == selected, cx))
+                        })
+                        .collect()
+                }),
+            )
+            .track_scroll(&self.scroll_handle)
+            .flex_1()
+            .size_full()
+            .into_any_element()
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .child(self.render_query_bar(cx))
+            .child(self.render_column_header(cx))
+            .child(
+                div()
+                    .id("thread-list-focus-scope")
+                    .track_focus(&self.focus_handle)
+                    .key_context("ThreadList")
+                    .on_action(cx.listener(|this, _: &MoveDown, _, cx| this.move_by(1, cx)))
+                    .on_action(cx.listener(|this, _: &MoveUp, _, cx| this.move_by(-1, cx)))
+                    .on_action(cx.listener(|this, _: &PageDown, _, cx| this.move_by(20, cx)))
+                    .on_action(cx.listener(|this, _: &PageUp, _, cx| this.move_by(-20, cx)))
+                    .on_action(cx.listener(|this, _: &JumpTop, _, cx| this.select_index(0, cx)))
+                    .on_action(cx.listener(|this, _: &JumpBottom, _, cx| {
+                        let last = this.threads.len().saturating_sub(1);
+                        this.select_index(last, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &FocusQuery, window, cx| {
+                        this.focus_query_bar(window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &Refresh, _, cx| {
+                        let q = this.active_query.clone();
+                        this.start_search(q, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &OpenSelected, _, cx| {
+                        this.open_thread_at(this.selected_index, cx);
+                    }))
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .child(body),
+            )
+            .child(self.render_status_bar(cx))
+    }
+}
+
+fn tag_colors(tag: &str, dark: bool) -> (Hsla, Hsla) {
+    match tag {
+        "unread" => {
+            if dark {
+                (hsla(217.0 / 360.0, 0.7, 0.30, 1.0), hsla(213.0 / 360.0, 0.9, 0.85, 1.0))
+            } else {
+                (hsla(214.0 / 360.0, 0.95, 0.91, 1.0), hsla(221.0 / 360.0, 0.83, 0.35, 1.0))
+            }
+        }
+        "flagged" => {
+            if dark {
+                (hsla(38.0 / 360.0, 0.7, 0.28, 1.0), hsla(45.0 / 360.0, 0.95, 0.80, 1.0))
+            } else {
+                (hsla(48.0 / 360.0, 0.96, 0.86, 1.0), hsla(28.0 / 360.0, 0.80, 0.30, 1.0))
+            }
+        }
+        "inbox" => {
+            if dark {
+                (hsla(152.0 / 360.0, 0.5, 0.24, 1.0), hsla(150.0 / 360.0, 0.75, 0.80, 1.0))
+            } else {
+                (hsla(149.0 / 360.0, 0.75, 0.90, 1.0), hsla(155.0 / 360.0, 0.70, 0.26, 1.0))
+            }
+        }
+        "attachment" => {
+            if dark {
+                (hsla(270.0 / 360.0, 0.45, 0.28, 1.0), hsla(270.0 / 360.0, 0.85, 0.85, 1.0))
+            } else {
+                (hsla(270.0 / 360.0, 0.85, 0.93, 1.0), hsla(271.0 / 360.0, 0.65, 0.35, 1.0))
+            }
+        }
+        _ => {
+            if dark {
+                (hsla(0.0, 0.0, 0.24, 1.0), hsla(0.0, 0.0, 0.80, 1.0))
+            } else {
+                (hsla(0.0, 0.0, 0.92, 1.0), hsla(0.0, 0.0, 0.32, 1.0))
+            }
+        }
+    }
+}

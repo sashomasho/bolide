@@ -1,0 +1,36 @@
+[package]
+name = "gpui-mail-viewer"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1"
+anyrender = "0.16"
+anyrender_vello_cpu = { version = "0.20", features = ["multithreading"] }
+atomic_refcell = "0.1"
+base64 = "0.22"
+blitz-dom = "=0.3.0-beta.7"
+blitz-html = "=0.3.0-beta.7"
+blitz-net = "=0.3.0-beta.7"
+blitz-paint = "=0.3.0-beta.7"
+blitz-traits = "=0.3.0-beta.7"
+clap = { version = "4", features = ["derive"] }
+cursor-icon = "1.2"
+gpui-kit = { version = "0.13", default-features = false, features = ["gpui-pre", "component", "assets", "web-threads"] }
+image = { version = "0.25", default-features = false }
+jiff = "0.2"
+keyboard-types = "0.8"
+mail-parser = "1.0"
+notmuch = "0.8.1"
+smallvec = "1"
+tokio = { version = "1", features = ["rt-multi-thread"] }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+strip = true
+lto = "thin"
