@@ -23,18 +23,26 @@ Build a pure-Rust, native-Wayland **notmuch** email client (Astroid-inspired) us
 - Editable GPUI `Input` query bar (`Enter` to search, `Esc` to return to list) + quick preset buttons (`inbox`, `unread`, `flagged`, `all`).
 - Virtualized `uniform_list` with Astroid-style columns (date, message count, authors, bold unread subject, colored tag pills) and scoped `key_context("ThreadList")` bindings (`/`, `Ctrl+L`, `j`/`k`/arrows, `PgUp`/`PgDn`, `g`/`G`, `r`, `Enter`).
 
-### Message Rendering (`src/blitz_view.rs`, `src/mail.rs`, `src/main.rs`)
-- **Plain-text emails (`!had_html_part`)**: rendered natively in GPUI `TextView` (no Blitz overhead), converting `>` reply quotes to `<blockquote>` and auto-linking `http(s)://` URLs with clickable browser open + native GPUI `Tooltip` on hover.
+### Message & Thread Views (`src/blitz_view.rs`, `src/thread_view.rs`, `src/mail.rs`, `src/main.rs`)
+- **Shared Blitz resources (`BlitzGlobals`)**: Single shared `tokio::Runtime` and `blitz_dom::FontContext` via GPUI `Global`.
+- **Plain-text emails (`!had_html_part`)**: rendered natively in GPUI `TextView` with persisted `Entity<TextViewState>`, converting `>` reply quotes to `<blockquote>` and auto-linking `http(s)://` URLs with clickable browser open + native GPUI `Tooltip` on hover.
 - **HTML emails (`had_html_part`)**: rendered via headless **Blitz** (`blitz-html` + `blitz-dom` + `blitz-paint` + `blitz-net` + multithreaded `anyrender_vello_cpu`) into `gpui::RenderImage` at exact `1:1` physical pixel sizing:
-  - Calls `self.renderer.reset()` before each paint (prevents frame stacking / crushed AA edges) and defers initial bounds updates via `window.defer` (prevents zoomed placeholder frames).
-  - Privacy-first remote image gating (`Load Remote Images` toggle), inline `cid:`/`data:` image resolution, clickable links, `#fragment` scrolling, dynamic cursor + bottom-left URL preview pill, drag-to-select text + `Ctrl+C`/`Cmd+C`.
+  - Supports both `FillViewport` (standalone) and `AutoHeight` (tiled vertical strips up to `1024px` tall, dropping GPU textures when collapsed).
+  - Calls `self.renderer.reset()` before each paint, `self.doc.clear_changes()` after `resolve_frame`, and tracks scroll origin without waking entities on scroll.
+  - Privacy-first remote image gating (`Load Remote Images` / `i`), inline `cid:`/`data:` image resolution, clickable links, `#fragment` scrolling, dynamic cursor + URL preview pill, drag-to-select text + `Ctrl+C`/`Cmd+C`.
+- **Multi-message Astroid-style `ThreadView`**:
+  - Loads full reply trees (`toplevel_messages()` + recursive `replies()` with depth indentation) from notmuch.
+  - Virtualized `gpui::list` (`ListState`) + `Scrollbar::vertical` with automatic re-measurement on expand/collapse, async HTML parse, Blitz height updates, and zoom changes.
+  - Auto-expands unread messages (or newest if all read); collapsed cards stay pure GPUI with zero Blitz/Maildir cost; per-message Blitz ↔ TextView toggle (`H`).
+
+### Keyboard Navigation & Zoom (`src/keymap.rs`, `src/zoom.rs`)
+- Centralized Astroid/`notmuch-tauri` actions and context-scoped keybindings (`ThreadList`, `QueryBar`, `ThreadView`, `BlitzMailView`, `HelpOverlay`), including multi-key `"g g"`, `Tab`/`Shift+Tab` unread jumps, `n`/`p` message focus, `o`/`O` expand/collapse, `J`/`K` next/prev thread, and `?` shortcuts overlay.
+- Application-wide zoom (`Ctrl++`/`Ctrl+=`, `Ctrl+-`, `Ctrl+0`, `--zoom <factor>`, clickable status bar zoom indicator) scaling GPUI `rem_size`, `Theme` font sizes, `rems`-based layouts, and Blitz `Viewport::zoom` + hit-testing in lockstep.
 
 ## Next Steps
-1. **Shared Blitz resources (`Global`)**: Share one `tokio::Runtime` and one `parley::FontContext` across all `BlitzMailView` instances so multi-message threads open instantaneously.
-2. **Multi-message Astroid-style `ThreadView`**:
-   - Load all messages in a thread from notmuch (with tags, headers, snippet, read/unread state).
-   - Stack messages inside a single GPUI scroll view with expand/collapse (auto-expanding unread messages, or the latest message if all are read; collapsed cards in pure GPUI with zero Blitz cost).
-   - Auto-height Blitz rendering (tiled vertical strips for tall emails) so there are no nested scrollbars inside a thread.
-3. **Tagging & multi-query tabs** (future):
-   - Astroid tag actions (`a` archive, `u` toggle unread, `f` flag, `+`/`-` tag prompt) using `open_rw()` + live list updates.
-   - Multi-tab workspace (`TabBar`) for multiple simultaneous queries and open threads.
+1. **Tagging & mutations**:
+   - Astroid tag actions (`a` archive, `N` toggle unread, `*` flag, `l` tag editor, `u` undo) using `notmuch::Database::open_rw()` + live list/thread updates.
+2. **Multi-query / multi-thread tabs**:
+   - Workspace `TabBar` for keeping multiple search queries and open threads side-by-side (`Ctrl+t`, `Ctrl+w`, `gt`/`gT`).
+3. **Config file**:
+   - Optional TOML config (default query, zoom, theme, keybinding overrides matching `notmuch-tauri`).

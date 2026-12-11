@@ -1,9 +1,12 @@
 mod blitz_view;
+mod keymap;
 mod mail;
 mod notmuch_db;
 mod thread_list;
+mod thread_view;
+mod zoom;
 
-use blitz_view::BlitzMailView;
+use blitz_view::{BlitzMailView, BlitzSizing};
 use clap::{Parser, ValueEnum};
 use gpui_kit::component::{
     ActiveTheme, Sizable,
@@ -12,11 +15,14 @@ use gpui_kit::component::{
     tooltip::Tooltip,
 };
 use gpui_kit::*;
+use keymap::{DismissOverlay, HELP_SECTIONS, Quit, ToggleHelp, ZoomIn, ZoomOut, ZoomReset};
 use mail::{ParsedEmail, load_email, sample_email};
 use std::path::PathBuf;
 use thread_list::{OpenThreadEvent, ThreadListView};
+use thread_view::{ThreadView, ThreadViewEvent};
+use zoom::{AppZoom, ZOOM_STEP};
 
-actions!(mail_viewer, [Quit, BackToList]);
+actions!(mail_viewer, [BackToList]);
 
 #[derive(Parser, Debug)]
 #[command(
@@ -43,6 +49,10 @@ struct Cli {
     /// Allow Blitz to load remote http(s) images and styles by default
     #[arg(long)]
     allow_remote_images: bool,
+
+    /// Initial application zoom factor (e.g. 1.2 for 120%, clamped to 0.6..=2.5)
+    #[arg(long, default_value_t = 1.0)]
+    zoom: f32,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
@@ -97,7 +107,14 @@ impl MailViewer {
         let html: SharedString = email.html.clone().into();
         let (mode, blitz) = if email.had_html_part {
             let blitz_html = email.html.clone();
-            let entity = cx.new(|cx| BlitzMailView::new(blitz_html, allow_remote_images, cx));
+            let entity = cx.new(|cx| {
+                BlitzMailView::new(
+                    blitz_html,
+                    allow_remote_images,
+                    BlitzSizing::FillViewport,
+                    cx,
+                )
+            });
             (mode, Some(entity))
         } else {
             (ViewMode::Textview, None)
@@ -133,6 +150,19 @@ impl MailViewer {
         }
         self.mode = mode;
         cx.notify();
+    }
+
+    fn change_zoom(&mut self, delta: Option<f32>, window: &mut Window, cx: &mut Context<Self>) {
+        let changed = match delta {
+            Some(d) => AppZoom::step(d, window, cx),
+            None => AppZoom::reset(window, cx),
+        };
+        if changed {
+            if let Some(blitz) = &self.blitz {
+                blitz.update(cx, |_, cx| cx.notify());
+            }
+            cx.notify();
+        }
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -371,6 +401,15 @@ impl Render for MailViewer {
                     cx.emit(CloseMessageEvent);
                 }
             }))
+            .on_action(cx.listener(|this, _: &ZoomIn, window, cx| {
+                this.change_zoom(Some(ZOOM_STEP), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomOut, window, cx| {
+                this.change_zoom(Some(-ZOOM_STEP), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomReset, window, cx| {
+                this.change_zoom(None, window, cx);
+            }))
             .flex()
             .flex_col()
             .size_full()
@@ -382,15 +421,17 @@ impl Render for MailViewer {
 }
 
 /// Top-level Astroid-style workspace: shows the notmuch `ThreadListView`, and
-/// switches into `MailViewer` when the user opens a thread (Esc / q returns).
+/// switches into a multi-message `ThreadView` when the user opens a thread.
 struct AppView {
     thread_list: Entity<ThreadListView>,
-    active_viewer: Option<Entity<MailViewer>>,
+    active_thread: Option<Entity<ThreadView>>,
+    help_open: bool,
+    help_focus: FocusHandle,
     open_error: Option<String>,
-    default_mode: ViewMode,
+    default_use_textview: bool,
     allow_remote_images: bool,
     _list_sub: Subscription,
-    _viewer_sub: Option<Subscription>,
+    _thread_sub: Option<Subscription>,
 }
 
 impl AppView {
@@ -413,31 +454,40 @@ impl AppView {
 
         Self {
             thread_list,
-            active_viewer: None,
+            active_thread: None,
+            help_open: false,
+            help_focus: cx.focus_handle(),
             open_error: None,
-            default_mode,
+            default_use_textview: default_mode == ViewMode::Textview,
             allow_remote_images,
             _list_sub: list_sub,
-            _viewer_sub: None,
+            _thread_sub: None,
         }
     }
 
     fn open_thread(&mut self, thread_id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        match notmuch_db::newest_message_path(thread_id).and_then(|path| load_email(&path)) {
-            Ok(email) => {
-                let mode = self.default_mode;
+        match notmuch_db::load_thread_messages(thread_id) {
+            Ok(detail) => {
                 let allow_remote = self.allow_remote_images;
-                let viewer =
-                    cx.new(|cx| MailViewer::new(email, mode, allow_remote, true, window, cx));
+                let use_tv = self.default_use_textview;
+                let view = cx.new(|cx| ThreadView::new(detail, allow_remote, use_tv, window, cx));
                 let sub = cx.subscribe_in(
-                    &viewer,
+                    &view,
                     window,
-                    |this, _viewer, _: &CloseMessageEvent, window, cx| {
-                        this.close_viewer(window, cx);
+                    |this, _view, event: &ThreadViewEvent, window, cx| match event {
+                        ThreadViewEvent::Close => this.close_thread(window, cx),
+                        ThreadViewEvent::StepThread(delta) => {
+                            let next_id = this
+                                .thread_list
+                                .update(cx, |list, cx| list.step_and_get_thread_id(*delta, cx));
+                            if let Some(id) = next_id {
+                                this.open_thread(&id, window, cx);
+                            }
+                        }
                     },
                 );
-                self.active_viewer = Some(viewer);
-                self._viewer_sub = Some(sub);
+                self.active_thread = Some(view);
+                self._thread_sub = Some(sub);
                 self.open_error = None;
             }
             Err(err) => {
@@ -447,36 +497,207 @@ impl AppView {
         cx.notify();
     }
 
-    fn close_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.active_viewer = None;
-        self._viewer_sub = None;
+    fn close_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.active_thread = None;
+        self._thread_sub = None;
         self.thread_list.update(cx, |list, cx| {
             list.focus_list(window, cx);
         });
         cx.notify();
     }
+
+    fn open_help(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.help_open = true;
+        window.focus(&self.help_focus, cx);
+        cx.notify();
+    }
+
+    fn close_help(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.help_open {
+            return;
+        }
+        self.help_open = false;
+        if let Some(thread) = &self.active_thread {
+            thread.update(cx, |t, cx| t.focus_thread(window, cx));
+        } else {
+            self.thread_list
+                .update(cx, |list, cx| list.focus_list(window, cx));
+        }
+        cx.notify();
+    }
+
+    fn change_zoom(&mut self, delta: Option<f32>, window: &mut Window, cx: &mut Context<Self>) {
+        let changed = match delta {
+            Some(d) => AppZoom::step(d, window, cx),
+            None => AppZoom::reset(window, cx),
+        };
+        if changed {
+            if let Some(thread) = &self.active_thread {
+                thread.update(cx, |t, cx| t.on_zoom_changed(cx));
+            }
+            self.thread_list.update(cx, |_, cx| cx.notify());
+            cx.notify();
+        }
+    }
+
+    fn render_help_overlay(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let mut sections = div().flex().flex_col().gap_4();
+
+        for section in HELP_SECTIONS {
+            let mut rows = div().flex().flex_col().gap_1();
+            for entry in section.entries {
+                rows = rows.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_6()
+                        .py_0p5()
+                        .text_xs()
+                        .child(
+                            div()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded_sm()
+                                .bg(theme.muted)
+                                .text_color(theme.foreground)
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(entry.keys),
+                        )
+                        .child(
+                            div()
+                                .text_color(theme.muted_foreground)
+                                .child(entry.description),
+                        ),
+                );
+            }
+            sections = sections.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child(section.title),
+                    )
+                    .child(rows),
+            );
+        }
+
+        div()
+            .id("help-overlay-backdrop")
+            .track_focus(&self.help_focus)
+            .key_context("HelpOverlay")
+            .on_action(cx.listener(|this, _: &DismissOverlay, window, cx| {
+                this.close_help(window, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.close_help(window, cx);
+                }),
+            )
+            .absolute()
+            .inset_0()
+            .bg(rgba(0x00000088))
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_6()
+            .child(
+                div()
+                    .id("help-overlay-card")
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .w(rems(35.0))
+                    .max_h(rems(42.5))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .p_5()
+                    .rounded_lg()
+                    .bg(theme.background)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Keyboard Shortcuts"),
+                            )
+                            .child(
+                                Button::new("close-help")
+                                    .xsmall()
+                                    .outline()
+                                    .label("Esc / ?")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.close_help(window, cx);
+                                    })),
+                            ),
+                    )
+                    .child(sections),
+            )
+    }
 }
 
 impl Render for AppView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(viewer) = &self.active_viewer {
-            return div().size_full().child(viewer.clone()).into_any_element();
+        let theme = cx.theme();
+        let body: AnyElement = if let Some(thread) = &self.active_thread {
+            div().size_full().child(thread.clone()).into_any_element()
+        } else {
+            let mut root = div().flex().flex_col().size_full();
+            if let Some(err) = &self.open_error {
+                root = root.child(
+                    div()
+                        .px_3()
+                        .py_1()
+                        .bg(theme.danger)
+                        .text_color(theme.danger_foreground)
+                        .text_xs()
+                        .child(err.clone()),
+                );
+            }
+            root.child(self.thread_list.clone()).into_any_element()
+        };
+
+        let mut container = div()
+            .relative()
+            .size_full()
+            .on_action(cx.listener(|this, _: &ToggleHelp, window, cx| {
+                if this.help_open {
+                    this.close_help(window, cx);
+                } else {
+                    this.open_help(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ZoomIn, window, cx| {
+                this.change_zoom(Some(ZOOM_STEP), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomOut, window, cx| {
+                this.change_zoom(Some(-ZOOM_STEP), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomReset, window, cx| {
+                this.change_zoom(None, window, cx);
+            }))
+            .child(body);
+
+        if self.help_open {
+            container = container.child(self.render_help_overlay(cx));
         }
 
-        let theme = cx.theme();
-        let mut root = div().flex().flex_col().size_full();
-        if let Some(err) = &self.open_error {
-            root = root.child(
-                div()
-                    .px_3()
-                    .py_1()
-                    .bg(theme.danger)
-                    .text_color(theme.danger_foreground)
-                    .text_xs()
-                    .child(err.clone()),
-            );
-        }
-        root.child(self.thread_list.clone()).into_any_element()
+        container
     }
 }
 
@@ -484,6 +705,7 @@ fn main() {
     let cli = Cli::parse();
     let mode = cli.mode;
     let allow_remote_images = cli.allow_remote_images;
+    let initial_zoom = cli.zoom;
 
     // Optional single-message mode (`--sample` or `--file <path>`).
     let single_email = if cli.sample {
@@ -512,15 +734,11 @@ fn main() {
             gpui_kit::init(cx);
 
             cx.on_action(|_: &Quit, cx| cx.quit());
+            keymap::bind_default_keys(cx);
             cx.bind_keys([
-                KeyBinding::new("cmd-q", Quit, None),
-                KeyBinding::new("ctrl-q", Quit, None),
-                KeyBinding::new("cmd-c", blitz_view::CopySelection, Some("BlitzMailView")),
-                KeyBinding::new("ctrl-c", blitz_view::CopySelection, Some("BlitzMailView")),
                 KeyBinding::new("escape", BackToList, Some("MailViewer")),
                 KeyBinding::new("q", BackToList, Some("MailViewer")),
             ]);
-            thread_list::bind_keys(cx);
 
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -537,6 +755,7 @@ fn main() {
 
             if let Some(email) = single_email {
                 gpui_kit::open_window(options, cx, move |window, cx| {
+                    AppZoom::apply_initial(initial_zoom, window, cx);
                     cx.new(|cx| {
                         MailViewer::new(email, mode, allow_remote_images, false, window, cx)
                     })
@@ -544,6 +763,7 @@ fn main() {
                 .detach_and_log_err(cx);
             } else {
                 gpui_kit::open_window(options, cx, move |window, cx| {
+                    AppZoom::apply_initial(initial_zoom, window, cx);
                     cx.new(|cx| AppView::new(initial_query, mode, allow_remote_images, window, cx))
                 })
                 .detach_and_log_err(cx);

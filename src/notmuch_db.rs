@@ -198,21 +198,105 @@ fn run_search(
     Ok(())
 }
 
-/// Look up the Maildir file path of the newest message in a thread.
-pub fn newest_message_path(thread_id: &str) -> Result<PathBuf> {
+/// Metadata for a single message inside a notmuch thread (loaded from the DB
+/// without reading the Maildir file off disk until the message is expanded).
+#[derive(Clone, Debug)]
+#[allow(dead_code)]
+pub struct ThreadMessageMeta {
+    pub id: String,
+    pub path: PathBuf,
+    pub depth: usize,
+    pub from: String,
+    pub to: String,
+    pub date_label: String,
+    pub subject: String,
+    pub tags: Vec<String>,
+    pub unread: bool,
+}
+
+#[derive(Clone, Debug)]
+#[allow(dead_code)]
+pub struct ThreadDetail {
+    pub thread_id: String,
+    pub subject: String,
+    pub messages: Vec<ThreadMessageMeta>,
+}
+
+/// Load all messages belonging to `thread_id` in reply-tree order (with nesting
+/// depth), without opening the underlying Maildir files yet.
+pub fn load_thread_messages(thread_id: &str) -> Result<ThreadDetail> {
     let db = open_ro()?;
     let q = db
         .create_query(&format!("thread:{thread_id}"))
         .map_err(|e| anyhow!("failed to query thread {thread_id}: {e}"))?;
-    q.set_sort(Sort::NewestFirst);
+    q.set_sort(Sort::OldestFirst);
 
-    let mut messages = q
-        .search_messages()
-        .map_err(|e| anyhow!("failed to load messages for thread {thread_id}: {e}"))?;
-    let first = messages
+    let thread = q
+        .search_threads()
+        .map_err(|e| anyhow!("failed to search thread {thread_id}: {e}"))?
         .next()
-        .with_context(|| format!("no messages found in thread {thread_id}"))?;
-    Ok(first.filename().to_path_buf())
+        .with_context(|| format!("thread {thread_id} not found"))?;
+
+    let subject_raw = thread.subject().into_owned();
+    let subject = if subject_raw.trim().is_empty() {
+        "(No subject)".to_string()
+    } else {
+        subject_raw
+    };
+
+    let tz = TimeZone::system();
+    let now = Zoned::now();
+    let mut messages = Vec::new();
+    for msg in thread.toplevel_messages() {
+        collect_message_tree(&msg, 0, &now, &tz, &mut messages);
+    }
+
+    if messages.is_empty() {
+        anyhow::bail!("no messages found in thread {thread_id}");
+    }
+
+    Ok(ThreadDetail {
+        thread_id: thread_id.to_string(),
+        subject,
+        messages,
+    })
+}
+
+fn collect_message_tree(
+    msg: &notmuch::Message,
+    depth: usize,
+    now: &Zoned,
+    tz: &TimeZone,
+    out: &mut Vec<ThreadMessageMeta>,
+) {
+    let tags: Vec<String> = msg.tags().collect();
+    let unread = tags.iter().any(|t| t == "unread");
+    let header = |name: &str| {
+        msg.header(name)
+            .ok()
+            .flatten()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+    let from = header("From").unwrap_or_else(|| "(Unknown sender)".to_string());
+    let to = header("To").unwrap_or_default();
+    let subject = header("Subject").unwrap_or_else(|| "(No subject)".to_string());
+
+    out.push(ThreadMessageMeta {
+        id: msg.id().into_owned(),
+        path: msg.filename().to_path_buf(),
+        depth,
+        from,
+        to,
+        date_label: format_thread_date(msg.date(), now, tz),
+        subject,
+        tags,
+        unread,
+    });
+
+    for reply in msg.replies() {
+        collect_message_tree(&reply, depth + 1, now, tz, out);
+    }
 }
 
 #[cfg(test)]

@@ -1,7 +1,11 @@
+use crate::zoom::AppZoom;
 use anyrender::ImageRenderer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use atomic_refcell::AtomicRefCell;
-use blitz_dom::{DocumentConfig, EventDriver, NoopEventHandler, UserAgentStylesheet};
+use blitz_dom::{
+    DocumentConfig, EventDriver, FontContext, NoopEventHandler, Point as DomPoint,
+    UserAgentStylesheet,
+};
 use blitz_html::HtmlDocument;
 use blitz_traits::events::{
     BlitzPointerEvent, BlitzPointerId, MouseEventButton, MouseEventButtons, Point as BlitzPoint,
@@ -16,6 +20,8 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use image::{Frame, RgbaImage};
 use smallvec::smallvec;
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU64, Ordering},
@@ -25,6 +31,49 @@ use std::time::{Duration, Instant};
 actions!(blitz_view, [CopySelection]);
 
 const BASE_URL: &str = "https://localhost/";
+/// Maximum physical pixel height per GPU tile when rendering tall auto-height emails.
+const MAX_TILE_HEIGHT_PX: u32 = 1024;
+/// Default CSS viewport height used during auto-height layout (for `vh` units).
+const AUTO_LAYOUT_VIEWPORT_H_CSS: f32 = 800.0;
+
+/// App-wide shared Blitz resources stored in GPUI's `Global` map so opening
+/// multiple HTML messages in a thread reuses a single tokio runtime and font
+/// discovery cache instead of re-scanning system fonts per message.
+struct BlitzGlobals {
+    rt: Arc<tokio::runtime::Runtime>,
+    font_ctx: FontContext,
+}
+
+impl Global for BlitzGlobals {}
+
+impl BlitzGlobals {
+    fn get_or_init(cx: &mut App) -> (Arc<tokio::runtime::Runtime>, FontContext) {
+        if !cx.has_global::<Self>() {
+            let rt = Arc::new(
+                tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .enable_all()
+                    .build()
+                    .expect("failed to start shared tokio runtime for Blitz"),
+            );
+            let font_ctx = FontContext::new();
+            cx.set_global(Self { rt, font_ctx });
+        }
+        let g = cx.global::<Self>();
+        (g.rt.clone(), g.font_ctx.clone())
+    }
+}
+
+/// How `BlitzMailView` sizes itself inside its parent GPUI container.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum BlitzSizing {
+    /// Fill the parent viewport and handle mouse-wheel scrolling internally
+    /// (used for standalone `--file` / `--sample` views).
+    FillViewport,
+    /// Grow vertically to the email's laid-out document height and paint in
+    /// vertical tiles, letting an outer GPUI scroll container scroll the thread.
+    AutoHeight,
+}
 
 /// Network provider for Blitz that always permits inline `data:` URIs (used for
 /// `cid:` email attachments) and gates `http:`/`https:` requests on the user's
@@ -72,9 +121,18 @@ impl NavigationProvider for EmailNavigationProvider {
     }
 }
 
+#[derive(Clone)]
+struct RenderedTile {
+    image: Arc<RenderImage>,
+    width_px: u32,
+    height_px: u32,
+}
+
 pub struct BlitzMailView {
     focus_handle: FocusHandle,
+    sizing: BlitzSizing,
     rt: Arc<tokio::runtime::Runtime>,
+    font_ctx: FontContext,
     html: String,
     allow_remote_images: bool,
     net_version: Arc<AtomicU64>,
@@ -83,19 +141,34 @@ pub struct BlitzMailView {
     start_time: Instant,
     doc: HtmlDocument,
     renderer: VelloCpuImageRenderer,
-    /// Physical pixel dimensions currently rendered in `cached_image`.
+    /// Physical pixel width/height last laid out.
     rendered_size: (u32, u32),
-    /// Window-relative logical bounds of this pane.
-    bounds: Bounds<Pixels>,
+    /// Computed logical content height in GPUI pixels (used in `AutoHeight` mode).
+    content_height_logical: f32,
+    /// Window-relative origin updated cheaply during prepaint without scheduling a redraw
+    /// (scrolling changes origin every frame without requiring any Blitz relayout/repaint).
+    origin: Rc<Cell<Point<Pixels>>>,
+    /// Window-relative logical size of this pane.
+    pane_size: Size<Pixels>,
     /// Logical pane dimensions last observed from GPUI layout.
     layout_size: (u32, u32),
     scale_factor: f32,
+    zoom: f32,
     cursor_style: CursorStyle,
     hovered_href: Option<String>,
     dirty: bool,
-    cached_image: Option<Arc<RenderImage>>,
+    tiles: Vec<RenderedTile>,
     retired_images: Vec<Arc<RenderImage>>,
 }
+
+/// Events emitted by `BlitzMailView` to parent views (e.g. `ThreadView`).
+pub enum BlitzViewEvent {
+    /// Emitted in `AutoHeight` mode whenever the laid-out document height changes,
+    /// so virtualized outer lists can re-measure this card.
+    HeightChanged,
+}
+
+impl EventEmitter<BlitzViewEvent> for BlitzMailView {}
 
 impl Focusable for BlitzMailView {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
@@ -104,26 +177,27 @@ impl Focusable for BlitzMailView {
 }
 
 impl BlitzMailView {
-    pub fn new(html: String, allow_remote_images: bool, cx: &mut Context<Self>) -> Self {
-        let rt = Arc::new(
-            tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
-                .enable_all()
-                .build()
-                .expect("failed to start tokio runtime for Blitz"),
-        );
-
+    pub fn new(
+        html: String,
+        allow_remote_images: bool,
+        sizing: BlitzSizing,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (rt, font_ctx) = BlitzGlobals::get_or_init(cx);
         let net_version = Arc::new(AtomicU64::new(0));
         let pending_nav = Arc::new(Mutex::new(Vec::new()));
         let initial_size = (600, 600);
+        let zoom = AppZoom::factor(cx);
         let doc = Self::build_document(
             &rt,
+            &font_ctx,
             &html,
             allow_remote_images,
             net_version.clone(),
             pending_nav.clone(),
             initial_size,
             1.0,
+            zoom,
         );
 
         // Watch for async resource loads (remote images/stylesheets) and repaint when ready.
@@ -152,7 +226,9 @@ impl BlitzMailView {
 
         Self {
             focus_handle: cx.focus_handle(),
+            sizing,
             rt,
+            font_ctx,
             html,
             allow_remote_images,
             net_version,
@@ -162,25 +238,31 @@ impl BlitzMailView {
             doc,
             renderer,
             rendered_size: (0, 0),
-            bounds: Bounds::default(),
+            content_height_logical: 120.0,
+            origin: Rc::new(Cell::new(Point::default())),
+            pane_size: Size::default(),
             layout_size: initial_size,
             scale_factor: 1.0,
+            zoom,
             cursor_style: CursorStyle::Arrow,
             hovered_href: None,
             dirty: true,
-            cached_image: None,
+            tiles: Vec::new(),
             retired_images: Vec::new(),
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build_document(
         rt: &tokio::runtime::Runtime,
+        font_ctx: &FontContext,
         html: &str,
         allow_remote_images: bool,
         net_version: Arc<AtomicU64>,
         pending_nav: Arc<Mutex<Vec<String>>>,
         physical_size: (u32, u32),
         scale: f32,
+        zoom: f32,
     ) -> HtmlDocument {
         let _guard = rt.enter();
         let net_provider = Arc::new(EmailNetProvider::new(allow_remote_images, net_version));
@@ -194,12 +276,13 @@ impl BlitzMailView {
                     window_size: physical_size,
                     hidpi_scale: scale,
                     color_scheme: ColorScheme::Light,
-                    zoom: 1.0,
+                    zoom,
                 }),
                 base_url: Some(BASE_URL.to_string()),
                 ua_stylesheets: vec![UserAgentStylesheet::default_sheet()],
                 net_provider: Some(net_provider),
                 navigation_provider: Some(nav_provider),
+                font_ctx: Some(font_ctx.clone()),
                 ..Default::default()
             },
         )
@@ -210,23 +293,44 @@ impl BlitzMailView {
             return;
         }
         self.allow_remote_images = allow;
+        let zoom = AppZoom::factor(cx);
+        self.zoom = zoom;
         let phys_w = ((self.layout_size.0 as f32) * self.scale_factor)
             .round()
             .max(1.0) as u32;
-        let phys_h = ((self.layout_size.1 as f32) * self.scale_factor)
-            .round()
-            .max(1.0) as u32;
+        let phys_h = match self.sizing {
+            BlitzSizing::FillViewport => ((self.layout_size.1 as f32) * self.scale_factor)
+                .round()
+                .max(1.0) as u32,
+            BlitzSizing::AutoHeight => (AUTO_LAYOUT_VIEWPORT_H_CSS * self.scale_factor)
+                .round()
+                .max(1.0) as u32,
+        };
         self.doc = Self::build_document(
             &self.rt,
+            &self.font_ctx,
             &self.html,
             allow,
             self.net_version.clone(),
             self.pending_nav.clone(),
             (phys_w, phys_h),
             self.scale_factor,
+            zoom,
         );
+        self.rendered_size = (0, 0);
         self.dirty = true;
         cx.notify();
+    }
+
+    /// Release GPU textures held by this view (e.g. when collapsing a message card).
+    pub fn drop_cached_images(&mut self, window: &mut Window) {
+        for tile in self.tiles.drain(..) {
+            let _ = window.drop_image(tile.image);
+        }
+        for old in self.retired_images.drain(..) {
+            let _ = window.drop_image(old);
+        }
+        self.dirty = true;
     }
 
     fn on_network_update(&mut self, cx: &mut Context<Self>) {
@@ -237,14 +341,33 @@ impl BlitzMailView {
         cx.notify();
     }
 
-    fn update_layout_bounds(&mut self, bounds: Bounds<Pixels>, scale: f32, cx: &mut Context<Self>) {
-        let prev_bounds = self.bounds;
-        self.bounds = bounds;
-        let logical_w = f32::from(bounds.size.width).round().max(1.0) as u32;
-        let logical_h = f32::from(bounds.size.height).round().max(1.0) as u32;
-        let size_changed = (f32::from(prev_bounds.size.width) - f32::from(bounds.size.width)).abs() > 0.5
-            || (f32::from(prev_bounds.size.height) - f32::from(bounds.size.height)).abs() > 0.5;
-        if size_changed || self.layout_size != (logical_w, logical_h) || (self.scale_factor - scale).abs() > 0.01 {
+    fn update_layout_size(&mut self, size: Size<Pixels>, scale: f32, cx: &mut Context<Self>) {
+        let prev_size = self.pane_size;
+        self.pane_size = size;
+        let logical_w = f32::from(size.width).round().max(1.0) as u32;
+        let logical_h = f32::from(size.height).round().max(1.0) as u32;
+        let width_changed = (f32::from(prev_size.width) - f32::from(size.width)).abs() > 0.5;
+        let height_changed = (f32::from(prev_size.height) - f32::from(size.height)).abs() > 0.5;
+        let scale_changed = (self.scale_factor - scale).abs() > 0.01;
+
+        let relevant_change = match self.sizing {
+            BlitzSizing::FillViewport => {
+                width_changed
+                    || height_changed
+                    || self.layout_size != (logical_w, logical_h)
+                    || scale_changed
+                    || self.tiles.is_empty()
+            }
+            // In AutoHeight mode we control our own height, so only width/scale changes trigger relayout.
+            BlitzSizing::AutoHeight => {
+                width_changed
+                    || self.layout_size.0 != logical_w
+                    || scale_changed
+                    || self.tiles.is_empty()
+            }
+        };
+
+        if relevant_change {
             self.layout_size = (logical_w, logical_h);
             self.scale_factor = scale;
             self.dirty = true;
@@ -263,8 +386,10 @@ impl BlitzMailView {
         buttons: MouseEventButtons,
         mods: Modifiers,
     ) -> BlitzPointerEvent {
-        let client_x = f32::from(pos.x - self.bounds.origin.x);
-        let client_y = f32::from(pos.y - self.bounds.origin.y);
+        let origin = self.origin.get();
+        let zoom = self.zoom.max(0.1);
+        let client_x = f32::from(pos.x - origin.x) / zoom;
+        let client_y = f32::from(pos.y - origin.y) / zoom;
         let scroll = self.doc.viewport_scroll();
         let page_x = client_x + scroll.x as f32;
         let page_y = client_y + scroll.y as f32;
@@ -308,9 +433,11 @@ impl BlitzMailView {
             .unwrap_or_default();
         for url in nav_urls {
             if let Some(fragment) = url.strip_prefix(&format!("{BASE_URL}#")) {
-                let _guard = self.rt.enter();
-                self.doc.scroll_to_fragment(fragment);
-                self.dirty = true;
+                if self.sizing == BlitzSizing::FillViewport {
+                    let _guard = self.rt.enter();
+                    self.doc.scroll_to_fragment(fragment);
+                    self.dirty = true;
+                }
             } else if url.starts_with("http://")
                 || url.starts_with("https://")
                 || url.starts_with("mailto:")
@@ -359,61 +486,29 @@ impl BlitzMailView {
         }
     }
 
-    fn ensure_rendered(&mut self, window: &mut Window) {
-        // Free previously retired GPU textures now that we have a `&mut Window`.
-        for old in self.retired_images.drain(..) {
-            let _ = window.drop_image(old);
-        }
-
-        // Wait until GPUI layout has measured real pane bounds so we never flash a stretched 600x600 placeholder.
-        let logical_w = f32::from(self.bounds.size.width);
-        let logical_h = f32::from(self.bounds.size.height);
-        if logical_w < 1.0 || logical_h < 1.0 {
-            return;
-        }
-
-        let scale = window.scale_factor().max(1.0);
-        let scale_changed = (self.scale_factor - scale).abs() > 0.01;
-        self.scale_factor = scale;
-        let phys_w = (logical_w * scale).round().max(1.0) as u32;
-        let phys_h = (logical_h * scale).round().max(1.0) as u32;
-
-        let _guard = self.rt.enter();
-        self.doc.handle_messages();
-
-        let current_net = self.net_version.load(Ordering::Acquire);
-        if current_net != self.last_net_version {
-            self.last_net_version = current_net;
-            self.dirty = true;
-        }
-
-        if self.rendered_size != (phys_w, phys_h) || scale_changed {
-            self.doc.set_viewport(Viewport {
-                window_size: (phys_w, phys_h),
-                hidpi_scale: scale,
-                color_scheme: ColorScheme::Light,
-                zoom: 1.0,
-            });
-            self.renderer.resize(phys_w, phys_h);
-            self.rendered_size = (phys_w, phys_h);
-            self.dirty = true;
-        }
-
-        if !self.dirty && !self.doc.has_changes() && self.cached_image.is_some() {
-            return;
-        }
-
-        let now = self.now_timestamp();
-        self.doc.resolve_frame(now);
-
+    fn render_tile_image(
+        &mut self,
+        phys_w: u32,
+        tile_h: u32,
+        total_scale: f32,
+    ) -> Option<RenderedTile> {
+        self.renderer.resize(phys_w, tile_h);
         // Critical: VelloCpuImageRenderer::render_to_vec does not clear prior draw commands;
         // without reset(), each repaint stacks on top of the previous frame and crushes AA edges.
         self.renderer.reset();
 
-        let mut buf = Vec::with_capacity(phys_w as usize * phys_h as usize * 4);
+        let mut buf = Vec::with_capacity(phys_w as usize * tile_h as usize * 4);
         self.renderer.render_to_vec(
             |scene| {
-                blitz_paint::paint_scene(scene, &mut self.doc, scale as f64, phys_w, phys_h, 0, 0);
+                blitz_paint::paint_scene(
+                    scene,
+                    &mut self.doc,
+                    total_scale as f64,
+                    phys_w,
+                    tile_h,
+                    0,
+                    0,
+                );
             },
             &mut buf,
         );
@@ -428,161 +523,302 @@ impl BlitzMailView {
             px[3] = 255;
         }
 
-        if let Some(rgba_img) = RgbaImage::from_raw(phys_w, phys_h, buf) {
-            let render_image = Arc::new(RenderImage::new(smallvec![Frame::new(rgba_img)]));
-            if let Some(prev) = self.cached_image.replace(render_image) {
-                self.retired_images.push(prev);
+        let rgba_img = RgbaImage::from_raw(phys_w, tile_h, buf)?;
+        let image = Arc::new(RenderImage::new(smallvec![Frame::new(rgba_img)]));
+        Some(RenderedTile {
+            image,
+            width_px: phys_w,
+            height_px: tile_h,
+        })
+    }
+
+    fn ensure_rendered(&mut self, window: &mut Window, cx: &App) -> bool {
+        // Free previously retired GPU textures now that we have a `&mut Window`.
+        for old in self.retired_images.drain(..) {
+            let _ = window.drop_image(old);
+        }
+
+        // Wait until GPUI layout has measured real pane width so we never flash a stretched placeholder.
+        let logical_w = f32::from(self.pane_size.width);
+        let logical_h = f32::from(self.pane_size.height);
+        if logical_w < 1.0 || (self.sizing == BlitzSizing::FillViewport && logical_h < 1.0) {
+            return false;
+        }
+
+        let scale = window.scale_factor().max(1.0);
+        let zoom = AppZoom::factor(cx);
+        let scale_changed = (self.scale_factor - scale).abs() > 0.01;
+        let zoom_changed = (self.zoom - zoom).abs() > 0.005;
+        self.scale_factor = scale;
+        self.zoom = zoom;
+        let total_scale = scale * zoom;
+        let phys_w = (logical_w * scale).round().max(1.0) as u32;
+        let viewport_phys_h = match self.sizing {
+            BlitzSizing::FillViewport => (logical_h * scale).round().max(1.0) as u32,
+            BlitzSizing::AutoHeight => (AUTO_LAYOUT_VIEWPORT_H_CSS * scale).round().max(1.0) as u32,
+        };
+
+        let _guard = self.rt.enter();
+        self.doc.handle_messages();
+
+        let current_net = self.net_version.load(Ordering::Acquire);
+        if current_net != self.last_net_version {
+            self.last_net_version = current_net;
+            self.dirty = true;
+        }
+
+        if self.rendered_size != (phys_w, viewport_phys_h) || scale_changed || zoom_changed {
+            self.doc.set_viewport(Viewport {
+                window_size: (phys_w, viewport_phys_h),
+                hidpi_scale: scale,
+                color_scheme: ColorScheme::Light,
+                zoom,
+            });
+            self.rendered_size = (phys_w, viewport_phys_h);
+            self.dirty = true;
+        }
+
+        if !self.dirty && !self.doc.has_changes() && !self.tiles.is_empty() {
+            return false;
+        }
+
+        let now = self.now_timestamp();
+        self.doc.resolve_frame(now);
+        // Clear Blitz's DOM change flag after resolving so subsequent scroll/hover frames
+        // don't re-rasterize unchanged tiles on the CPU.
+        self.doc.clear_changes();
+
+        let mut height_changed = false;
+        let mut new_tiles = Vec::new();
+        match self.sizing {
+            BlitzSizing::FillViewport => {
+                if let Some(tile) = self.render_tile_image(phys_w, viewport_phys_h, total_scale) {
+                    new_tiles.push(tile);
+                }
+            }
+            BlitzSizing::AutoHeight => {
+                let prev_h = self.content_height_logical;
+                let content_h_css = measure_content_height_css(&self.doc);
+                let content_h_logical = (content_h_css * zoom).ceil().clamp(40.0, 32_000.0);
+                self.content_height_logical = content_h_logical;
+                height_changed = (content_h_logical - prev_h).abs() > 0.5;
+                let total_phys_h = (content_h_logical * scale).round().max(1.0) as u32;
+
+                let mut top_px = 0u32;
+                while top_px < total_phys_h {
+                    let tile_h = (total_phys_h - top_px).min(MAX_TILE_HEIGHT_PX);
+                    self.doc.set_viewport_scroll(DomPoint {
+                        x: 0.0,
+                        y: (top_px as f64) / (total_scale as f64),
+                    });
+                    if let Some(tile) = self.render_tile_image(phys_w, tile_h, total_scale) {
+                        new_tiles.push(tile);
+                    }
+                    top_px += tile_h;
+                }
+                // Restore scroll to (0, 0) so hit-testing coordinates match the un-scrolled card.
+                self.doc.set_viewport_scroll(DomPoint { x: 0.0, y: 0.0 });
             }
         }
+
+        for old in std::mem::replace(&mut self.tiles, new_tiles) {
+            self.retired_images.push(old.image);
+        }
         self.dirty = false;
+        height_changed
     }
+}
+
+fn measure_content_height_css(doc: &HtmlDocument) -> f32 {
+    let mut h: f32 = 0.0;
+    if let Some(root) = doc.try_root_element() {
+        let l = root.final_layout();
+        h = h.max(l.location.y + l.size.height.max(l.scrollable_overflow_rect.bottom()));
+    }
+    if let Some(body) = doc.find_body_node() {
+        let l = body.final_layout();
+        h = h.max(l.location.y + l.size.height.max(l.scrollable_overflow_rect.bottom()));
+    }
+    // Small bottom padding prevents descenders on the last line from clipping.
+    (h + 8.0).ceil().clamp(40.0, 24_000.0)
 }
 
 impl Render for BlitzMailView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.ensure_rendered(window);
-
+        let height_changed = self.ensure_rendered(window, cx);
         let view = cx.entity();
+        if height_changed {
+            let emit_view = view.clone();
+            window.defer(cx, move |_window, cx| {
+                emit_view.update(cx, |_this, cx| cx.emit(BlitzViewEvent::HeightChanged));
+            });
+        }
+        let origin_cell = self.origin.clone();
         let scale = window.scale_factor().max(1.0);
-        let image = self.cached_image.clone();
+        let tiles = self.tiles.clone();
         let hovered_href = self.hovered_href.clone();
+        let sizing = self.sizing;
 
-        div()
+        let mut root = div()
             .id("blitz-scroll-area")
             .track_focus(&self.focus_handle)
             .key_context("BlitzMailView")
             .on_action(cx.listener(Self::copy_selection))
             .cursor(self.cursor_style)
             .relative()
-            .size_full()
+            .w_full()
             .overflow_hidden()
-            .bg(rgb(0xffffff))
-            .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
-                if !*hovered && (this.hovered_href.is_some() || this.cursor_style != CursorStyle::Arrow) {
-                    this.hovered_href = None;
-                    this.cursor_style = CursorStyle::Arrow;
-                    cx.notify();
-                }
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    window.focus(&this.focus_handle, cx);
-                    let ptr = this.make_pointer_event(
-                        event.position,
-                        MouseEventButton::Main,
-                        MouseEventButtons::Primary,
-                        event.modifiers,
-                    );
-                    this.dispatch_pointer(UiEventData::PointerDown(ptr), cx);
-                }),
-            )
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseUpEvent, _window, cx| {
-                    let ptr = this.make_pointer_event(
-                        event.position,
-                        MouseEventButton::Main,
-                        MouseEventButtons::None,
-                        event.modifiers,
-                    );
-                    this.dispatch_pointer(UiEventData::PointerUp(ptr), cx);
-                }),
-            )
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
-                let buttons = match event.pressed_button {
-                    Some(MouseButton::Left) => MouseEventButtons::Primary,
-                    Some(MouseButton::Right) => MouseEventButtons::Secondary,
-                    Some(MouseButton::Middle) => MouseEventButtons::Auxiliary,
-                    _ => MouseEventButtons::None,
-                };
+            .bg(rgb(0xffffff));
+
+        root = match sizing {
+            BlitzSizing::FillViewport => root.h_full().on_scroll(cx.listener(
+                |this, event: &ScrollEvent, _window, cx| {
+                    let delta = event.delta.pixel_delta(px(36.0));
+                    let zoom = f64::from(this.zoom.max(0.1));
+                    let dx = f64::from(f32::from(delta.x)) / zoom;
+                    let dy = f64::from(f32::from(delta.y)) / zoom;
+                    let _guard = this.rt.enter();
+                    if this.doc.scroll_viewport_by_has_changed(dx, dy) {
+                        this.dirty = true;
+                        cx.notify();
+                    }
+                },
+            )),
+            BlitzSizing::AutoHeight => root.h(px(self.content_height_logical)),
+        };
+
+        let mut tile_stack = div().flex().flex_col().w_full();
+        for tile in tiles {
+            tile_stack = tile_stack.child(
+                img(tile.image)
+                    .w(px(tile.width_px as f32 / scale))
+                    .h(px(tile.height_px as f32 / scale)),
+            );
+        }
+
+        root.on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
+            if !*hovered && (this.hovered_href.is_some() || this.cursor_style != CursorStyle::Arrow)
+            {
+                this.hovered_href = None;
+                this.cursor_style = CursorStyle::Arrow;
+                cx.notify();
+            }
+        }))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                window.focus(&this.focus_handle, cx);
                 let ptr = this.make_pointer_event(
                     event.position,
                     MouseEventButton::Main,
-                    buttons,
+                    MouseEventButtons::Primary,
                     event.modifiers,
                 );
-                let prev_cursor = this.cursor_style;
-                let prev_href = this.hovered_href.clone();
-                let had_selection = this.doc.has_text_selection();
-                let now = this.now_timestamp();
-                {
-                    let _guard = this.rt.enter();
-                    let mut driver = EventDriver::new(&mut this.doc, NoopEventHandler);
-                    driver.handle_ui_event(UiEvent::new(UiEventData::PointerMove(ptr), now));
-                }
-                this.refresh_hover_state();
-
-                // Avoid full CPU repaint on every idle mouse move unless dragging, hovered style changed, or cursor/link changed.
-                let dragging = !buttons.is_empty();
-                let changed = dragging
-                    || this.doc.has_changes()
-                    || this.doc.has_text_selection() != had_selection
-                    || this.cursor_style != prev_cursor
-                    || this.hovered_href != prev_href;
-                if changed {
-                    if dragging || this.doc.has_changes() {
-                        this.dirty = true;
-                    }
-                    cx.notify();
-                }
-            }))
-            .on_scroll(cx.listener(|this, event: &ScrollEvent, _window, cx| {
-                let delta = event.delta.pixel_delta(px(36.0));
-                let dx = f64::from(f32::from(delta.x));
-                let dy = f64::from(f32::from(delta.y));
+                this.dispatch_pointer(UiEventData::PointerDown(ptr), cx);
+            }),
+        )
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|this, event: &MouseUpEvent, _window, cx| {
+                let ptr = this.make_pointer_event(
+                    event.position,
+                    MouseEventButton::Main,
+                    MouseEventButtons::None,
+                    event.modifiers,
+                );
+                this.dispatch_pointer(UiEventData::PointerUp(ptr), cx);
+            }),
+        )
+        .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
+            let buttons = match event.pressed_button {
+                Some(MouseButton::Left) => MouseEventButtons::Primary,
+                Some(MouseButton::Right) => MouseEventButtons::Secondary,
+                Some(MouseButton::Middle) => MouseEventButtons::Auxiliary,
+                _ => MouseEventButtons::None,
+            };
+            let ptr = this.make_pointer_event(
+                event.position,
+                MouseEventButton::Main,
+                buttons,
+                event.modifiers,
+            );
+            let prev_cursor = this.cursor_style;
+            let prev_href = this.hovered_href.clone();
+            let had_selection = this.doc.has_text_selection();
+            let now = this.now_timestamp();
+            {
                 let _guard = this.rt.enter();
-                if this.doc.scroll_viewport_by_has_changed(dx, dy) {
+                let mut driver = EventDriver::new(&mut this.doc, NoopEventHandler);
+                driver.handle_ui_event(UiEvent::new(UiEventData::PointerMove(ptr), now));
+            }
+            this.refresh_hover_state();
+
+            let dragging = !buttons.is_empty();
+            let changed = dragging
+                || this.doc.has_changes()
+                || this.doc.has_text_selection() != had_selection
+                || this.cursor_style != prev_cursor
+                || this.hovered_href != prev_href;
+            if changed {
+                if dragging || this.doc.has_changes() {
                     this.dirty = true;
-                    cx.notify();
                 }
-            }))
-            .child(
-                canvas(
-                    move |bounds, window, cx| {
-                        let needs_update = view.read(cx).bounds != bounds
-                            || (view.read(cx).scale_factor - scale).abs() > 0.01;
-                        if needs_update {
-                            let view = view.clone();
-                            // Defer past the current prepaint pass so cx.notify() immediately
-                            // schedules the next frame instead of waiting for user input.
-                            window.defer(cx, move |_window, cx| {
-                                view.update(cx, |this, cx| {
-                                    this.update_layout_bounds(bounds, scale, cx);
-                                });
+                cx.notify();
+            }
+        }))
+        .child(
+            canvas(
+                move |bounds, window, cx| {
+                    // Always keep origin fresh for hit-testing with zero redraw/entity overhead.
+                    origin_cell.set(bounds.origin);
+
+                    let prev = view.read(cx);
+                    let width_changed = (f32::from(prev.pane_size.width)
+                        - f32::from(bounds.size.width))
+                    .abs()
+                        > 0.5;
+                    let height_changed = sizing == BlitzSizing::FillViewport
+                        && (f32::from(prev.pane_size.height) - f32::from(bounds.size.height)).abs()
+                            > 0.5;
+                    let scale_changed = (prev.scale_factor - scale).abs() > 0.01;
+                    let needs_update =
+                        width_changed || height_changed || scale_changed || prev.tiles.is_empty();
+
+                    if needs_update {
+                        let view = view.clone();
+                        let size = bounds.size;
+                        // Defer past the current prepaint pass so cx.notify() immediately
+                        // schedules the next frame instead of waiting for user input.
+                        window.defer(cx, move |_window, cx| {
+                            view.update(cx, |this, cx| {
+                                this.update_layout_size(size, scale, cx);
                             });
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full(),
+                        });
+                    }
+                },
+                |_, _, _, _| {},
             )
-            .when_some(image, |el, render_img| {
-                let (rw, rh) = self.rendered_size;
-                el.child(
-                    img(render_img)
-                        .w(px(rw as f32 / scale))
-                        .h(px(rh as f32 / scale)),
-                )
-            })
-            .when_some(hovered_href, |el, href| {
-                el.child(
-                    div()
-                        .absolute()
-                        .left_2()
-                        .bottom_2()
-                        .max_w(px(520.0))
-                        .px_2()
-                        .py_1()
-                        .rounded_sm()
-                        .bg(rgba(0x111827dd))
-                        .text_color(rgb(0xf9fafb))
-                        .text_xs()
-                        .truncate()
-                        .child(href),
-                )
-            })
+            .absolute()
+            .size_full(),
+        )
+        .child(tile_stack)
+        .when_some(hovered_href, |el, href| {
+            el.child(
+                div()
+                    .absolute()
+                    .left_2()
+                    .bottom_2()
+                    .max_w(rems(32.5))
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .bg(rgba(0x111827dd))
+                    .text_color(rgb(0xf9fafb))
+                    .text_xs()
+                    .truncate()
+                    .child(href),
+            )
+        })
     }
 }
 

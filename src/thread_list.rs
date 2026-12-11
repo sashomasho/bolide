@@ -9,7 +9,12 @@
 //!   virtualized scrolling over tens of thousands of threads
 //! - `EventEmitter<OpenThreadEvent>` to decouple the list from the message viewer
 
+use crate::keymap::{
+    ListBottom, ListDown, ListHalfPageDown, ListHalfPageUp, ListNextUnread, ListOpen, ListPageDown,
+    ListPageUp, ListPrevUnread, ListRefresh, ListSearch, ListTop, ListUp, QueryEscape, ZoomReset,
+};
 use crate::notmuch_db::{SearchEvent, ThreadRow, spawn_search};
+use crate::zoom::AppZoom;
 use gpui_kit::component::{
     ActiveTheme, Sizable,
     button::{Button, ButtonVariants},
@@ -21,52 +26,6 @@ use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
 };
-
-actions!(
-    thread_list,
-    [
-        MoveDown,
-        MoveUp,
-        PageDown,
-        PageUp,
-        JumpTop,
-        JumpBottom,
-        FocusQuery,
-        EscapeQuery,
-        Refresh,
-        OpenSelected,
-    ]
-);
-
-/// Register keyboard shortcuts for the thread list.
-///
-/// Single-letter navigation keys are scoped to `Some("ThreadList")` so typing
-/// inside the query `Input` receives normal text input.
-pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("j", MoveDown, Some("ThreadList")),
-        KeyBinding::new("down", MoveDown, Some("ThreadList")),
-        KeyBinding::new("k", MoveUp, Some("ThreadList")),
-        KeyBinding::new("up", MoveUp, Some("ThreadList")),
-        KeyBinding::new("pagedown", PageDown, Some("ThreadList")),
-        KeyBinding::new("ctrl-d", PageDown, Some("ThreadList")),
-        KeyBinding::new("pageup", PageUp, Some("ThreadList")),
-        KeyBinding::new("ctrl-u", PageUp, Some("ThreadList")),
-        KeyBinding::new("home", JumpTop, Some("ThreadList")),
-        KeyBinding::new("g", JumpTop, Some("ThreadList")),
-        KeyBinding::new("end", JumpBottom, Some("ThreadList")),
-        KeyBinding::new("shift-g", JumpBottom, Some("ThreadList")),
-        KeyBinding::new("/", FocusQuery, Some("ThreadList")),
-        KeyBinding::new("ctrl-l", FocusQuery, Some("ThreadList")),
-        KeyBinding::new("cmd-l", FocusQuery, Some("ThreadList")),
-        KeyBinding::new("r", Refresh, Some("ThreadList")),
-        KeyBinding::new("enter", OpenSelected, Some("ThreadList")),
-        // Allow escaping from the query bar back to the thread list.
-        KeyBinding::new("escape", EscapeQuery, Some("QueryBar")),
-        KeyBinding::new("ctrl-l", FocusQuery, Some("QueryBar")),
-        KeyBinding::new("cmd-l", FocusQuery, Some("QueryBar")),
-    ]);
-}
 
 /// Emitted when the user opens a thread (`Enter` or double-click).
 #[derive(Clone, Debug)]
@@ -225,6 +184,43 @@ impl ThreadListView {
         cx.notify();
     }
 
+    /// Step the selected thread by `delta` (`+1` for `J`, `-1` for `K`) and return
+    /// the newly selected thread ID if movement occurred.
+    pub fn step_and_get_thread_id(
+        &mut self,
+        delta: isize,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        if self.threads.is_empty() {
+            return None;
+        }
+        let max = (self.threads.len() - 1) as isize;
+        let next = (self.selected_index as isize + delta).clamp(0, max) as usize;
+        if next == self.selected_index {
+            return None;
+        }
+        self.select_index(next, cx);
+        self.threads.get(next).map(|row| row.id.clone())
+    }
+
+    fn jump_unread(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let len = self.threads.len();
+        if len == 0 {
+            return;
+        }
+        for step in 1..=len {
+            let ix = if forward {
+                (self.selected_index + step) % len
+            } else {
+                (self.selected_index + len - step) % len
+            };
+            if self.threads[ix].unread {
+                self.select_index(ix, cx);
+                return;
+            }
+        }
+    }
+
     fn select_index(&mut self, index: usize, cx: &mut Context<Self>) {
         if self.threads.is_empty() {
             self.selected_index = 0;
@@ -279,10 +275,10 @@ impl ThreadListView {
 
         div()
             .key_context("QueryBar")
-            .on_action(cx.listener(|this, _: &EscapeQuery, window, cx| {
+            .on_action(cx.listener(|this, _: &QueryEscape, window, cx| {
                 window.focus(&this.focus_handle, cx);
             }))
-            .on_action(cx.listener(|this, _: &FocusQuery, window, cx| {
+            .on_action(cx.listener(|this, _: &ListSearch, window, cx| {
                 this.focus_query_bar(window, cx);
             }))
             .flex()
@@ -347,11 +343,11 @@ impl ThreadListView {
             .text_xs()
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(theme.muted_foreground)
-            .child(div().w(px(82.0)).text_right().child("Date"))
-            .child(div().w(px(46.0)).text_right().child("Msgs"))
-            .child(div().w(px(210.0)).child("Authors"))
+            .child(div().w(rems(5.25)).text_right().child("Date"))
+            .child(div().w(rems(3.0)).text_right().child("Msgs"))
+            .child(div().w(rems(13.25)).child("Authors"))
             .child(div().flex_1().min_w_0().child("Subject"))
-            .child(div().w(px(180.0)).text_right().child("Tags"))
+            .child(div().w(rems(11.25)).text_right().child("Tags"))
     }
 
     fn render_row(
@@ -396,7 +392,7 @@ impl ThreadListView {
             .items_center()
             .justify_end()
             .gap_1()
-            .w(px(180.0))
+            .w(rems(11.25))
             .overflow_hidden()
             .flex_shrink_0();
 
@@ -416,7 +412,7 @@ impl ThreadListView {
 
         div()
             .id(("thread-row", ix))
-            .h(px(34.0))
+            .h(rems(2.125))
             .w_full()
             .flex()
             .flex_row()
@@ -444,7 +440,7 @@ impl ThreadListView {
             )
             .child(
                 div()
-                    .w(px(82.0))
+                    .w(rems(5.25))
                     .flex_shrink_0()
                     .text_right()
                     .text_xs()
@@ -453,7 +449,7 @@ impl ThreadListView {
             )
             .child(
                 div()
-                    .w(px(46.0))
+                    .w(rems(3.0))
                     .flex_shrink_0()
                     .text_right()
                     .text_xs()
@@ -462,7 +458,7 @@ impl ThreadListView {
             )
             .child(
                 div()
-                    .w(px(210.0))
+                    .w(rems(13.25))
                     .flex_shrink_0()
                     .truncate()
                     .font_weight(weight)
@@ -483,6 +479,7 @@ impl ThreadListView {
 
     fn render_status_bar(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let zoom_pct = AppZoom::percent(cx);
         let (status_text, is_error) = match &self.status {
             SearchStatus::Searching { loaded } => {
                 (format!("Searching `{}`… ({loaded} loaded)", self.active_query), false)
@@ -524,9 +521,31 @@ impl ThreadListView {
             )
             .child(
                 div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
                     .flex_shrink_0()
-                    .text_color(theme.muted_foreground)
-                    .child("/ query  ·  j/k move  ·  Enter open  ·  r refresh  ·  Ctrl+Q quit"),
+                    .when(zoom_pct != 100, |el| {
+                        el.child(
+                            div()
+                                .id("list-zoom-reset")
+                                .px_1p5()
+                                .rounded_sm()
+                                .bg(theme.muted)
+                                .text_color(theme.foreground)
+                                .cursor_pointer()
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(Box::new(ZoomReset), cx);
+                                })
+                                .child(format!("{zoom_pct}%")),
+                        )
+                    })
+                    .child(
+                        div()
+                            .text_color(theme.muted_foreground)
+                            .child("/ query · j/k move · Tab unread · Enter open · $ refresh · ? help"),
+                    ),
             )
     }
 }
@@ -589,23 +608,31 @@ impl Render for ThreadListView {
                     .id("thread-list-focus-scope")
                     .track_focus(&self.focus_handle)
                     .key_context("ThreadList")
-                    .on_action(cx.listener(|this, _: &MoveDown, _, cx| this.move_by(1, cx)))
-                    .on_action(cx.listener(|this, _: &MoveUp, _, cx| this.move_by(-1, cx)))
-                    .on_action(cx.listener(|this, _: &PageDown, _, cx| this.move_by(20, cx)))
-                    .on_action(cx.listener(|this, _: &PageUp, _, cx| this.move_by(-20, cx)))
-                    .on_action(cx.listener(|this, _: &JumpTop, _, cx| this.select_index(0, cx)))
-                    .on_action(cx.listener(|this, _: &JumpBottom, _, cx| {
+                    .on_action(cx.listener(|this, _: &ListDown, _, cx| this.move_by(1, cx)))
+                    .on_action(cx.listener(|this, _: &ListUp, _, cx| this.move_by(-1, cx)))
+                    .on_action(cx.listener(|this, _: &ListHalfPageDown, _, cx| this.move_by(12, cx)))
+                    .on_action(cx.listener(|this, _: &ListHalfPageUp, _, cx| this.move_by(-12, cx)))
+                    .on_action(cx.listener(|this, _: &ListPageDown, _, cx| this.move_by(24, cx)))
+                    .on_action(cx.listener(|this, _: &ListPageUp, _, cx| this.move_by(-24, cx)))
+                    .on_action(cx.listener(|this, _: &ListTop, _, cx| this.select_index(0, cx)))
+                    .on_action(cx.listener(|this, _: &ListBottom, _, cx| {
                         let last = this.threads.len().saturating_sub(1);
                         this.select_index(last, cx);
                     }))
-                    .on_action(cx.listener(|this, _: &FocusQuery, window, cx| {
+                    .on_action(
+                        cx.listener(|this, _: &ListNextUnread, _, cx| this.jump_unread(true, cx)),
+                    )
+                    .on_action(
+                        cx.listener(|this, _: &ListPrevUnread, _, cx| this.jump_unread(false, cx)),
+                    )
+                    .on_action(cx.listener(|this, _: &ListSearch, window, cx| {
                         this.focus_query_bar(window, cx);
                     }))
-                    .on_action(cx.listener(|this, _: &Refresh, _, cx| {
+                    .on_action(cx.listener(|this, _: &ListRefresh, _, cx| {
                         let q = this.active_query.clone();
                         this.start_search(q, cx);
                     }))
-                    .on_action(cx.listener(|this, _: &OpenSelected, _, cx| {
+                    .on_action(cx.listener(|this, _: &ListOpen, _, cx| {
                         this.open_thread_at(this.selected_index, cx);
                     }))
                     .flex_1()
@@ -619,7 +646,7 @@ impl Render for ThreadListView {
     }
 }
 
-fn tag_colors(tag: &str, dark: bool) -> (Hsla, Hsla) {
+pub(crate) fn tag_colors(tag: &str, dark: bool) -> (Hsla, Hsla) {
     match tag {
         "unread" => {
             if dark {
