@@ -10,7 +10,7 @@ mod zoom;
 use blitz_view::{BlitzMailView, BlitzSizing};
 use clap::{Parser, ValueEnum};
 use gpui_kit::component::{
-    ActiveTheme, Sizable,
+    ActiveTheme, Icon, IconName, Sizable,
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
     text::{TextView, TextViewState},
@@ -19,7 +19,9 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use keymap::{
-    DismissOverlay, HELP_SECTIONS, Quit, ToggleHelp, UndoTag, ZoomIn, ZoomOut, ZoomReset,
+    CloseTab, DismissOverlay, HELP_SECTIONS, NewSearchTab, NextTab, PrevTab, Quit, SelectTab1,
+    SelectTab2, SelectTab3, SelectTab4, SelectTab5, SelectTab6, SelectTab7, SelectTab8, SelectTab9,
+    ToggleHelp, UndoTag, ZoomIn, ZoomOut, ZoomReset,
 };
 use mail::{ParsedEmail, load_email, sample_email};
 use notmuch_db::{TagChange, TagUpdate, parse_tag_ops};
@@ -491,22 +493,63 @@ struct TagPromptState {
     _sub: Subscription,
 }
 
-/// Top-level Astroid-style workspace: shows the notmuch `ThreadListView`, and
-/// switches into a multi-message `ThreadView` when the user opens a thread.
+enum TabKind {
+    Search {
+        view: Entity<ThreadListView>,
+        query: String,
+        _sub: Subscription,
+    },
+    Thread {
+        view: Entity<ThreadView>,
+        thread_id: String,
+        subject: String,
+        /// Search tab that spawned this thread (used for `J`/`K` stepping and
+        /// returning cleanly when closing the thread tab).
+        source_list: WeakEntity<ThreadListView>,
+        _sub: Subscription,
+    },
+}
+
+struct WorkspaceTab {
+    id: u64,
+    kind: TabKind,
+}
+
+impl WorkspaceTab {
+    fn label(&self) -> String {
+        match &self.kind {
+            TabKind::Search { query, .. } => {
+                let q = query.trim();
+                if q.is_empty() {
+                    "*".to_string()
+                } else {
+                    q.to_string()
+                }
+            }
+            TabKind::Thread { subject, .. } => subject.clone(),
+        }
+    }
+
+    fn is_search(&self) -> bool {
+        matches!(self.kind, TabKind::Search { .. })
+    }
+}
+
+/// Top-level Astroid-style multi-tab workspace: keeps any number of notmuch
+/// search tabs and open thread tabs side-by-side with shared undo, tagging,
+/// and zoom synchronization.
 struct AppView {
-    thread_list: Entity<ThreadListView>,
-    active_thread: Option<Entity<ThreadView>>,
+    tabs: Vec<WorkspaceTab>,
+    active_tab: usize,
+    next_tab_id: u64,
     help_open: bool,
     help_focus: FocusHandle,
     tag_prompt: Option<TagPromptState>,
     undo_stack: Vec<UndoEntry>,
     toast: Option<(String, bool)>,
     toast_generation: u64,
-    open_error: Option<String>,
     default_use_textview: bool,
     allow_remote_images: bool,
-    _list_sub: Subscription,
-    _thread_sub: Option<Subscription>,
 }
 
 impl AppView {
@@ -517,14 +560,86 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let thread_list = cx.new(|cx| ThreadListView::new(initial_query, window, cx));
+        let mut this = Self {
+            tabs: Vec::new(),
+            active_tab: 0,
+            next_tab_id: 1,
+            help_open: false,
+            help_focus: cx.focus_handle(),
+            tag_prompt: None,
+            undo_stack: Vec::new(),
+            toast: None,
+            toast_generation: 0,
+            default_use_textview: default_mode == ViewMode::Textview,
+            allow_remote_images,
+        };
+        this.open_search_tab(initial_query, false, window, cx);
+        this
+    }
 
-        let list_sub = cx.subscribe_in(
-            &thread_list,
+    fn alloc_tab_id(&mut self) -> u64 {
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        id
+    }
+
+    fn focus_active_tab(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(self.active_tab) else {
+            return;
+        };
+        match &tab.kind {
+            TabKind::Search { view, .. } => {
+                view.update(cx, |list, cx| list.focus_list(window, cx));
+            }
+            TabKind::Thread { view, .. } => {
+                view.update(cx, |t, cx| t.focus_thread(window, cx));
+            }
+        }
+    }
+
+    fn restore_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_active_tab(window, cx);
+    }
+
+    fn default_new_tab_query(&self) -> String {
+        if let Some(TabKind::Search { query, .. }) =
+            self.tabs.get(self.active_tab).map(|t| &t.kind)
+        {
+            return query.clone();
+        }
+        for tab in &self.tabs {
+            if let TabKind::Search { query, .. } = &tab.kind {
+                return query.clone();
+            }
+        }
+        "tag:inbox".to_string()
+    }
+
+    fn open_search_tab(
+        &mut self,
+        query: String,
+        focus_query: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tab_id = self.alloc_tab_id();
+        let initial_query = query.clone();
+        let view = cx.new(|cx| ThreadListView::new(initial_query, window, cx));
+
+        let sub = cx.subscribe_in(
+            &view,
             window,
-            |this, _list, event: &ThreadListEvent, window, cx| match event {
+            move |this, _list, event: &ThreadListEvent, window, cx| match event {
                 ThreadListEvent::OpenThread { thread_id } => {
-                    this.open_thread(thread_id, window, cx);
+                    this.open_thread_from_tab(tab_id, thread_id, window, cx);
+                }
+                ThreadListEvent::QueryChanged { query } => {
+                    if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        if let TabKind::Search { query: q, .. } = &mut tab.kind {
+                            *q = query.clone();
+                            cx.notify();
+                        }
+                    }
                 }
                 ThreadListEvent::MutateThreadTags {
                     thread_id,
@@ -558,29 +673,72 @@ impl AppView {
             },
         );
 
-        Self {
-            thread_list,
-            active_thread: None,
-            help_open: false,
-            help_focus: cx.focus_handle(),
-            tag_prompt: None,
-            undo_stack: Vec::new(),
-            toast: None,
-            toast_generation: 0,
-            open_error: None,
-            default_use_textview: default_mode == ViewMode::Textview,
-            allow_remote_images,
-            _list_sub: list_sub,
-            _thread_sub: None,
+        let focus_view = view.clone();
+        self.tabs.push(WorkspaceTab {
+            id: tab_id,
+            kind: TabKind::Search {
+                view,
+                query,
+                _sub: sub,
+            },
+        });
+        self.active_tab = self.tabs.len() - 1;
+        if focus_query {
+            focus_view.update(cx, |list, cx| list.focus_query_bar(window, cx));
+        } else {
+            focus_view.update(cx, |list, cx| list.focus_list(window, cx));
         }
+        cx.notify();
     }
 
-    fn restore_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(thread) = &self.active_thread {
-            thread.update(cx, |t, cx| t.focus_thread(window, cx));
-        } else {
-            self.thread_list
-                .update(cx, |list, cx| list.focus_list(window, cx));
+    fn select_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if ix >= self.tabs.len() || ix == self.active_tab {
+            return;
+        }
+        self.active_tab = ix;
+        self.focus_active_tab(window, cx);
+        cx.notify();
+    }
+
+    fn step_tab(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let len = self.tabs.len();
+        if len <= 1 {
+            return;
+        }
+        let next = ((self.active_tab as isize + delta).rem_euclid(len as isize)) as usize;
+        self.select_tab(next, window, cx);
+    }
+
+    fn close_tab_at(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.len() <= 1 || ix >= self.tabs.len() {
+            return;
+        }
+        let was_active = ix == self.active_tab;
+        let removed = self.tabs.remove(ix);
+
+        if was_active {
+            // When closing a thread tab, jump back to the search tab that opened it if still open.
+            let return_ix = match &removed.kind {
+                TabKind::Thread { source_list, .. } => source_list.upgrade().and_then(|src| {
+                    self.tabs.iter().position(|t| match &t.kind {
+                        TabKind::Search { view, .. } => view.entity_id() == src.entity_id(),
+                        _ => false,
+                    })
+                }),
+                TabKind::Search { .. } => None,
+            };
+            self.active_tab =
+                return_ix.unwrap_or_else(|| ix.min(self.tabs.len().saturating_sub(1)));
+            self.focus_active_tab(window, cx);
+        } else if ix < self.active_tab {
+            self.active_tab -= 1;
+        }
+        cx.notify();
+    }
+
+    fn close_tab_by_id(&mut self, tab_id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.tabs.iter().position(|t| t.id == tab_id) {
+            self.close_tab_at(ix, window, cx);
         }
     }
 
@@ -616,10 +774,16 @@ impl AppView {
     ) {
         match result {
             Ok(update) => {
-                self.thread_list
-                    .update(cx, |list, cx| list.apply_tag_update(&update, cx));
-                if let Some(thread) = &self.active_thread {
-                    thread.update(cx, |t, cx| t.apply_tag_update(&update, cx));
+                // Propagate live tag updates to EVERY open search tab and matching thread tab.
+                for tab in &self.tabs {
+                    match &tab.kind {
+                        TabKind::Search { view, .. } => {
+                            view.update(cx, |list, cx| list.apply_tag_update(&update, cx));
+                        }
+                        TabKind::Thread { view, .. } => {
+                            view.update(cx, |t, cx| t.apply_tag_update(&update, cx));
+                        }
+                    }
                 }
                 if update.changes.is_empty() {
                     self.show_toast(format!("{label} (no change)"), false, cx);
@@ -811,92 +975,156 @@ impl AppView {
         cx.notify();
     }
 
-    fn open_thread(&mut self, thread_id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        match notmuch_db::load_thread_messages(thread_id) {
-            Ok(detail) => {
-                let allow_remote = self.allow_remote_images;
-                let use_tv = self.default_use_textview;
-                let view = cx.new(|cx| ThreadView::new(detail, allow_remote, use_tv, window, cx));
-                let sub = cx.subscribe_in(
-                    &view,
-                    window,
-                    |this, _view, event: &ThreadViewEvent, window, cx| match event {
-                        ThreadViewEvent::Close => this.close_thread(window, cx),
-                        ThreadViewEvent::StepThread(delta) => {
-                            let next_id = this
-                                .thread_list
-                                .update(cx, |list, cx| list.step_and_get_thread_id(*delta, cx));
-                            if let Some(id) = next_id {
-                                this.open_thread(&id, window, cx);
-                            }
-                        }
-                        ThreadViewEvent::MutateThreadTags {
-                            thread_id,
-                            add,
-                            remove,
-                            label,
-                        } => {
-                            this.run_thread_tag_mutation(
-                                thread_id.clone(),
-                                add.clone(),
-                                remove.clone(),
-                                label.clone(),
-                                cx,
-                            );
-                        }
-                        ThreadViewEvent::MutateMessageTags {
-                            thread_id,
-                            message_id,
-                            add,
-                            remove,
-                            label,
-                        } => {
-                            this.run_message_tag_mutation(
-                                thread_id.clone(),
-                                message_id.clone(),
-                                add.clone(),
-                                remove.clone(),
-                                label.clone(),
-                                cx,
-                            );
-                        }
-                        ThreadViewEvent::PromptMessageTags {
-                            thread_id,
-                            message_id,
-                            from,
-                            current_tags,
-                        } => {
-                            this.open_tag_prompt(
-                                TagTarget::Message {
-                                    thread_id: thread_id.clone(),
-                                    message_id: message_id.clone(),
-                                    from: from.clone(),
-                                    current_tags: current_tags.clone(),
-                                },
-                                window,
-                                cx,
-                            );
-                        }
-                    },
-                );
-                self.active_thread = Some(view);
-                self._thread_sub = Some(sub);
-                self.open_error = None;
-            }
-            Err(err) => {
-                self.open_error = Some(format!("Could not open thread {thread_id}: {err:#}"));
-            }
-        }
-        cx.notify();
+    fn build_thread_tab_kind(
+        &mut self,
+        tab_id: u64,
+        thread_id: &str,
+        source_list: WeakEntity<ThreadListView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<TabKind> {
+        let detail = notmuch_db::load_thread_messages(thread_id)?;
+        let subject = detail.subject.clone();
+        let allow_remote = self.allow_remote_images;
+        let use_tv = self.default_use_textview;
+        let view = cx.new(|cx| ThreadView::new(detail, allow_remote, use_tv, window, cx));
+        let sub = cx.subscribe_in(
+            &view,
+            window,
+            move |this, _view, event: &ThreadViewEvent, window, cx| match event {
+                ThreadViewEvent::Close => this.close_tab_by_id(tab_id, window, cx),
+                ThreadViewEvent::StepThread(delta) => {
+                    this.step_thread_in_tab(tab_id, *delta, window, cx);
+                }
+                ThreadViewEvent::MutateThreadTags {
+                    thread_id,
+                    add,
+                    remove,
+                    label,
+                } => {
+                    this.run_thread_tag_mutation(
+                        thread_id.clone(),
+                        add.clone(),
+                        remove.clone(),
+                        label.clone(),
+                        cx,
+                    );
+                }
+                ThreadViewEvent::MutateMessageTags {
+                    thread_id,
+                    message_id,
+                    add,
+                    remove,
+                    label,
+                } => {
+                    this.run_message_tag_mutation(
+                        thread_id.clone(),
+                        message_id.clone(),
+                        add.clone(),
+                        remove.clone(),
+                        label.clone(),
+                        cx,
+                    );
+                }
+                ThreadViewEvent::PromptMessageTags {
+                    thread_id,
+                    message_id,
+                    from,
+                    current_tags,
+                } => {
+                    this.open_tag_prompt(
+                        TagTarget::Message {
+                            thread_id: thread_id.clone(),
+                            message_id: message_id.clone(),
+                            from: from.clone(),
+                            current_tags: current_tags.clone(),
+                        },
+                        window,
+                        cx,
+                    );
+                }
+            },
+        );
+        Ok(TabKind::Thread {
+            view,
+            thread_id: thread_id.to_string(),
+            subject,
+            source_list,
+            _sub: sub,
+        })
     }
 
-    fn close_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.active_thread = None;
-        self._thread_sub = None;
-        self.thread_list.update(cx, |list, cx| {
-            list.focus_list(window, cx);
-        });
-        cx.notify();
+    fn open_thread_from_tab(
+        &mut self,
+        source_tab_id: u64,
+        thread_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Reuse an already-open tab for this thread instead of creating duplicates.
+        if let Some(existing_ix) = self.tabs.iter().position(|t| match &t.kind {
+            TabKind::Thread { thread_id: tid, .. } => tid == thread_id,
+            _ => false,
+        }) {
+            self.select_tab(existing_ix, window, cx);
+            return;
+        }
+
+        let source_list = self
+            .tabs
+            .iter()
+            .find(|t| t.id == source_tab_id)
+            .and_then(|t| match &t.kind {
+                TabKind::Search { view, .. } => Some(view.downgrade()),
+                _ => None,
+            })
+            .unwrap_or_else(|| WeakEntity::new_invalid());
+
+        let tab_id = self.alloc_tab_id();
+        match self.build_thread_tab_kind(tab_id, thread_id, source_list, window, cx) {
+            Ok(kind) => {
+                let insert_ix = (self.active_tab + 1).min(self.tabs.len());
+                self.tabs.insert(insert_ix, WorkspaceTab { id: tab_id, kind });
+                self.active_tab = insert_ix;
+                cx.notify();
+            }
+            Err(err) => {
+                self.show_toast(format!("Could not open thread {thread_id}: {err:#}"), true, cx);
+            }
+        }
+    }
+
+    fn step_thread_in_tab(
+        &mut self,
+        tab_id: u64,
+        delta: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ix) = self.tabs.iter().position(|t| t.id == tab_id) else {
+            return;
+        };
+        let source_list = match &self.tabs[ix].kind {
+            TabKind::Thread { source_list, .. } => source_list.clone(),
+            _ => return,
+        };
+        let Some(list_entity) = source_list.upgrade() else {
+            return;
+        };
+        let Some(next_id) = list_entity.update(cx, |list, cx| list.step_and_get_thread_id(delta, cx))
+        else {
+            return;
+        };
+
+        match self.build_thread_tab_kind(tab_id, &next_id, source_list, window, cx) {
+            Ok(kind) => {
+                self.tabs[ix].kind = kind;
+                cx.notify();
+            }
+            Err(err) => {
+                self.show_toast(format!("Could not open thread {next_id}: {err:#}"), true, cx);
+            }
+        }
     }
 
     fn open_help(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -921,12 +1149,172 @@ impl AppView {
             None => AppZoom::reset(window, cx),
         };
         if changed {
-            if let Some(thread) = &self.active_thread {
-                thread.update(cx, |t, cx| t.on_zoom_changed(cx));
+            for tab in &self.tabs {
+                match &tab.kind {
+                    TabKind::Search { view, .. } => view.update(cx, |_, cx| cx.notify()),
+                    TabKind::Thread { view, .. } => {
+                        view.update(cx, |t, cx| t.on_zoom_changed(cx));
+                    }
+                }
             }
-            self.thread_list.update(cx, |_, cx| cx.notify());
             cx.notify();
         }
+    }
+
+    fn render_tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let can_close = self.tabs.len() > 1;
+        // Elevated borderless tabs (Ghostty / Chrome style): active tab matches
+        // `theme.secondary` (the query bar / thread header directly below) and
+        // rises out of a subtly recessed bar strip with no border lines.
+        let bg_active = theme.secondary;
+        let bg_bar = Hsla {
+            l: if theme.is_dark() {
+                (bg_active.l - 0.045).max(0.02)
+            } else {
+                (bg_active.l - 0.06).max(0.0)
+            },
+            ..bg_active
+        };
+        let bg_inactive_hover = Hsla {
+            a: 0.55,
+            ..bg_active
+        };
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+
+        let mut tabs_row = div()
+            .id("workspace-tab-strip")
+            .flex()
+            .flex_row()
+            .items_end()
+            .gap_1()
+            .overflow_x_scroll();
+
+        for (ix, tab) in self.tabs.iter().enumerate() {
+            let active = ix == self.active_tab;
+            let tab_id = tab.id;
+            let title = tab.label();
+            let icon_name = if tab.is_search() {
+                if title == "tag:inbox" {
+                    IconName::Inbox
+                } else {
+                    IconName::Search
+                }
+            } else {
+                IconName::FileText
+            };
+            let group_name: SharedString = format!("tab-group-{tab_id}").into();
+
+            let pill = div()
+                .id(("workspace-tab", tab_id as usize))
+                .group(group_name.clone())
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_4()
+                .py_2()
+                .min_w(rems(11.0))
+                .max_w(rems(22.0))
+                .flex_shrink_0()
+                .rounded_t_lg()
+                .bg(if active { bg_active } else { transparent_black() })
+                .hover(move |s| {
+                    if active {
+                        s
+                    } else {
+                        s.bg(bg_inactive_hover).text_color(fg)
+                    }
+                })
+                .cursor_pointer()
+                .text_sm()
+                .text_color(if active { fg } else { muted_fg })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        this.select_tab(ix, window, cx);
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(move |this, _, window, cx| {
+                        this.close_tab_by_id(tab_id, window, cx);
+                    }),
+                )
+                .child(
+                    Icon::new(icon_name)
+                        .size_4()
+                        .text_color(if active { fg } else { muted_fg }),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(if active {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .child(title),
+                )
+                .when(can_close, |el| {
+                    let close_btn = div()
+                        .id(("workspace-tab-close", tab_id as usize))
+                        .p_0p5()
+                        .rounded_sm()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(muted_fg)
+                        .hover(move |s| s.text_color(fg))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.close_tab_by_id(tab_id, window, cx);
+                        }))
+                        .child(Icon::new(IconName::Close).size_3p5());
+
+                    el.child(if active {
+                        close_btn
+                    } else {
+                        close_btn.invisible().group_hover(group_name, |s| s.visible())
+                    })
+                });
+
+            tabs_row = tabs_row.child(pill);
+        }
+
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .w_full()
+            .px_2()
+            .pt_1p5()
+            .bg(bg_bar)
+            .child(tabs_row)
+            .child(
+                div()
+                    .id("new-search-tab")
+                    .mb_1()
+                    .p_1p5()
+                    .rounded_md()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(muted_fg)
+                    .hover(move |s| s.bg(bg_inactive_hover).text_color(fg))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let q = this.default_new_tab_query();
+                        this.open_search_tab(q, true, window, cx);
+                    }))
+                    .child(Icon::new(IconName::Plus).size_4()),
+            )
     }
 
     fn render_help_overlay(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1238,28 +1626,50 @@ fn format_tag_label(add: &[String], remove: &[String]) -> String {
 
 impl Render for AppView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let body: AnyElement = if let Some(thread) = &self.active_thread {
-            div().size_full().child(thread.clone()).into_any_element()
-        } else {
-            let mut root = div().flex().flex_col().size_full();
-            if let Some(err) = &self.open_error {
-                root = root.child(
-                    div()
-                        .px_3()
-                        .py_1()
-                        .bg(theme.danger)
-                        .text_color(theme.danger_foreground)
-                        .text_xs()
-                        .child(err.clone()),
-                );
+        let bg = cx.theme().background;
+        let fg = cx.theme().foreground;
+        let danger = cx.theme().danger;
+        let danger_fg = cx.theme().danger_foreground;
+        let active_body: AnyElement = match self.tabs.get(self.active_tab).map(|t| &t.kind) {
+            Some(TabKind::Search { view, .. }) => {
+                div().flex_1().min_h_0().size_full().child(view.clone()).into_any_element()
             }
-            root.child(self.thread_list.clone()).into_any_element()
+            Some(TabKind::Thread { view, .. }) => {
+                div().flex_1().min_h_0().size_full().child(view.clone()).into_any_element()
+            }
+            None => div().flex_1().into_any_element(),
         };
 
         let mut container = div()
             .relative()
+            .flex()
+            .flex_col()
             .size_full()
+            .bg(bg)
+            .text_color(fg)
+            .on_action(cx.listener(|this, _: &NewSearchTab, window, cx| {
+                let q = this.default_new_tab_query();
+                this.open_search_tab(q, true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                let ix = this.active_tab;
+                this.close_tab_at(ix, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NextTab, window, cx| {
+                this.step_tab(1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PrevTab, window, cx| {
+                this.step_tab(-1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectTab1, window, cx| this.select_tab(0, window, cx)))
+            .on_action(cx.listener(|this, _: &SelectTab2, window, cx| this.select_tab(1, window, cx)))
+            .on_action(cx.listener(|this, _: &SelectTab3, window, cx| this.select_tab(2, window, cx)))
+            .on_action(cx.listener(|this, _: &SelectTab4, window, cx| this.select_tab(3, window, cx)))
+            .on_action(cx.listener(|this, _: &SelectTab5, window, cx| this.select_tab(4, window, cx)))
+            .on_action(cx.listener(|this, _: &SelectTab6, window, cx| this.select_tab(5, window, cx)))
+            .on_action(cx.listener(|this, _: &SelectTab7, window, cx| this.select_tab(6, window, cx)))
+            .on_action(cx.listener(|this, _: &SelectTab8, window, cx| this.select_tab(7, window, cx)))
+            .on_action(cx.listener(|this, _: &SelectTab9, window, cx| this.select_tab(8, window, cx)))
             .on_action(cx.listener(|this, _: &ToggleHelp, window, cx| {
                 if this.help_open {
                     this.close_help(window, cx);
@@ -1279,13 +1689,14 @@ impl Render for AppView {
             .on_action(cx.listener(|this, _: &ZoomReset, window, cx| {
                 this.change_zoom(None, window, cx);
             }))
-            .child(body);
+            .child(self.render_tab_bar(cx))
+            .child(active_body);
 
         if let Some((msg, is_error)) = &self.toast {
-            let (bg, fg) = if *is_error {
-                (theme.danger, theme.danger_foreground)
+            let (toast_bg, toast_fg) = if *is_error {
+                (danger, danger_fg)
             } else {
-                (theme.foreground, theme.background)
+                (fg, bg)
             };
             container = container.child(
                 div()
@@ -1295,8 +1706,8 @@ impl Render for AppView {
                     .px_3()
                     .py_1p5()
                     .rounded_md()
-                    .bg(bg)
-                    .text_color(fg)
+                    .bg(toast_bg)
+                    .text_color(toast_fg)
                     .text_xs()
                     .font_weight(FontWeight::MEDIUM)
                     .child(msg.clone()),

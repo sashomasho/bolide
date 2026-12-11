@@ -34,6 +34,9 @@ pub enum ThreadListEvent {
     OpenThread {
         thread_id: String,
     },
+    QueryChanged {
+        query: String,
+    },
     MutateThreadTags {
         thread_id: String,
         add: Vec<String>,
@@ -137,6 +140,9 @@ impl ThreadListView {
     fn start_search(&mut self, query: String, cx: &mut Context<Self>) {
         let generation = self.search_generation.fetch_add(1, Ordering::AcqRel) + 1;
         self.active_query = query.clone();
+        cx.emit(ThreadListEvent::QueryChanged {
+            query: query.clone(),
+        });
         self.threads.clear();
         self.selected_index = 0;
         self.status = SearchStatus::Searching { loaded: 0 };
@@ -309,7 +315,7 @@ impl ThreadListView {
         });
     }
 
-    fn focus_query_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn focus_query_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input_focus = self.query_input.read(cx).focus_handle(cx);
         window.focus(&input_focus, cx);
         self.query_input.update(cx, |input, cx| {

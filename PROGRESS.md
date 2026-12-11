@@ -43,10 +43,13 @@ Build a pure-Rust, native-Wayland **notmuch** email client (Astroid-inspired) us
 - Short-lived `open_rw()` with Xapian lock retry, atomic sections (`begin_atomic`/`end_atomic`), and `maildir.synchronize_flags` support (`tags_to_maildir_flags`).
 - Astroid/`notmuch-tauri` actions in both thread list and thread view: `a` archive/unarchive (`-/+inbox`), `N` toggle `unread`, `*` toggle `flagged`, `l` interactive tag prompt modal (`+add -remove`, clickable current-tag removal chips, live-filtered DB tag suggestions), and `u` exact per-message undo stack with toast feedback and live in-place list/thread updates.
 
+### Multi-Tab Workspace (`src/main.rs`, `src/keymap.rs`, `src/thread_list.rs`)
+- Borderless elevated tab bar with bundled Lucide SVG icons (`Inbox`, `Search`, `FileText`, `Close`, `Plus`), hover-revealed close buttons, middle-click close, and deduplicated thread tabs.
+- Keyboard-first tab navigation (`Ctrl+t` new search tab, `Ctrl+w` / `q` close tab, `g t` / `g T` & `Ctrl+Tab` / `Ctrl+Shift+Tab` cycle tabs, `Alt+1..9` jump to tab).
+- Source-list tracking via `WeakEntity<ThreadListView>` for `J`/`K` stepping and return-to-source on close, plus live cross-tab propagation of tag mutations/undo and zoom.
+
 ## Next Steps
-1. **Multi-query / multi-thread tabs**:
-   - Workspace `TabBar` for keeping multiple search queries and open threads side-by-side (`Ctrl+t`, `Ctrl+w`, `gt`/`gT`).
-2. **Config file**:
-   - Optional TOML config (default query, zoom, theme, keybinding overrides matching `notmuch-tauri`).
-3. **Attachments & message actions**:
+1. **Config file**:
+   - Optional TOML config (default query, saved searches, zoom, theme, keybinding overrides matching `notmuch-tauri`).
+2. **Attachments & message actions**:
    - Attachment bar (save/open attachments) and external compose/reply hooks.
