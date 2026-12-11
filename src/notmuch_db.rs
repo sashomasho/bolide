@@ -1,17 +1,20 @@
-//! Read-only notmuch database queries with background streaming.
+//! Notmuch database queries (background streaming) and atomic tag mutations.
 //!
-//! Each query opens its own read-only handle on a worker thread (cheap in
-//! libnotmuch, and avoids locking out `notmuch new` or other clients).
+//! Each read query opens its own read-only handle on a worker thread (cheap in
+//! libnotmuch). Writes open a short-lived read-write handle (`open_rw`), apply
+//! changes inside one atomic section with optional `maildir.synchronize_flags`,
+//! and close immediately so `notmuch new` or other clients aren't locked out.
 
 use anyhow::{Context, Result, anyhow};
 use jiff::{Timestamp, Zoned, tz::TimeZone};
-use notmuch::{ConfigKey, Database, DatabaseMode, Exclude, Query, Sort};
+use notmuch::{ConfigKey, Database, DatabaseMode, Exclude, Message, Query, Sort};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
 };
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
 /// Small initial batch so the first screen paints in tens of milliseconds,
@@ -52,6 +55,41 @@ pub enum SearchEvent {
 pub fn open_ro() -> Result<Database> {
     Database::open_with_config(None::<&str>, DatabaseMode::ReadOnly, None::<&str>, None)
         .map_err(|e| anyhow!("failed to open notmuch database: {e}"))
+}
+
+/// Open the notmuch database read-write, retrying transient Xapian lock errors
+/// (e.g. while `notmuch new` is running) while failing immediately on permanent
+/// errors.
+pub fn open_rw() -> Result<Database> {
+    const ATTEMPTS: u32 = 20;
+    let mut last_err = String::new();
+    for attempt in 0..ATTEMPTS {
+        match Database::open_with_config(None::<&str>, DatabaseMode::ReadWrite, None::<&str>, None)
+        {
+            Ok(db) => return Ok(db),
+            Err(e) if !may_be_locked(&e) => {
+                return Err(anyhow!("failed to open notmuch database for writing: {e}"));
+            }
+            Err(e) => {
+                last_err = e.to_string();
+                if attempt + 1 < ATTEMPTS {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        }
+    }
+    Err(anyhow!(
+        "failed to open notmuch database for writing (locked?): {last_err}"
+    ))
+}
+
+fn may_be_locked(e: &notmuch::Error) -> bool {
+    use notmuch::{Error, Status};
+    matches!(
+        e,
+        Error::NotmuchError(Status::XapianException)
+            | Error::NotmuchVerboseError(Status::XapianException, _)
+    ) || e.to_string().to_ascii_lowercase().contains("lock")
 }
 
 /// Apply `search.exclude_tags` from the user's notmuch config (notmuch itself
@@ -299,6 +337,203 @@ fn collect_message_tree(
     }
 }
 
+/// Updated tags for a single message after a mutation.
+#[derive(Clone, Debug)]
+pub struct MessageTags {
+    pub id: String,
+    pub tags: Vec<String>,
+}
+
+/// Effective tag diff applied to one message — used to build exact, safe undo
+/// operations that never clobber unrelated tags modified later.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TagChange {
+    pub id: String,
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+}
+
+/// Authoritative tag state read back after a mutation, for live UI updates in
+/// both the thread list and any open thread view.
+#[derive(Clone, Debug)]
+pub struct TagUpdate {
+    pub thread_id: String,
+    pub thread_tags: Vec<String>,
+    pub messages: Vec<MessageTags>,
+    pub changes: Vec<TagChange>,
+}
+
+struct TagOp<'a> {
+    msg: Message,
+    add: &'a [String],
+    remove: &'a [String],
+}
+
+/// Parse user-entered tag operations (`+todo -inbox flagged`) into deduplicated
+/// `(add, remove)` lists. Bare words without `+`/`-` are treated as additions.
+pub fn parse_tag_ops(input: &str) -> (Vec<String>, Vec<String>) {
+    let mut add = BTreeSet::new();
+    let mut remove = BTreeSet::new();
+    for raw in input.split_whitespace() {
+        if let Some(tag) = raw.strip_prefix('-') {
+            if !tag.is_empty() {
+                add.remove(tag);
+                remove.insert(tag.to_string());
+            }
+        } else {
+            let tag = raw.strip_prefix('+').unwrap_or(raw);
+            if !tag.is_empty() {
+                remove.remove(tag);
+                add.insert(tag.to_string());
+            }
+        }
+    }
+    (add.into_iter().collect(), remove.into_iter().collect())
+}
+
+/// Add and/or remove tags on every message of `thread_id`.
+pub fn tag_thread(thread_id: &str, add: &[String], remove: &[String]) -> Result<TagUpdate> {
+    let db = open_rw()?;
+    let q = db
+        .create_query(&format!("thread:{thread_id}"))
+        .map_err(|e| anyhow!("invalid thread query {thread_id}: {e}"))?;
+    let msgs: Vec<Message> = q
+        .search_messages()
+        .map_err(|e| anyhow!("failed to search thread {thread_id}: {e}"))?
+        .collect();
+    let ops: Vec<TagOp<'_>> = msgs
+        .into_iter()
+        .map(|msg| TagOp { msg, add, remove })
+        .collect();
+    let changes = apply_tag_ops(&db, &ops)?;
+    read_back_thread_tags(&db, thread_id, changes)
+}
+
+/// Add and/or remove tags on a single message `message_id` inside `thread_id`.
+pub fn tag_message(
+    thread_id: &str,
+    message_id: &str,
+    add: &[String],
+    remove: &[String],
+) -> Result<TagUpdate> {
+    let db = open_rw()?;
+    let msg = db
+        .find_message(message_id)
+        .map_err(|e| anyhow!("failed to find message {message_id}: {e}"))?
+        .with_context(|| format!("message not found: {message_id}"))?;
+    let ops = [TagOp { msg, add, remove }];
+    let changes = apply_tag_ops(&db, &ops)?;
+    read_back_thread_tags(&db, thread_id, changes)
+}
+
+/// Revert an earlier set of `TagChange`s (removes what was added, re-adds what
+/// was removed) inside a single atomic section.
+pub fn undo_tags(thread_id: &str, changes: &[TagChange]) -> Result<TagUpdate> {
+    let db = open_rw()?;
+    let mut ops = Vec::with_capacity(changes.len());
+    for change in changes {
+        let msg = db
+            .find_message(&change.id)
+            .map_err(|e| anyhow!("failed to find message {}: {e}", change.id))?
+            .with_context(|| format!("message not found: {}", change.id))?;
+        ops.push(TagOp {
+            msg,
+            add: &change.removed,
+            remove: &change.added,
+        });
+    }
+    let undone = apply_tag_ops(&db, &ops)?;
+    read_back_thread_tags(&db, thread_id, undone)
+}
+
+/// Return every tag in the notmuch database, sorted (for tag prompt suggestions).
+pub fn all_tags() -> Result<Vec<String>> {
+    let db = open_ro()?;
+    let mut tags: Vec<String> = db
+        .all_tags()
+        .map_err(|e| anyhow!("failed to list tags: {e}"))?
+        .collect();
+    tags.sort();
+    Ok(tags)
+}
+
+fn apply_tag_ops(db: &Database, ops: &[TagOp<'_>]) -> Result<Vec<TagChange>> {
+    let sync_flags = db.config_bool(ConfigKey::MaildirFlags).unwrap_or(false);
+    db.begin_atomic()
+        .map_err(|e| anyhow!("failed to begin notmuch atomic section: {e}"))?;
+
+    let result = (|| -> std::result::Result<Vec<TagChange>, notmuch::Error> {
+        let mut changes = Vec::new();
+        for TagOp { msg, add, remove } in ops {
+            let before: BTreeSet<String> = msg.tags().collect();
+            if add.iter().all(|t| before.contains(t))
+                && !remove.iter().any(|t| before.contains(t))
+            {
+                continue;
+            }
+            msg.freeze()?;
+            for tag in remove.iter() {
+                msg.remove_tag(tag)?;
+            }
+            for tag in add.iter() {
+                msg.add_tag(tag)?;
+            }
+            msg.thaw()?;
+            if sync_flags {
+                msg.tags_to_maildir_flags()?;
+            }
+            let after: BTreeSet<String> = msg.tags().collect();
+            let added: Vec<String> = after.difference(&before).cloned().collect();
+            let removed: Vec<String> = before.difference(&after).cloned().collect();
+            if !added.is_empty() || !removed.is_empty() {
+                changes.push(TagChange {
+                    id: msg.id().into_owned(),
+                    added,
+                    removed,
+                });
+            }
+        }
+        Ok(changes)
+    })();
+
+    // On error, deliberately skip `end_atomic` so dropping `db` rolls back the
+    // partial atomic section cleanly.
+    let changes = result.map_err(|e| anyhow!("failed to update tags: {e}"))?;
+    db.end_atomic()
+        .map_err(|e| anyhow!("failed to commit notmuch atomic section: {e}"))?;
+    Ok(changes)
+}
+
+fn read_back_thread_tags(
+    db: &Database,
+    thread_id: &str,
+    changes: Vec<TagChange>,
+) -> Result<TagUpdate> {
+    let q = db
+        .create_query(&format!("thread:{thread_id}"))
+        .map_err(|e| anyhow!("failed to read back thread {thread_id}: {e}"))?;
+    let messages: Vec<MessageTags> = q
+        .search_messages()
+        .map_err(|e| anyhow!("failed to read back messages for {thread_id}: {e}"))?
+        .map(|m| MessageTags {
+            id: m.id().into_owned(),
+            tags: m.tags().collect(),
+        })
+        .collect();
+    let thread_tags: Vec<String> = messages
+        .iter()
+        .flat_map(|m| m.tags.iter().cloned())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    Ok(TagUpdate {
+        thread_id: thread_id.to_string(),
+        thread_tags,
+        messages,
+        changes,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -316,5 +551,12 @@ mod tests {
         assert_eq!(format_thread_date(1_762_000_000, &now, &tz), "Nov  1");
         // Previous year -> YYYY-MM-DD
         assert_eq!(format_thread_date(1_700_000_000, &now, &tz), "2023-11-14");
+    }
+
+    #[test]
+    fn parses_tag_ops_with_prefixes_and_overrides() {
+        let (add, remove) = parse_tag_ops("+todo -inbox flagged - + +todo -flagged");
+        assert_eq!(add, vec!["todo".to_string()]);
+        assert_eq!(remove, vec!["flagged".to_string(), "inbox".to_string()]);
     }
 }

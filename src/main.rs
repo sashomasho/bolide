@@ -12,14 +12,20 @@ use clap::{Parser, ValueEnum};
 use gpui_kit::component::{
     ActiveTheme, Sizable,
     button::{Button, ButtonVariants},
+    input::{Input, InputEvent, InputState},
     text::{TextView, TextViewState},
     tooltip::Tooltip,
 };
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use keymap::{DismissOverlay, HELP_SECTIONS, Quit, ToggleHelp, ZoomIn, ZoomOut, ZoomReset};
+use keymap::{
+    DismissOverlay, HELP_SECTIONS, Quit, ToggleHelp, UndoTag, ZoomIn, ZoomOut, ZoomReset,
+};
 use mail::{ParsedEmail, load_email, sample_email};
+use notmuch_db::{TagChange, TagUpdate, parse_tag_ops};
 use std::path::PathBuf;
-use thread_list::{OpenThreadEvent, ThreadListView};
+use std::time::Duration;
+use thread_list::{ThreadListEvent, ThreadListView, tag_colors};
 use thread_view::{ThreadView, ThreadViewEvent};
 use zoom::{AppZoom, ZOOM_STEP};
 
@@ -430,6 +436,61 @@ impl Render for MailViewer {
     }
 }
 
+const MAX_UNDO_HISTORY: usize = 50;
+
+#[derive(Clone, Debug)]
+struct UndoEntry {
+    label: String,
+    thread_id: String,
+    changes: Vec<TagChange>,
+}
+
+#[derive(Clone, Debug)]
+enum TagTarget {
+    Thread {
+        thread_id: String,
+        subject: String,
+        current_tags: Vec<String>,
+    },
+    Message {
+        thread_id: String,
+        message_id: String,
+        from: String,
+        current_tags: Vec<String>,
+    },
+}
+
+impl TagTarget {
+    fn title(&self) -> &'static str {
+        match self {
+            TagTarget::Thread { .. } => "Edit Thread Tags",
+            TagTarget::Message { .. } => "Edit Message Tags",
+        }
+    }
+
+    fn subtitle(&self) -> &str {
+        match self {
+            TagTarget::Thread { subject, .. } => subject,
+            TagTarget::Message { from, .. } => from,
+        }
+    }
+
+    fn current_tags(&self) -> &[String] {
+        match self {
+            TagTarget::Thread { current_tags, .. } | TagTarget::Message { current_tags, .. } => {
+                current_tags
+            }
+        }
+    }
+}
+
+struct TagPromptState {
+    target: TagTarget,
+    input: Entity<InputState>,
+    all_tags: Vec<String>,
+    _sub: Subscription,
+}
+
 /// Top-level Astroid-style workspace: shows the notmuch `ThreadListView`, and
 /// switches into a multi-message `ThreadView` when the user opens a thread.
 struct AppView {
@@ -437,6 +498,10 @@ struct AppView {
     active_thread: Option<Entity<ThreadView>>,
     help_open: bool,
     help_focus: FocusHandle,
+    tag_prompt: Option<TagPromptState>,
+    undo_stack: Vec<UndoEntry>,
+    toast: Option<(String, bool)>,
+    toast_generation: u64,
     open_error: Option<String>,
     default_use_textview: bool,
     allow_remote_images: bool,
@@ -457,8 +522,39 @@ impl AppView {
         let list_sub = cx.subscribe_in(
             &thread_list,
             window,
-            |this, _list, event: &OpenThreadEvent, window, cx| {
-                this.open_thread(&event.thread_id, window, cx);
+            |this, _list, event: &ThreadListEvent, window, cx| match event {
+                ThreadListEvent::OpenThread { thread_id } => {
+                    this.open_thread(thread_id, window, cx);
+                }
+                ThreadListEvent::MutateThreadTags {
+                    thread_id,
+                    add,
+                    remove,
+                    label,
+                } => {
+                    this.run_thread_tag_mutation(
+                        thread_id.clone(),
+                        add.clone(),
+                        remove.clone(),
+                        label.clone(),
+                        cx,
+                    );
+                }
+                ThreadListEvent::PromptThreadTags {
+                    thread_id,
+                    subject,
+                    current_tags,
+                } => {
+                    this.open_tag_prompt(
+                        TagTarget::Thread {
+                            thread_id: thread_id.clone(),
+                            subject: subject.clone(),
+                            current_tags: current_tags.clone(),
+                        },
+                        window,
+                        cx,
+                    );
+                }
             },
         );
 
@@ -467,12 +563,252 @@ impl AppView {
             active_thread: None,
             help_open: false,
             help_focus: cx.focus_handle(),
+            tag_prompt: None,
+            undo_stack: Vec::new(),
+            toast: None,
+            toast_generation: 0,
             open_error: None,
             default_use_textview: default_mode == ViewMode::Textview,
             allow_remote_images,
             _list_sub: list_sub,
             _thread_sub: None,
         }
+    }
+
+    fn restore_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(thread) = &self.active_thread {
+            thread.update(cx, |t, cx| t.focus_thread(window, cx));
+        } else {
+            self.thread_list
+                .update(cx, |list, cx| list.focus_list(window, cx));
+        }
+    }
+
+    fn show_toast(&mut self, message: String, is_error: bool, cx: &mut Context<Self>) {
+        self.toast_generation = self.toast_generation.wrapping_add(1);
+        let generation = self.toast_generation;
+        self.toast = Some((message, is_error));
+        cx.notify();
+
+        let timeout = if is_error {
+            Duration::from_secs(6)
+        } else {
+            Duration::from_millis(3500)
+        };
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(timeout).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.toast_generation == generation {
+                    this.toast = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn apply_tag_update_result(
+        &mut self,
+        result: anyhow::Result<TagUpdate>,
+        label: String,
+        record_undo: bool,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(update) => {
+                self.thread_list
+                    .update(cx, |list, cx| list.apply_tag_update(&update, cx));
+                if let Some(thread) = &self.active_thread {
+                    thread.update(cx, |t, cx| t.apply_tag_update(&update, cx));
+                }
+                if update.changes.is_empty() {
+                    self.show_toast(format!("{label} (no change)"), false, cx);
+                } else if record_undo {
+                    self.undo_stack.push(UndoEntry {
+                        label: label.clone(),
+                        thread_id: update.thread_id,
+                        changes: update.changes,
+                    });
+                    if self.undo_stack.len() > MAX_UNDO_HISTORY {
+                        self.undo_stack.remove(0);
+                    }
+                    self.show_toast(format!("{label} · u to undo"), false, cx);
+                } else {
+                    self.show_toast(format!("Undone: {label}"), false, cx);
+                }
+            }
+            Err(err) => {
+                self.show_toast(format!("Tag error: {err:#}"), true, cx);
+            }
+        }
+    }
+
+    fn run_thread_tag_mutation(
+        &mut self,
+        thread_id: String,
+        add: Vec<String>,
+        remove: Vec<String>,
+        label: String,
+        cx: &mut Context<Self>,
+    ) {
+        if add.is_empty() && remove.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { notmuch_db::tag_thread(&thread_id, &add, &remove) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.apply_tag_update_result(res, label, true, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn run_message_tag_mutation(
+        &mut self,
+        thread_id: String,
+        message_id: String,
+        add: Vec<String>,
+        remove: Vec<String>,
+        label: String,
+        cx: &mut Context<Self>,
+    ) {
+        if add.is_empty() && remove.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    notmuch_db::tag_message(&thread_id, &message_id, &add, &remove)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.apply_tag_update_result(res, label, true, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn undo_last_tag(&mut self, cx: &mut Context<Self>) {
+        let Some(entry) = self.undo_stack.pop() else {
+            self.show_toast("Nothing to undo".to_string(), false, cx);
+            return;
+        };
+        let label = entry.label;
+        let thread_id = entry.thread_id;
+        let changes = entry.changes;
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { notmuch_db::undo_tags(&thread_id, &changes) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.apply_tag_update_result(res, label, false, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn open_tag_prompt(&mut self, target: TagTarget, window: &mut Window, cx: &mut Context<Self>) {
+        self.help_open = false;
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("+add -remove (Enter to apply, Esc to cancel)")
+        });
+        let input_focus = input.read(cx).focus_handle(cx);
+        window.focus(&input_focus, cx);
+
+        let sub = cx.subscribe_in(
+            &input,
+            window,
+            |this, _input, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.submit_tag_prompt(window, cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            },
+        );
+
+        self.tag_prompt = Some(TagPromptState {
+            target,
+            input,
+            all_tags: Vec::new(),
+            _sub: sub,
+        });
+
+        cx.spawn(async move |this, cx| {
+            let tags = cx
+                .background_executor()
+                .spawn(async { notmuch_db::all_tags().unwrap_or_default() })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(prompt) = &mut this.tag_prompt {
+                    prompt.all_tags = tags;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+
+        cx.notify();
+    }
+
+    fn close_tag_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tag_prompt.take().is_some() {
+            self.restore_focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn append_tag_token(&mut self, token: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(prompt) = &self.tag_prompt else {
+            return;
+        };
+        let input = prompt.input.clone();
+        let current = input.read(cx).value().to_string();
+        let next = if current.ends_with(char::is_whitespace) || current.is_empty() {
+            format!("{current}{token} ")
+        } else {
+            // Replace the partial final token being typed.
+            match current.rfind(char::is_whitespace) {
+                Some(idx) => format!("{}{token} ", &current[..=idx]),
+                None => format!("{token} "),
+            }
+        };
+        input.update(cx, |state, cx| {
+            state.set_value(next, window, cx);
+        });
+        let focus = input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    fn submit_tag_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(prompt) = self.tag_prompt.take() else {
+            return;
+        };
+        let raw = prompt.input.read(cx).value().to_string();
+        self.restore_focus(window, cx);
+        let (add, remove) = parse_tag_ops(&raw);
+        if add.is_empty() && remove.is_empty() {
+            cx.notify();
+            return;
+        }
+        let label = format_tag_label(&add, &remove);
+        match prompt.target {
+            TagTarget::Thread { thread_id, .. } => {
+                self.run_thread_tag_mutation(thread_id, add, remove, label, cx);
+            }
+            TagTarget::Message {
+                thread_id,
+                message_id,
+                ..
+            } => {
+                self.run_message_tag_mutation(thread_id, message_id, add, remove, label, cx);
+            }
+        }
+        cx.notify();
     }
 
     fn open_thread(&mut self, thread_id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -493,6 +829,53 @@ impl AppView {
                             if let Some(id) = next_id {
                                 this.open_thread(&id, window, cx);
                             }
+                        }
+                        ThreadViewEvent::MutateThreadTags {
+                            thread_id,
+                            add,
+                            remove,
+                            label,
+                        } => {
+                            this.run_thread_tag_mutation(
+                                thread_id.clone(),
+                                add.clone(),
+                                remove.clone(),
+                                label.clone(),
+                                cx,
+                            );
+                        }
+                        ThreadViewEvent::MutateMessageTags {
+                            thread_id,
+                            message_id,
+                            add,
+                            remove,
+                            label,
+                        } => {
+                            this.run_message_tag_mutation(
+                                thread_id.clone(),
+                                message_id.clone(),
+                                add.clone(),
+                                remove.clone(),
+                                label.clone(),
+                                cx,
+                            );
+                        }
+                        ThreadViewEvent::PromptMessageTags {
+                            thread_id,
+                            message_id,
+                            from,
+                            current_tags,
+                        } => {
+                            this.open_tag_prompt(
+                                TagTarget::Message {
+                                    thread_id: thread_id.clone(),
+                                    message_id: message_id.clone(),
+                                    from: from.clone(),
+                                    current_tags: current_tags.clone(),
+                                },
+                                window,
+                                cx,
+                            );
                         }
                     },
                 );
@@ -517,6 +900,7 @@ impl AppView {
     }
 
     fn open_help(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tag_prompt = None;
         self.help_open = true;
         window.focus(&self.help_focus, cx);
         cx.notify();
@@ -527,12 +911,7 @@ impl AppView {
             return;
         }
         self.help_open = false;
-        if let Some(thread) = &self.active_thread {
-            thread.update(cx, |t, cx| t.focus_thread(window, cx));
-        } else {
-            self.thread_list
-                .update(cx, |list, cx| list.focus_list(window, cx));
-        }
+        self.restore_focus(window, cx);
         cx.notify();
     }
 
@@ -659,6 +1038,202 @@ impl AppView {
                     .child(sections),
             )
     }
+
+    fn render_tag_prompt_overlay(
+        &self,
+        prompt: &TagPromptState,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let is_dark = theme.is_dark();
+        let raw = prompt.input.read(cx).value().to_string();
+        let last_token = if raw.ends_with(char::is_whitespace) {
+            ""
+        } else {
+            raw.split_whitespace().last().unwrap_or("")
+        };
+        let (prefix, filter_stem) = if let Some(rest) = last_token.strip_prefix('-') {
+            ("-", rest.to_ascii_lowercase())
+        } else if let Some(rest) = last_token.strip_prefix('+') {
+            ("+", rest.to_ascii_lowercase())
+        } else {
+            ("+", last_token.to_ascii_lowercase())
+        };
+
+        let mut current_row = div().flex().flex_row().flex_wrap().gap_1();
+        for (ix, tag) in prompt.target.current_tags().iter().enumerate() {
+            let (pill_bg, pill_fg) = tag_colors(tag, is_dark);
+            let remove_token = format!("-{tag}");
+            current_row = current_row.child(
+                div()
+                    .id(("prompt-cur-tag", ix))
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded_sm()
+                    .bg(pill_bg)
+                    .text_color(pill_fg)
+                    .text_xs()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.append_tag_token(&remove_token, window, cx);
+                    }))
+                    .child(format!("{tag} ×")),
+            );
+        }
+
+        let suggestions: Vec<String> = prompt
+            .all_tags
+            .iter()
+            .filter(|t| {
+                filter_stem.is_empty() || t.to_ascii_lowercase().contains(&filter_stem)
+            })
+            .take(16)
+            .cloned()
+            .collect();
+
+        let mut suggestions_row = div().flex().flex_row().flex_wrap().gap_1();
+        for (ix, tag) in suggestions.into_iter().enumerate() {
+            let token = format!("{prefix}{tag}");
+            let label = token.clone();
+            suggestions_row = suggestions_row.child(
+                div()
+                    .id(("prompt-sug-tag", ix))
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded_sm()
+                    .bg(theme.muted)
+                    .text_color(theme.foreground)
+                    .hover(|s| s.bg(theme.list_hover))
+                    .text_xs()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.append_tag_token(&token, window, cx);
+                    }))
+                    .child(label),
+            );
+        }
+
+        div()
+            .id("tag-prompt-backdrop")
+            .key_context("TagPrompt")
+            .on_action(cx.listener(|this, _: &DismissOverlay, window, cx| {
+                this.close_tag_prompt(window, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.close_tag_prompt(window, cx);
+                }),
+            )
+            .absolute()
+            .inset_0()
+            .bg(rgba(0x00000088))
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_6()
+            .child(
+                div()
+                    .id("tag-prompt-card")
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .w(rems(32.0))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .p_5()
+                    .rounded_lg()
+                    .bg(theme.background)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(prompt.target.title()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .truncate()
+                                    .child(prompt.target.subtitle().to_string()),
+                            ),
+                    )
+                    .when(!prompt.target.current_tags().is_empty(), |el| {
+                        el.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child("Current tags (click to remove):"),
+                                )
+                                .child(current_row),
+                        )
+                    })
+                    .child(Input::new(&prompt.input).small().cleanable(true))
+                    .when(!prompt.all_tags.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child("Suggestions (click to insert):"),
+                                )
+                                .child(suggestions_row),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                Button::new("tag-prompt-cancel")
+                                    .small()
+                                    .outline()
+                                    .label("Cancel (Esc)")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.close_tag_prompt(window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("tag-prompt-apply")
+                                    .small()
+                                    .primary()
+                                    .label("Apply (Enter)")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.submit_tag_prompt(window, cx);
+                                    })),
+                            ),
+                    ),
+            )
+    }
+}
+
+fn format_tag_label(add: &[String], remove: &[String]) -> String {
+    let mut parts = Vec::with_capacity(add.len() + remove.len());
+    for tag in add {
+        parts.push(format!("+{tag}"));
+    }
+    for tag in remove {
+        parts.push(format!("-{tag}"));
+    }
+    parts.join(" ")
 }
 
 impl Render for AppView {
@@ -692,6 +1267,9 @@ impl Render for AppView {
                     this.open_help(window, cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &UndoTag, _, cx| {
+                this.undo_last_tag(cx);
+            }))
             .on_action(cx.listener(|this, _: &ZoomIn, window, cx| {
                 this.change_zoom(Some(ZOOM_STEP), window, cx);
             }))
@@ -703,7 +1281,31 @@ impl Render for AppView {
             }))
             .child(body);
 
-        if self.help_open {
+        if let Some((msg, is_error)) = &self.toast {
+            let (bg, fg) = if *is_error {
+                (theme.danger, theme.danger_foreground)
+            } else {
+                (theme.foreground, theme.background)
+            };
+            container = container.child(
+                div()
+                    .absolute()
+                    .bottom_8()
+                    .right_4()
+                    .px_3()
+                    .py_1p5()
+                    .rounded_md()
+                    .bg(bg)
+                    .text_color(fg)
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(msg.clone()),
+            );
+        }
+
+        if let Some(prompt) = &self.tag_prompt {
+            container = container.child(self.render_tag_prompt_overlay(prompt, cx));
+        } else if self.help_open {
             container = container.child(self.render_help_overlay(cx));
         }
 

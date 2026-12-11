@@ -10,13 +10,14 @@
 
 use crate::blitz_view::{BlitzMailView, BlitzSizing, BlitzViewEvent};
 use crate::keymap::{
-    ThreadBottom, ThreadClose, ThreadHalfPageDown, ThreadHalfPageUp, ThreadNextMessage,
-    ThreadNextThread, ThreadNextUnread, ThreadPageDown, ThreadPageUp, ThreadPrevMessage,
-    ThreadPrevThread, ThreadPrevUnread, ThreadRemoteImages, ThreadScrollDown, ThreadScrollUp,
-    ThreadToggleAll, ThreadToggleHtml, ThreadToggleMessage, ThreadTop, ZoomReset,
+    ThreadArchive, ThreadBottom, ThreadClose, ThreadEditTags, ThreadHalfPageDown, ThreadHalfPageUp,
+    ThreadNextMessage, ThreadNextThread, ThreadNextUnread, ThreadPageDown, ThreadPageUp,
+    ThreadPrevMessage, ThreadPrevThread, ThreadPrevUnread, ThreadRemoteImages, ThreadScrollDown,
+    ThreadScrollUp, ThreadToggleAll, ThreadToggleFlag, ThreadToggleHtml, ThreadToggleMessage,
+    ThreadToggleUnread, ThreadTop, ZoomReset,
 };
 use crate::mail::load_email;
-use crate::notmuch_db::{ThreadDetail, ThreadMessageMeta};
+use crate::notmuch_db::{TagUpdate, ThreadDetail, ThreadMessageMeta};
 use crate::thread_list::tag_colors;
 use crate::zoom::AppZoom;
 use gpui_kit::component::{
@@ -36,6 +37,25 @@ pub enum ThreadViewEvent {
     Close,
     /// Step to next (`+1`, `J`) or previous (`-1`, `K`) thread in the list.
     StepThread(isize),
+    MutateThreadTags {
+        thread_id: String,
+        add: Vec<String>,
+        remove: Vec<String>,
+        label: String,
+    },
+    MutateMessageTags {
+        thread_id: String,
+        message_id: String,
+        add: Vec<String>,
+        remove: Vec<String>,
+        label: String,
+    },
+    PromptMessageTags {
+        thread_id: String,
+        message_id: String,
+        from: String,
+        current_tags: Vec<String>,
+    },
 }
 
 struct LoadedMessage {
@@ -65,6 +85,7 @@ struct MessageSlot {
 pub struct ThreadView {
     focus_handle: FocusHandle,
     list_state: ListState,
+    thread_id: String,
     subject: String,
     messages: Vec<MessageSlot>,
     focused_index: usize,
@@ -132,6 +153,7 @@ impl ThreadView {
         Self {
             focus_handle,
             list_state,
+            thread_id: detail.thread_id,
             subject: detail.subject,
             messages,
             focused_index: first_expanded,
@@ -287,6 +309,83 @@ impl ThreadView {
 
     pub fn focus_thread(&self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
+    }
+
+    /// Update message tags and unread flags in place after a notmuch mutation.
+    pub fn apply_tag_update(&mut self, update: &TagUpdate, cx: &mut Context<Self>) {
+        if self.thread_id != update.thread_id {
+            return;
+        }
+        let mut changed = false;
+        for msg_tags in &update.messages {
+            if let Some(slot) = self.messages.iter_mut().find(|s| s.meta.id == msg_tags.id) {
+                slot.meta.tags = msg_tags.tags.clone();
+                slot.meta.unread = slot.meta.tags.iter().any(|t| t == "unread");
+                changed = true;
+            }
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    fn toggle_archive_thread(&mut self, cx: &mut Context<Self>) {
+        let in_inbox = self
+            .messages
+            .iter()
+            .any(|m| m.meta.tags.iter().any(|t| t == "inbox"));
+        let (add, remove, label) = if in_inbox {
+            (Vec::new(), vec!["inbox".to_string()], "Archived".to_string())
+        } else {
+            (
+                vec!["inbox".to_string()],
+                Vec::new(),
+                "Moved to inbox".to_string(),
+            )
+        };
+        cx.emit(ThreadViewEvent::MutateThreadTags {
+            thread_id: self.thread_id.clone(),
+            add,
+            remove,
+            label,
+        });
+    }
+
+    fn toggle_tag_on_focused_message(
+        &mut self,
+        tag: &str,
+        add_label: &str,
+        remove_label: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(slot) = self.messages.get(self.focused_index) else {
+            return;
+        };
+        let has_tag = slot.meta.tags.iter().any(|t| t == tag);
+        let (add, remove, label) = if has_tag {
+            (Vec::new(), vec![tag.to_string()], remove_label.to_string())
+        } else {
+            (vec![tag.to_string()], Vec::new(), add_label.to_string())
+        };
+        cx.emit(ThreadViewEvent::MutateMessageTags {
+            thread_id: self.thread_id.clone(),
+            message_id: slot.meta.id.clone(),
+            add,
+            remove,
+            label,
+        });
+    }
+
+    fn edit_tags_on_focused_message(&mut self, cx: &mut Context<Self>) {
+        let Some(slot) = self.messages.get(self.focused_index) else {
+            return;
+        };
+        cx.emit(ThreadViewEvent::PromptMessageTags {
+            thread_id: self.thread_id.clone(),
+            message_id: slot.meta.id.clone(),
+            from: slot.meta.from.clone(),
+            current_tags: slot.meta.tags.clone(),
+        });
     }
 
     /// Re-measure virtualized message cards and re-render expanded Blitz HTML
@@ -758,7 +857,7 @@ impl ThreadView {
                                 .child(format!("{zoom_pct}%")),
                         )
                     })
-                    .child("j/k scroll · n/p msg · o/O toggle · i images · H html · J/K thread · q back · ? help"),
+                    .child("j/k scroll · n/p msg · o/O toggle · a archive · N unread · * flag · l tags · u undo · q back · ? help"),
             )
     }
 }
@@ -852,6 +951,18 @@ impl Render for ThreadView {
             .on_action(cx.listener(|this, _: &ThreadToggleHtml, _, cx| {
                 let ix = this.focused_index;
                 this.toggle_message_renderer(ix, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ThreadArchive, _, cx| {
+                this.toggle_archive_thread(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ThreadToggleUnread, _, cx| {
+                this.toggle_tag_on_focused_message("unread", "Marked unread", "Marked read", cx);
+            }))
+            .on_action(cx.listener(|this, _: &ThreadToggleFlag, _, cx| {
+                this.toggle_tag_on_focused_message("flagged", "Flagged", "Unflagged", cx);
+            }))
+            .on_action(cx.listener(|this, _: &ThreadEditTags, _, cx| {
+                this.edit_tags_on_focused_message(cx);
             }))
             .on_action(cx.listener(|_this, _: &ThreadNextThread, _, cx| {
                 cx.emit(ThreadViewEvent::StepThread(1));

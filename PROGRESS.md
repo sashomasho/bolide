@@ -39,10 +39,14 @@ Build a pure-Rust, native-Wayland **notmuch** email client (Astroid-inspired) us
 - Centralized Astroid/`notmuch-tauri` actions and context-scoped keybindings (`ThreadList`, `QueryBar`, `ThreadView`, `BlitzMailView`, `HelpOverlay`), including multi-key `"g g"`, `Tab`/`Shift+Tab` unread jumps, `n`/`p` message focus, `o`/`O` expand/collapse, `J`/`K` next/prev thread, and `?` shortcuts overlay.
 - Application-wide zoom (`Ctrl++`/`Ctrl+=`, `Ctrl+-`, `Ctrl+0`, `--zoom <factor>`, clickable status bar zoom indicator) scaling GPUI `rem_size`, `Theme` font sizes, `rems`-based layouts, and Blitz `Viewport::zoom` + hit-testing in lockstep.
 
+### Tagging & Mutations (`src/notmuch_db.rs`, `src/main.rs`, `src/thread_list.rs`, `src/thread_view.rs`)
+- Short-lived `open_rw()` with Xapian lock retry, atomic sections (`begin_atomic`/`end_atomic`), and `maildir.synchronize_flags` support (`tags_to_maildir_flags`).
+- Astroid/`notmuch-tauri` actions in both thread list and thread view: `a` archive/unarchive (`-/+inbox`), `N` toggle `unread`, `*` toggle `flagged`, `l` interactive tag prompt modal (`+add -remove`, clickable current-tag removal chips, live-filtered DB tag suggestions), and `u` exact per-message undo stack with toast feedback and live in-place list/thread updates.
+
 ## Next Steps
-1. **Tagging & mutations**:
-   - Astroid tag actions (`a` archive, `N` toggle unread, `*` flag, `l` tag editor, `u` undo) using `notmuch::Database::open_rw()` + live list/thread updates.
-2. **Multi-query / multi-thread tabs**:
+1. **Multi-query / multi-thread tabs**:
    - Workspace `TabBar` for keeping multiple search queries and open threads side-by-side (`Ctrl+t`, `Ctrl+w`, `gt`/`gT`).
-3. **Config file**:
+2. **Config file**:
    - Optional TOML config (default query, zoom, theme, keybinding overrides matching `notmuch-tauri`).
+3. **Attachments & message actions**:
+   - Attachment bar (save/open attachments) and external compose/reply hooks.

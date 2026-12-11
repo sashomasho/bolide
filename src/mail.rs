@@ -123,17 +123,17 @@ pub fn parse_rfc822(raw: &[u8], source_label: String) -> Result<ParsedEmail> {
     // `mail-parser 1.0` includes `PartKind::Text` stand-ins in `html_body()`
     // and auto-converts them with `text_to_html`, which would falsely mark
     // plain-text-only emails as HTML.
-    let real_html_parts: Vec<String> = message
+    let real_html_parts: Vec<_> = message
         .html_body()
         .filter(|part| matches!(part.kind(), PartKind::Html))
-        .filter_map(|part| part.text().map(|s| s.into_owned()))
+        .filter_map(|part| part.text())
         .filter(|s| !s.trim().is_empty())
         .collect();
 
-    let real_text_parts: Vec<String> = message
+    let real_text_parts: Vec<_> = message
         .text_body()
         .filter(|part| matches!(part.kind(), PartKind::Text))
-        .filter_map(|part| part.text().map(|s| s.into_owned()))
+        .filter_map(|part| part.text())
         .filter(|s| !s.trim().is_empty())
         .collect();
 

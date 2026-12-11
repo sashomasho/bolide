@@ -10,10 +10,11 @@
 //! - `EventEmitter<OpenThreadEvent>` to decouple the list from the message viewer
 
 use crate::keymap::{
-    ListBottom, ListDown, ListHalfPageDown, ListHalfPageUp, ListNextUnread, ListOpen, ListPageDown,
-    ListPageUp, ListPrevUnread, ListRefresh, ListSearch, ListTop, ListUp, QueryEscape, ZoomReset,
+    ListArchive, ListBottom, ListDown, ListEditTags, ListHalfPageDown, ListHalfPageUp,
+    ListNextUnread, ListOpen, ListPageDown, ListPageUp, ListPrevUnread, ListRefresh, ListSearch,
+    ListToggleFlag, ListToggleUnread, ListTop, ListUp, QueryEscape, ZoomReset,
 };
-use crate::notmuch_db::{SearchEvent, ThreadRow, spawn_search};
+use crate::notmuch_db::{SearchEvent, TagUpdate, ThreadRow, spawn_search};
 use crate::zoom::AppZoom;
 use gpui_kit::component::{
     ActiveTheme, Sizable,
@@ -27,10 +28,23 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 
-/// Emitted when the user opens a thread (`Enter` or double-click).
+/// Events emitted from `ThreadListView` to `AppView`.
 #[derive(Clone, Debug)]
-pub struct OpenThreadEvent {
-    pub thread_id: String,
+pub enum ThreadListEvent {
+    OpenThread {
+        thread_id: String,
+    },
+    MutateThreadTags {
+        thread_id: String,
+        add: Vec<String>,
+        remove: Vec<String>,
+        label: String,
+    },
+    PromptThreadTags {
+        thread_id: String,
+        subject: String,
+        current_tags: Vec<String>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -53,7 +67,7 @@ pub struct ThreadListView {
     status: SearchStatus,
 }
 
-impl EventEmitter<OpenThreadEvent> for ThreadListView {}
+impl EventEmitter<ThreadListEvent> for ThreadListView {}
 
 impl Focusable for ThreadListView {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
@@ -245,10 +259,54 @@ impl ThreadListView {
     fn open_thread_at(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(row) = self.threads.get(index) {
             self.selected_index = index;
-            cx.emit(OpenThreadEvent {
+            cx.emit(ThreadListEvent::OpenThread {
                 thread_id: row.id.clone(),
             });
         }
+    }
+
+    /// Update a thread row's tags and unread status in place after a notmuch mutation.
+    pub fn apply_tag_update(&mut self, update: &TagUpdate, cx: &mut Context<Self>) {
+        if let Some(row) = self.threads.iter_mut().find(|r| r.id == update.thread_id) {
+            row.tags = update.thread_tags.clone();
+            row.unread = row.tags.iter().any(|t| t == "unread");
+            cx.notify();
+        }
+    }
+
+    fn toggle_tag_on_selected(
+        &mut self,
+        tag: &str,
+        add_label: &str,
+        remove_label: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(row) = self.threads.get(self.selected_index) else {
+            return;
+        };
+        let has_tag = row.tags.iter().any(|t| t == tag);
+        let (add, remove, label) = if has_tag {
+            (Vec::new(), vec![tag.to_string()], remove_label.to_string())
+        } else {
+            (vec![tag.to_string()], Vec::new(), add_label.to_string())
+        };
+        cx.emit(ThreadListEvent::MutateThreadTags {
+            thread_id: row.id.clone(),
+            add,
+            remove,
+            label,
+        });
+    }
+
+    fn edit_tags_on_selected(&mut self, cx: &mut Context<Self>) {
+        let Some(row) = self.threads.get(self.selected_index) else {
+            return;
+        };
+        cx.emit(ThreadListEvent::PromptThreadTags {
+            thread_id: row.id.clone(),
+            subject: row.subject.clone(),
+            current_tags: row.tags.clone(),
+        });
     }
 
     fn focus_query_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -544,7 +602,7 @@ impl ThreadListView {
                     .child(
                         div()
                             .text_color(theme.muted_foreground)
-                            .child("/ query · j/k move · Tab unread · Enter open · $ refresh · ? help"),
+                            .child("/ query · j/k move · a archive · N unread · * flag · l tags · u undo · ? help"),
                     ),
             )
     }
@@ -631,6 +689,18 @@ impl Render for ThreadListView {
                     .on_action(cx.listener(|this, _: &ListRefresh, _, cx| {
                         let q = this.active_query.clone();
                         this.start_search(q, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &ListArchive, _, cx| {
+                        this.toggle_tag_on_selected("inbox", "Moved to inbox", "Archived", cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &ListToggleUnread, _, cx| {
+                        this.toggle_tag_on_selected("unread", "Marked unread", "Marked read", cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &ListToggleFlag, _, cx| {
+                        this.toggle_tag_on_selected("flagged", "Flagged", "Unflagged", cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &ListEditTags, _, cx| {
+                        this.edit_tags_on_selected(cx);
                     }))
                     .on_action(cx.listener(|this, _: &ListOpen, _, cx| {
                         this.open_thread_at(this.selected_index, cx);
