@@ -19,6 +19,7 @@ actions!(
     [
         Quit,
         ToggleHelp,
+        ConfirmOverlay,
         DismissOverlay,
         UndoTag,
         ZoomIn,
@@ -204,6 +205,11 @@ pub fn bind_default_keys(cx: &mut App) {
         KeyBinding::new("q", DismissOverlay, Some("HelpOverlay")),
         KeyBinding::new("?", DismissOverlay, Some("HelpOverlay")),
         KeyBinding::new("escape", DismissOverlay, Some("TagPrompt")),
+        KeyBinding::new("enter", ConfirmOverlay, Some("ConfirmUndo")),
+        KeyBinding::new("y", ConfirmOverlay, Some("ConfirmUndo")),
+        KeyBinding::new("escape", DismissOverlay, Some("ConfirmUndo")),
+        KeyBinding::new("n", DismissOverlay, Some("ConfirmUndo")),
+        KeyBinding::new("q", DismissOverlay, Some("ConfirmUndo")),
         // Selection copy inside Blitz HTML views
         KeyBinding::new("ctrl-c", CopySelection, Some("BlitzMailView")),
         KeyBinding::new("cmd-c", CopySelection, Some("BlitzMailView")),

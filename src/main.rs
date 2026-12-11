@@ -19,9 +19,9 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use keymap::{
-    CloseTab, DismissOverlay, HELP_SECTIONS, NewSearchTab, NextTab, PrevTab, Quit, SelectTab1,
-    SelectTab2, SelectTab3, SelectTab4, SelectTab5, SelectTab6, SelectTab7, SelectTab8, SelectTab9,
-    ToggleHelp, UndoTag, ZoomIn, ZoomOut, ZoomReset,
+    CloseTab, ConfirmOverlay, DismissOverlay, HELP_SECTIONS, NewSearchTab, NextTab, PrevTab, Quit,
+    SelectTab1, SelectTab2, SelectTab3, SelectTab4, SelectTab5, SelectTab6, SelectTab7, SelectTab8,
+    SelectTab9, ToggleHelp, UndoTag, ZoomIn, ZoomOut, ZoomReset,
 };
 use mail::{ParsedEmail, load_email, sample_email};
 use notmuch_db::{TagChange, TagUpdate, parse_tag_ops};
@@ -544,6 +544,8 @@ struct AppView {
     next_tab_id: u64,
     help_open: bool,
     help_focus: FocusHandle,
+    undo_confirm_open: bool,
+    undo_confirm_focus: FocusHandle,
     tag_prompt: Option<TagPromptState>,
     undo_stack: Vec<UndoEntry>,
     toast: Option<(String, bool)>,
@@ -566,6 +568,8 @@ impl AppView {
             next_tab_id: 1,
             help_open: false,
             help_focus: cx.focus_handle(),
+            undo_confirm_open: false,
+            undo_confirm_focus: cx.focus_handle(),
             tag_prompt: None,
             undo_stack: Vec::new(),
             toast: None,
@@ -856,9 +860,32 @@ impl AppView {
         .detach();
     }
 
-    fn undo_last_tag(&mut self, cx: &mut Context<Self>) {
-        let Some(entry) = self.undo_stack.pop() else {
+    fn request_undo_last_tag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.undo_stack.is_empty() {
             self.show_toast("Nothing to undo".to_string(), false, cx);
+            return;
+        }
+        self.help_open = false;
+        self.tag_prompt = None;
+        self.undo_confirm_open = true;
+        window.focus(&self.undo_confirm_focus, cx);
+        cx.notify();
+    }
+
+    fn close_undo_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.undo_confirm_open {
+            return;
+        }
+        self.undo_confirm_open = false;
+        self.restore_focus(window, cx);
+        cx.notify();
+    }
+
+    fn confirm_undo_last_tag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.undo_confirm_open = false;
+        self.restore_focus(window, cx);
+        let Some(entry) = self.undo_stack.pop() else {
+            cx.notify();
             return;
         };
         let label = entry.label;
@@ -874,10 +901,12 @@ impl AppView {
             });
         })
         .detach();
+        cx.notify();
     }
 
     fn open_tag_prompt(&mut self, target: TagTarget, window: &mut Window, cx: &mut Context<Self>) {
         self.help_open = false;
+        self.undo_confirm_open = false;
         let input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("+add -remove (Enter to apply, Esc to cancel)")
         });
@@ -1129,6 +1158,7 @@ impl AppView {
 
     fn open_help(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.tag_prompt = None;
+        self.undo_confirm_open = false;
         self.help_open = true;
         window.focus(&self.help_focus, cx);
         cx.notify();
@@ -1427,6 +1457,130 @@ impl AppView {
             )
     }
 
+    fn render_undo_confirm_overlay(
+        &self,
+        entry: &UndoEntry,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let msg_count = entry.changes.len();
+        let mut to_restore: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+        let mut to_remove: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+        for ch in &entry.changes {
+            for t in &ch.removed {
+                to_restore.insert(t.as_str());
+            }
+            for t in &ch.added {
+                to_remove.insert(t.as_str());
+            }
+        }
+        let mut diff_parts = Vec::new();
+        for t in to_restore {
+            diff_parts.push(format!("+{t}"));
+        }
+        for t in to_remove {
+            diff_parts.push(format!("-{t}"));
+        }
+        let diff_summary = diff_parts.join(" ");
+
+        div()
+            .id("undo-confirm-backdrop")
+            .track_focus(&self.undo_confirm_focus)
+            .key_context("ConfirmUndo")
+            .on_action(cx.listener(|this, _: &ConfirmOverlay, window, cx| {
+                this.confirm_undo_last_tag(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &DismissOverlay, window, cx| {
+                this.close_undo_confirm(window, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.close_undo_confirm(window, cx);
+                }),
+            )
+            .absolute()
+            .inset_0()
+            .bg(rgba(0x00000088))
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_6()
+            .child(
+                div()
+                    .id("undo-confirm-card")
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .w(rems(26.0))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .p_5()
+                    .rounded_lg()
+                    .bg(theme.background)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Undo last tag change?"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .p_3()
+                            .rounded_md()
+                            .bg(theme.secondary)
+                            .text_xs()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.foreground)
+                                    .child(format!(
+                                        "{} ({msg_count} message{})",
+                                        entry.label,
+                                        if msg_count == 1 { "" } else { "s" }
+                                    )),
+                            )
+                            .when(!diff_summary.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .text_color(theme.muted_foreground)
+                                        .child(format!("Will apply: {diff_summary}")),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                Button::new("undo-confirm-cancel")
+                                    .small()
+                                    .outline()
+                                    .label("Cancel (Esc / n)")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.close_undo_confirm(window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("undo-confirm-ok")
+                                    .small()
+                                    .primary()
+                                    .label("Undo (Enter / y)")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.confirm_undo_last_tag(window, cx);
+                                    })),
+                            ),
+                    ),
+            )
+    }
+
     fn render_tag_prompt_overlay(
         &self,
         prompt: &TagPromptState,
@@ -1677,8 +1831,8 @@ impl Render for AppView {
                     this.open_help(window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &UndoTag, _, cx| {
-                this.undo_last_tag(cx);
+            .on_action(cx.listener(|this, _: &UndoTag, window, cx| {
+                this.request_undo_last_tag(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ZoomIn, window, cx| {
                 this.change_zoom(Some(ZOOM_STEP), window, cx);
@@ -1714,7 +1868,11 @@ impl Render for AppView {
             );
         }
 
-        if let Some(prompt) = &self.tag_prompt {
+        if self.undo_confirm_open {
+            if let Some(entry) = self.undo_stack.last() {
+                container = container.child(self.render_undo_confirm_overlay(entry, cx));
+            }
+        } else if let Some(prompt) = &self.tag_prompt {
             container = container.child(self.render_tag_prompt_overlay(prompt, cx));
         } else if self.help_open {
             container = container.child(self.render_help_overlay(cx));
