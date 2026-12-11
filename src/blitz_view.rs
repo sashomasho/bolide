@@ -3,8 +3,8 @@ use anyrender::ImageRenderer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use atomic_refcell::AtomicRefCell;
 use blitz_dom::{
-    DocumentConfig, EventDriver, FontContext, NoopEventHandler, Point as DomPoint,
-    UserAgentStylesheet,
+    DocumentConfig, EventDriver, FontContext, NodeId, NoopEventHandler, Point as DomPoint,
+    QualName, UserAgentStylesheet, local_name, ns,
 };
 use blitz_html::HtmlDocument;
 use blitz_traits::events::{
@@ -584,6 +584,21 @@ impl BlitzMailView {
 
         let now = self.now_timestamp();
         self.doc.resolve_frame(now);
+        // Work around blitz-dom 0.3.0-beta.7 silently dropping non-`table-cell` /
+        // non-`table-row` children inside tables (common in Alertmanager, Mailgun,
+        // and responsive email templates that put `display: block !important` on `<td>`).
+        for _ in 0..2 {
+            if rescue_blitz_table_layout(&mut self.doc) {
+                // Temporarily disable incremental layout for this re-resolve so Blitz
+                // reconstructs the box tree for all descendants whose damage flags
+                // were cleared when the parent cell was initially skipped by table.rs.
+                self.doc.set_incremental_layout(false);
+                self.doc.resolve_frame(now);
+                self.doc.set_incremental_layout(true);
+            } else {
+                break;
+            }
+        }
         // Clear Blitz's DOM change flag after resolving so subsequent scroll/hover frames
         // don't re-rasterize unchanged tiles on the CPU.
         self.doc.clear_changes();
@@ -641,6 +656,117 @@ fn measure_content_height_css(doc: &HtmlDocument) -> f32 {
     }
     // Small bottom padding prevents descenders on the last line from clipping.
     (h + 8.0).ceil().clamp(40.0, 24_000.0)
+}
+
+/// Work around a `blitz-dom 0.3.0-beta.7` table-layout limitation:
+/// `collect_table_cells` ignores any child inside a `table` / `tbody` / `tr`
+/// whose computed `display` is `block`/`flex`/etc. instead of wrapping it in an
+/// anonymous table box (CSS Table §2.1). Email templates (Alertmanager, Mailgun,
+/// responsive layouts) frequently put `display: block !important` on `<td>` or
+/// `<tr>`, which caused the entire email body to disappear.
+///
+/// This pass inspects Blitz's resolved styles and restores `display: table-cell`
+/// / `display: table-row` only on non-hidden, in-flow children that Blitz would
+/// otherwise drop.
+fn rescue_blitz_table_layout(doc: &mut HtmlDocument) -> bool {
+    let mut fixes: Vec<(NodeId, &'static str)> = Vec::new();
+    let mut stack = vec![doc.root_node().id];
+
+    while let Some(node_id) = stack.pop() {
+        let Some(node) = doc.get_node(node_id) else {
+            continue;
+        };
+        let children: Vec<NodeId> = node.children.to_vec();
+        let display = if node.is_element() {
+            Some(doc.resolved_style_value(node_id, "display"))
+        } else {
+            None
+        };
+
+        if let Some(parent_display) = display.as_deref() {
+            match parent_display {
+                "table-row" => {
+                    for &child_id in &children {
+                        if let Some(child) = doc.get_node(child_id) {
+                            if !child.is_element() {
+                                continue;
+                            }
+                            let cd = doc.resolved_style_value(child_id, "display");
+                            let pos = doc.resolved_style_value(child_id, "position");
+                            if !matches!(cd.as_str(), "none" | "table-cell" | "contents" | "")
+                                && !matches!(pos.as_str(), "absolute" | "fixed")
+                            {
+                                fixes.push((child_id, "table-cell"));
+                            }
+                        }
+                    }
+                }
+                "table" | "inline-table" | "table-row-group" | "table-header-group"
+                | "table-footer-group" => {
+                    for &child_id in &children {
+                        let Some(child) = doc.get_node(child_id) else {
+                            continue;
+                        };
+                        let Some(el) = child.element_data() else {
+                            continue;
+                        };
+                        let tag = &*el.name.local;
+                        let target = if tag.eq_ignore_ascii_case("tr") {
+                            Some("table-row")
+                        } else if tag.eq_ignore_ascii_case("td") || tag.eq_ignore_ascii_case("th")
+                        {
+                            Some("table-cell")
+                        } else {
+                            None
+                        };
+                        if let Some(target_display) = target {
+                            let cd = doc.resolved_style_value(child_id, "display");
+                            let pos = doc.resolved_style_value(child_id, "position");
+                            if cd != "none"
+                                && cd != target_display
+                                && cd != "contents"
+                                && !cd.is_empty()
+                                && !matches!(pos.as_str(), "absolute" | "fixed")
+                            {
+                                fixes.push((child_id, target_display));
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        stack.extend(children);
+    }
+
+    if fixes.is_empty() {
+        return false;
+    }
+
+    let style_name = QualName::new(None, ns!(), local_name!("style"));
+    let updates: Vec<(NodeId, String)> = fixes
+        .into_iter()
+        .filter_map(|(node_id, target_display)| {
+            let existing = doc
+                .get_node(node_id)
+                .and_then(|n| n.element_data())
+                .and_then(|el| el.attr(local_name!("style")))
+                .unwrap_or("");
+            let next = doc.style_attr_set_property(existing, "display", target_display, true)?;
+            Some((node_id, next))
+        })
+        .collect();
+
+    if updates.is_empty() {
+        return false;
+    }
+
+    let mut mutator = doc.mutate();
+    for (node_id, new_style) in updates {
+        mutator.set_attribute(node_id, style_name.clone(), &new_style);
+    }
+    true
 }
 
 impl Render for BlitzMailView {
@@ -850,5 +976,81 @@ fn map_cursor_icon(icon: CursorIcon) -> CursorStyle {
         CursorIcon::NsResize | CursorIcon::RowResize => CursorStyle::ResizeUpDown,
         CursorIcon::Crosshair => CursorStyle::Crosshair,
         _ => CursorStyle::Arrow,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn rescues_display_block_table_cells_without_unhiding_display_none() {
+        // Mirrors Alertmanager / Mailgun transactional templates: outer <td> has
+        // `display: block !important`, and its height comes from a nested inner
+        // <table> (no explicit height on the wrapper <div>), exercising both
+        // table-cell rescue and full-subtree box reconstruction.
+        let html = r#"<!DOCTYPE html>
+<html>
+<body style="margin: 0; padding: 0;">
+<table style="width: 100%; margin: 0;">
+  <tr>
+    <td></td>
+    <td id="content-cell" width="600" style="display: block !important; max-width: 600px !important; width: 100% !important; margin: 0 auto;">
+      <div>
+        <table width="100%">
+          <tr><td style="padding: 20px;">1 alert for ProbeDown</td></tr>
+          <tr><td style="padding: 20px;">Labels<br/>alertname = ProbeDown<br/>severity = critical</td></tr>
+        </table>
+      </div>
+    </td>
+    <td id="hidden-cell" style="display: none;">hidden preheader</td>
+    <td></td>
+  </tr>
+</table>
+</body>
+</html>"#;
+
+        let mut doc = HtmlDocument::from_html(
+            html,
+            DocumentConfig {
+                viewport: Some(Viewport {
+                    window_size: (900, 800),
+                    hidpi_scale: 1.0,
+                    color_scheme: ColorScheme::Light,
+                    zoom: 1.0,
+                }),
+                ua_stylesheets: vec![UserAgentStylesheet::default_sheet()],
+                ..Default::default()
+            },
+        );
+        let now = Timestamp::from_duration(Duration::ZERO);
+        doc.resolve_frame(now);
+
+        // Before rescue, blitz-dom drops the `display: block !important` <td> completely.
+        let before_h = measure_content_height_css(&doc);
+        assert!(
+            before_h <= 48.0,
+            "expected unrescued height to collapse, got {before_h}"
+        );
+
+        assert!(rescue_blitz_table_layout(&mut doc));
+        doc.set_incremental_layout(false);
+        doc.resolve_frame(now);
+        doc.set_incremental_layout(true);
+
+        // After rescue + full box-tree rebuild, the nested inner table lays out normally.
+        let after_h = measure_content_height_css(&doc);
+        assert!(
+            after_h >= 120.0,
+            "expected rescued nested-table height >= 120px, got {after_h}"
+        );
+
+        // Second pass should be a no-op, and the hidden cell must stay `display: none`.
+        assert!(!rescue_blitz_table_layout(&mut doc));
+        let hidden_id = doc
+            .query_selector("#hidden-cell")
+            .expect("valid selector")
+            .expect("#hidden-cell exists");
+        assert_eq!(doc.resolved_style_value(hidden_id, "display"), "none");
     }
 }
