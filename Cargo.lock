@@ -3072,6 +3072,7 @@ dependencies = [
  "clap",
  "cursor-icon",
  "gpui-kit",
+ "html5ever 0.40.1",
  "image",
  "jiff 0.2.46",
  "keyboard-types",

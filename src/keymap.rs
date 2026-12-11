@@ -107,7 +107,7 @@ pub const HELP_SECTIONS: &[HelpSection] = &[
             HelpEntry { keys: "Enter / o", description: "Expand / collapse focused message" },
             HelpEntry { keys: "O", description: "Expand / collapse all messages" },
             HelpEntry { keys: "i", description: "Toggle remote images" },
-            HelpEntry { keys: "H", description: "Toggle Blitz HTML / TextView on message" },
+            HelpEntry { keys: "H", description: "Toggle HTML (Blitz) / plain text (TextView)" },
             HelpEntry { keys: "J / K", description: "Open next / previous thread in list" },
             HelpEntry { keys: "q / Esc", description: "Close thread and return to list" },
         ],

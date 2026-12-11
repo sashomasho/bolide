@@ -1,4 +1,5 @@
 mod blitz_view;
+mod html2text;
 mod keymap;
 mod mail;
 mod notmuch_db;
@@ -11,7 +12,7 @@ use clap::{Parser, ValueEnum};
 use gpui_kit::component::{
     ActiveTheme, Sizable,
     button::{Button, ButtonVariants},
-    text::TextView,
+    text::{TextView, TextViewState},
     tooltip::Tooltip,
 };
 use gpui_kit::*;
@@ -81,9 +82,9 @@ struct MailViewer {
     mode: ViewMode,
     allow_remote_images: bool,
     show_back: bool,
-    html: SharedString,
-    /// Only created for HTML emails (`email.had_html_part`); plain-text emails
-    /// render natively in GPUI `TextView` with zero Blitz overhead.
+    /// Built strictly from the email's genuine `text/plain` part.
+    text_state: Option<Entity<TextViewState>>,
+    /// Built strictly from the email's genuine `text/html` part.
     blitz: Option<Entity<BlitzMailView>>,
 }
 
@@ -104,20 +105,24 @@ impl MailViewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let html: SharedString = email.html.clone().into();
-        let (mode, blitz) = if email.had_html_part {
-            let blitz_html = email.html.clone();
-            let entity = cx.new(|cx| {
+        let text_state = email
+            .text_html
+            .as_deref()
+            .map(|text_html| cx.new(|cx| TextViewState::html(text_html, cx)));
+        let blitz = email.html.clone().map(|blitz_html| {
+            cx.new(|cx| {
                 BlitzMailView::new(
                     blitz_html,
                     allow_remote_images,
                     BlitzSizing::FillViewport,
                     cx,
                 )
-            });
-            (mode, Some(entity))
-        } else {
-            (ViewMode::Textview, None)
+            })
+        });
+        let mode = match (blitz.is_some(), text_state.is_some()) {
+            (true, true) => mode,
+            (true, false) => ViewMode::Blitz,
+            (false, _) => ViewMode::Textview,
         };
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
@@ -128,7 +133,7 @@ impl MailViewer {
             mode,
             allow_remote_images,
             show_back,
-            html,
+            text_state,
             blitz,
         }
     }
@@ -238,33 +243,35 @@ impl MailViewer {
         );
 
         if self.blitz.is_some() {
-            row = row.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .flex_shrink_0()
-                    .child({
-                        let label = if self.allow_remote_images {
-                            "Remote Images: On"
-                        } else {
-                            "Load Remote Images"
-                        };
-                        let btn = Button::new("toggle-remote-images").small().label(label);
-                        let btn = if self.allow_remote_images {
-                            btn.primary()
-                        } else {
-                            btn.outline()
-                        };
-                        btn.on_click(cx.listener(|this, _, _, cx| {
-                            this.toggle_remote_images(cx);
-                        }))
-                    })
-                    .child(mode_btn("mode-blitz", "Blitz", ViewMode::Blitz))
-                    .child(mode_btn("mode-textview", "TextView", ViewMode::Textview))
-                    .child(mode_btn("mode-both", "Side-by-Side", ViewMode::Both)),
-            );
+            let mut controls = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .flex_shrink_0()
+                .child({
+                    let label = if self.allow_remote_images {
+                        "Remote Images: On"
+                    } else {
+                        "Load Remote Images"
+                    };
+                    let btn = Button::new("toggle-remote-images").small().label(label);
+                    let btn = if self.allow_remote_images {
+                        btn.primary()
+                    } else {
+                        btn.outline()
+                    };
+                    btn.on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_remote_images(cx);
+                    }))
+                });
+            if self.text_state.is_some() {
+                controls = controls
+                    .child(mode_btn("mode-blitz", "HTML (Blitz)", ViewMode::Blitz))
+                    .child(mode_btn("mode-textview", "Plain Text", ViewMode::Textview))
+                    .child(mode_btn("mode-both", "Side-by-Side", ViewMode::Both));
+            }
+            row = row.child(controls);
         }
 
         row
@@ -305,7 +312,7 @@ impl Render for MailViewer {
         let bg = theme.background;
 
         let show_blitz = self.blitz.is_some() && self.mode.shows_blitz();
-        let show_textview = !show_blitz || self.mode.shows_textview();
+        let show_textview = self.text_state.is_some() && (!show_blitz || self.mode.shows_textview());
 
         let remote_label = if self.allow_remote_images {
             "remote images allowed"
@@ -321,7 +328,7 @@ impl Render for MailViewer {
             .size_full()
             .overflow_hidden();
 
-        if show_textview {
+        if let Some(text_state) = self.text_state.as_ref().filter(|_| show_textview) {
             let mut pane = div()
                 .flex()
                 .flex_col()
@@ -335,14 +342,8 @@ impl Render for MailViewer {
                 pane = pane.border_r_1().border_color(border);
             }
 
-            let (title, subtitle) = if self.email.had_html_part {
-                ("TextView", "gpui-component::TextView::html (native GPUI)")
-            } else {
-                ("Plain Text", "native GPUI TextView")
-            };
-
             pane = pane
-                .child(Self::render_pane_title(title, subtitle, cx))
+                .child(Self::render_pane_title("Plain Text", "native GPUI TextView", cx))
                 .child(
                     div()
                         .flex_1()
@@ -350,7 +351,7 @@ impl Render for MailViewer {
                         .p_4()
                         .overflow_hidden()
                         .child(
-                            TextView::html("mail-textview", self.html.clone())
+                            TextView::new(text_state)
                                 .scrollable(true)
                                 .selectable(true)
                                 .on_link_click(|url, _event, _window, cx| {
@@ -368,6 +369,15 @@ impl Render for MailViewer {
                 );
 
             content = content.child(pane);
+        } else if !show_blitz {
+            content = content.child(
+                div()
+                    .flex_1()
+                    .p_6()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child("(Empty email body)"),
+            );
         }
 
         if let Some(blitz) = self.blitz.as_ref().filter(|_| show_blitz) {

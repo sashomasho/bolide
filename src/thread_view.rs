@@ -15,7 +15,7 @@ use crate::keymap::{
     ThreadPrevThread, ThreadPrevUnread, ThreadRemoteImages, ThreadScrollDown, ThreadScrollUp,
     ThreadToggleAll, ThreadToggleHtml, ThreadToggleMessage, ThreadTop, ZoomReset,
 };
-use crate::mail::{ParsedEmail, load_email};
+use crate::mail::load_email;
 use crate::notmuch_db::{ThreadDetail, ThreadMessageMeta};
 use crate::thread_list::tag_colors;
 use crate::zoom::AppZoom;
@@ -39,17 +39,21 @@ pub enum ThreadViewEvent {
 }
 
 struct LoadedMessage {
-    email: ParsedEmail,
-    /// Persistent `TextViewState` entity created once on load so scrolling never
-    /// re-creates or re-parses plain-text / TextView cards.
-    text_state: Entity<TextViewState>,
-    /// Only created for HTML emails (`email.had_html_part`); plain-text emails
-    /// render natively in GPUI `TextView`.
+    /// Persistent `TextViewState` entity built strictly from the email's genuine
+    /// `text/plain` part (never from raw HTML).
+    text_state: Option<Entity<TextViewState>>,
+    /// Built strictly from the email's genuine `text/html` part, rendered by Blitz.
     blitz: Option<Entity<BlitzMailView>>,
-    /// Allows switching an HTML message to `TextView` for quick comparison.
-    use_textview: bool,
+    /// When a message has both HTML and plain-text parts, toggles between them (`H`).
+    show_text: bool,
     /// Keeps height-change observers alive for the lifetime of this loaded card.
     _subscriptions: Vec<Subscription>,
+}
+
+impl LoadedMessage {
+    fn can_toggle(&self) -> bool {
+        self.blitz.is_some() && self.text_state.is_some()
+    }
 }
 
 struct MessageSlot {
@@ -148,24 +152,26 @@ impl ThreadView {
         }
         let result = load_email(&slot.meta.path)
             .map(|email| {
-                let text_state = cx.new(|cx| TextViewState::html(&email.html, cx));
                 let mut subscriptions = Vec::new();
 
-                // Large (>4 KiB) HTML/text bodies finish parsing on a background thread;
-                // re-measure this virtualized list item once the parsed text lands.
-                let last_rendered_len =
-                    Rc::new(Cell::new(text_state.read(cx).rendered_text().as_str().len()));
-                subscriptions.push(cx.observe(&text_state, move |this, state, cx| {
-                    let next_len = state.read(cx).rendered_text().as_str().len();
-                    if next_len != last_rendered_len.get() {
-                        last_rendered_len.set(next_len);
-                        this.list_state.remeasure_items(ix..ix + 1);
-                        cx.notify();
-                    }
-                }));
+                let text_state = email.text_html.as_deref().map(|text_html| {
+                    let state = cx.new(|cx| TextViewState::html(text_html, cx));
+                    // Large (>4 KiB) bodies finish parsing on a background thread;
+                    // re-measure this virtualized list item once the parsed text lands.
+                    let last_rendered_len =
+                        Rc::new(Cell::new(state.read(cx).rendered_text().as_str().len()));
+                    subscriptions.push(cx.observe(&state, move |this, state, cx| {
+                        let next_len = state.read(cx).rendered_text().as_str().len();
+                        if next_len != last_rendered_len.get() {
+                            last_rendered_len.set(next_len);
+                            this.list_state.remeasure_items(ix..ix + 1);
+                            cx.notify();
+                        }
+                    }));
+                    state
+                });
 
-                let blitz = if email.had_html_part {
-                    let blitz_html = email.html.clone();
+                let blitz = email.html.map(|blitz_html| {
                     let entity = cx.new(|cx| {
                         BlitzMailView::new(
                             blitz_html,
@@ -181,16 +187,15 @@ impl ThreadView {
                             cx.notify();
                         },
                     ));
-                    Some(entity)
-                } else {
-                    None
-                };
-                let use_textview = !email.had_html_part || default_use_textview;
+                    entity
+                });
+
+                let show_text =
+                    blitz.is_none() || (text_state.is_some() && default_use_textview);
                 LoadedMessage {
-                    email,
                     text_state,
                     blitz,
-                    use_textview,
+                    show_text,
                     _subscriptions: subscriptions,
                 }
             })
@@ -271,8 +276,8 @@ impl ThreadView {
     fn toggle_message_renderer(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(slot) = self.messages.get_mut(index) {
             if let Some(Ok(loaded)) = &mut slot.loaded {
-                if loaded.email.had_html_part {
-                    loaded.use_textview = !loaded.use_textview;
+                if loaded.can_toggle() {
+                    loaded.show_text = !loaded.show_text;
                     self.list_state.remeasure_items(index..index + 1);
                     cx.notify();
                 }
@@ -364,7 +369,7 @@ impl ThreadView {
             m.loaded
                 .as_ref()
                 .and_then(|r| r.as_ref().ok())
-                .is_some_and(|l| l.email.had_html_part)
+                .is_some_and(|l| l.blitz.is_some())
         });
 
         let mut actions_row = div()
@@ -492,14 +497,14 @@ impl ThreadView {
             );
         }
 
-        // Per-message Blitz <-> TextView toggle when expanded and message has HTML.
+        // Per-message HTML (Blitz) <-> Plain Text (TextView) toggle when both parts exist.
         let renderer_toggle: Option<AnyElement> = if slot.expanded {
             if let Some(Ok(loaded)) = &slot.loaded {
-                if loaded.email.had_html_part {
-                    let label = if loaded.use_textview {
-                        "Show Blitz HTML"
+                if loaded.can_toggle() {
+                    let label = if loaded.show_text {
+                        "Show HTML"
                     } else {
-                        "Show TextView"
+                        "Show Plain Text"
                     };
                     Some(
                         Button::new(("msg-renderer-toggle", ix))
@@ -626,7 +631,7 @@ impl ThreadView {
         if slot.expanded {
             let body: AnyElement = match &slot.loaded {
                 Some(Ok(loaded)) => {
-                    if !loaded.use_textview {
+                    if !loaded.show_text {
                         if let Some(blitz) = &loaded.blitz {
                             div()
                                 .w_full()
@@ -634,11 +639,22 @@ impl ThreadView {
                                 .border_color(theme.border)
                                 .child(blitz.clone())
                                 .into_any_element()
+                        } else if let Some(text_state) = &loaded.text_state {
+                            Self::render_textview_body(text_state, theme.border)
                         } else {
-                            Self::render_textview_body(&loaded.text_state, theme.border)
+                            Self::render_empty_body(theme.border, theme.muted_foreground)
                         }
+                    } else if let Some(text_state) = &loaded.text_state {
+                        Self::render_textview_body(text_state, theme.border)
+                    } else if let Some(blitz) = &loaded.blitz {
+                        div()
+                            .w_full()
+                            .border_t_1()
+                            .border_color(theme.border)
+                            .child(blitz.clone())
+                            .into_any_element()
                     } else {
-                        Self::render_textview_body(&loaded.text_state, theme.border)
+                        Self::render_empty_body(theme.border, theme.muted_foreground)
                     }
                 }
                 Some(Err(err)) => div()
@@ -663,6 +679,18 @@ impl ThreadView {
             .w_full()
             .pl(rems(indent_rems))
             .child(card)
+            .into_any_element()
+    }
+
+    fn render_empty_body(border: Hsla, muted_fg: Hsla) -> AnyElement {
+        div()
+            .w_full()
+            .p_4()
+            .border_t_1()
+            .border_color(border)
+            .text_sm()
+            .text_color(muted_fg)
+            .child("(Empty email body)")
             .into_any_element()
     }
 

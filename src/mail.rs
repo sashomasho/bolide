@@ -1,6 +1,7 @@
+use crate::html2text::{self, Converted, Piece};
 use anyhow::{Context, Result, bail};
 use base64::Engine;
-use mail_parser::{AddressList, Message, MessageParser};
+use mail_parser::{AddressList, Message, MessageParser, PartKind};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -12,8 +13,11 @@ pub struct ParsedEmail {
     pub from: String,
     pub to: String,
     pub date: String,
-    pub html: String,
-    pub had_html_part: bool,
+    /// Genuine `text/html` body (with `cid:` attachments inlined), rendered by Blitz.
+    pub html: Option<String>,
+    /// Genuine `text/plain` body formatted as semantic HTML (`<p>`, `<br>`,
+    /// `<blockquote>`, auto-linked `<a>`), rendered natively by GPUI `TextView`.
+    pub text_html: Option<String>,
 }
 
 /// Load an email from either a single Maildir message file or a Maildir folder.
@@ -42,7 +46,7 @@ pub fn load_email(path: &Path) -> Result<ParsedEmail> {
             let Ok(parsed) = parse_rfc822(&raw, file.display().to_string()) else {
                 continue;
             };
-            if parsed.had_html_part {
+            if parsed.html.is_some() {
                 return Ok(parsed);
             }
             if fallback.is_none() {
@@ -115,15 +119,48 @@ pub fn parse_rfc822(raw: &[u8], source_label: String) -> Result<ParsedEmail> {
         .map(|d| d.to_rfc3339())
         .unwrap_or_else(|| "(Unknown date)".into());
 
-    let (mut html, had_html_part) = if let Some(html_body) = message.body_html(0) {
-        (html_body.into_owned(), true)
-    } else if let Some(text_body) = message.body_text(0) {
-        (plain_text_to_rich_html(&text_body), false)
+    // Inspect actual MIME part kinds instead of `message.body_html(0)`:
+    // `mail-parser 1.0` includes `PartKind::Text` stand-ins in `html_body()`
+    // and auto-converts them with `text_to_html`, which would falsely mark
+    // plain-text-only emails as HTML.
+    let real_html_parts: Vec<String> = message
+        .html_body()
+        .filter(|part| matches!(part.kind(), PartKind::Html))
+        .filter_map(|part| part.text().map(|s| s.into_owned()))
+        .filter(|s| !s.trim().is_empty())
+        .collect();
+
+    let real_text_parts: Vec<String> = message
+        .text_body()
+        .filter(|part| matches!(part.kind(), PartKind::Text))
+        .filter_map(|part| part.text().map(|s| s.into_owned()))
+        .filter(|s| !s.trim().is_empty())
+        .collect();
+
+    let html = if !real_html_parts.is_empty() {
+        Some(inline_cid_images(&message, real_html_parts.join("\n")))
     } else {
-        ("<p><em>(Empty email body)</em></p>".to_string(), false)
+        None
     };
 
-    html = inline_cid_images(&message, html);
+    let text_html = if !real_text_parts.is_empty() {
+        Some(plain_text_to_rich_html(&real_text_parts.join("\n\n")))
+    } else if !real_html_parts.is_empty() {
+        // HTML-only email (no text/plain part): convert HTML to clean plain text
+        // with preserved links so `TextView` / `H` always has a readable plain view.
+        let converted: Vec<String> = real_html_parts
+            .iter()
+            .map(|part| converted_to_rich_html(&html2text::convert(part)))
+            .filter(|s| !s.is_empty())
+            .collect();
+        if converted.is_empty() {
+            None
+        } else {
+            Some(converted.join("\n"))
+        }
+    } else {
+        None
+    };
 
     Ok(ParsedEmail {
         source_label,
@@ -132,7 +169,7 @@ pub fn parse_rfc822(raw: &[u8], source_label: String) -> Result<ParsedEmail> {
         to,
         date,
         html,
-        had_html_part,
+        text_html,
     })
 }
 
@@ -281,6 +318,124 @@ fn plain_text_to_rich_html(text: &str) -> String {
     }
 }
 
+/// Format an `html2text::Converted` document into semantic HTML (`<p>`, `<br>`,
+/// `<blockquote>`, clickable `<a>`) for native GPUI `TextView`, keeping link
+/// targets visible (`text [short-target]`) just like `notmuch-tauri`.
+fn converted_to_rich_html(converted: &Converted) -> String {
+    // First split the piece stream into logical lines, preserving links inline.
+    enum Segment<'a> {
+        Text(&'a str),
+        Link { text: &'a str, href: &'a str },
+    }
+
+    let mut lines: Vec<Vec<Segment<'_>>> = vec![Vec::new()];
+    for piece in converted.pieces() {
+        match piece {
+            Piece::Text(t) => {
+                let mut parts = t.split('\n');
+                if let Some(first) = parts.next() {
+                    if !first.is_empty() {
+                        lines.last_mut().unwrap().push(Segment::Text(first));
+                    }
+                }
+                for rest in parts {
+                    lines.push(Vec::new());
+                    if !rest.is_empty() {
+                        lines.last_mut().unwrap().push(Segment::Text(rest));
+                    }
+                }
+            }
+            Piece::Link { text, href } => {
+                lines.last_mut().unwrap().push(Segment::Link { text, href });
+            }
+        }
+    }
+
+    let mut out = String::with_capacity(converted.text.len() + converted.links.len() * 64 + 64);
+    let mut in_paragraph = false;
+    let mut in_quote = false;
+    let mut need_br = false;
+
+    let close_all = |out: &mut String, in_p: &mut bool, in_q: &mut bool, br: &mut bool| {
+        if *in_p {
+            out.push_str("</p>");
+            *in_p = false;
+        }
+        if *in_q {
+            out.push_str("</blockquote>");
+            *in_q = false;
+        }
+        *br = false;
+    };
+
+    for mut line in lines {
+        let is_blank = line.iter().all(|seg| match seg {
+            Segment::Text(t) => t.trim().is_empty(),
+            Segment::Link { text, .. } => text.trim().is_empty(),
+        });
+        if is_blank {
+            close_all(&mut out, &mut in_paragraph, &mut in_quote, &mut need_br);
+            continue;
+        }
+
+        let is_quote = matches!(line.first(), Some(Segment::Text(t)) if t.starts_with('>'));
+        if is_quote {
+            if let Some(Segment::Text(first)) = line.first_mut() {
+                let stripped = first.strip_prefix('>').unwrap_or(first);
+                *first = stripped.strip_prefix(' ').unwrap_or(stripped);
+            }
+            if in_paragraph {
+                out.push_str("</p>");
+                in_paragraph = false;
+                need_br = false;
+            }
+            if !in_quote {
+                out.push_str("<blockquote>");
+                in_quote = true;
+            } else if need_br {
+                out.push_str("<br>");
+            }
+        } else {
+            if in_quote {
+                out.push_str("</blockquote>");
+                in_quote = false;
+                need_br = false;
+            }
+            if !in_paragraph {
+                out.push_str("<p>");
+                in_paragraph = true;
+            } else if need_br {
+                out.push_str("<br>");
+            }
+        }
+
+        for seg in line {
+            match seg {
+                Segment::Text(t) => linkify_and_escape(t, &mut out),
+                Segment::Link { text, href } if html2text::shows_target(text, href) => {
+                    out.push_str("<a href=\"");
+                    out.push_str(&escape_html(href));
+                    out.push_str("\">");
+                    out.push_str(&escape_html(text));
+                    out.push_str("</a>");
+                }
+                Segment::Link { text, href } => {
+                    out.push_str(&escape_html(text));
+                    out.push_str(" <a href=\"");
+                    out.push_str(&escape_html(href));
+                    out.push_str("\">[");
+                    out.push_str(&escape_html(&html2text::short_target(href)));
+                    out.push_str("]</a>");
+                }
+            }
+        }
+        need_br = true;
+    }
+
+    close_all(&mut out, &mut in_paragraph, &mut in_quote, &mut need_br);
+    out
+}
+
 fn linkify_and_escape(line: &str, out: &mut String) {
     let mut rest = line;
     while let Some(pos) = find_url_start(rest) {
@@ -318,12 +473,19 @@ fn find_url_start(s: &str) -> Option<usize> {
 pub fn sample_email() -> ParsedEmail {
     ParsedEmail {
         source_label: "Built-in sample (--sample)".to_string(),
-        subject: "Weekly Release Digest — Comparing TextView vs WebView".to_string(),
+        subject: "Weekly Release Digest — Comparing TextView vs Blitz".to_string(),
         from: "GPUI Mail Bot <bot@example.com>".to_string(),
         to: "Alex <alex@example.com>".to_string(),
         date: "2026-12-11T01:00:00Z".to_string(),
-        had_html_part: true,
-        html: r#"<!doctype html>
+        text_html: Some(plain_text_to_rich_html(
+            "Hi Alex,\n\n\
+             This is the plain-text alternative of the built-in sample email.\n\n\
+             > Press H in a thread (or use the toolbar buttons) to switch between\n\
+             > the HTML part (Blitz) and the plain-text part (native GPUI TextView).\n\n\
+             Explore GPUI: https://gpui.rs\n",
+        )),
+        html: Some(
+            r#"<!doctype html>
 <html>
 <head>
   <meta charset="utf-8" />
@@ -414,7 +576,8 @@ pub fn sample_email() -> ParsedEmail {
   </div>
 </body>
 </html>"#
-            .to_string(),
+                .to_string(),
+        ),
     }
 }
 
@@ -449,8 +612,15 @@ mod tests {
         assert_eq!(parsed.subject, "Hello HTML");
         assert_eq!(parsed.from, "Alice <alice@example.com>");
         assert_eq!(parsed.to, "Bob <bob@example.com>");
-        assert!(parsed.had_html_part);
-        assert!(parsed.html.contains("data:image/png;base64,iVBORw0KGgo="));
+        let html = parsed.html.as_deref().expect("expected HTML part");
+        assert!(html.contains("data:image/png;base64,iVBORw0KGgo="));
+        // HTML-only emails still provide a converted plain-text view for TextView.
+        let text_html = parsed
+            .text_html
+            .as_deref()
+            .expect("expected HTML-to-text fallback");
+        assert!(text_html.contains("Hi!"));
+        assert!(!text_html.contains("<h1>"));
     }
 
     #[test]
@@ -460,5 +630,86 @@ mod tests {
         );
         assert!(html.contains("<p>Hello there!<br>See <a href=\"https://gpui.rs\">https://gpui.rs</a>.</p>"));
         assert!(html.contains("<blockquote>Previous message<br>line 2</blockquote>"));
+    }
+
+    #[test]
+    fn plain_text_only_email_has_no_html_part() {
+        let raw = concat!(
+            "From: Alice <alice@example.com>\r\n",
+            "To: Bob <bob@example.com>\r\n",
+            "Subject: Plain text only\r\n",
+            "Date: Fri, 11 Dec 2026 01:00:00 +0000\r\n",
+            "MIME-Version: 1.0\r\n",
+            "Content-Type: text/plain; charset=utf-8\r\n",
+            "\r\n",
+            "Hi Bob,\r\n",
+            "Check https://gpui.rs\r\n",
+            "\r\n",
+            "> Quoted line\r\n"
+        );
+
+        let parsed = parse_rfc822(raw.as_bytes(), "plain.eml".into()).unwrap();
+        assert!(
+            parsed.html.is_none(),
+            "plain-text-only email must not expose an HTML part"
+        );
+        let text_html = parsed.text_html.as_deref().expect("expected text part");
+        assert!(text_html.contains("<blockquote>Quoted line</blockquote>"));
+        assert!(text_html.contains("<a href=\"https://gpui.rs\">https://gpui.rs</a>"));
+    }
+
+    #[test]
+    fn multipart_alternative_exposes_both_html_and_text_separately() {
+        let raw = concat!(
+            "From: Alice <alice@example.com>\r\n",
+            "To: Bob <bob@example.com>\r\n",
+            "Subject: Both parts\r\n",
+            "Date: Fri, 11 Dec 2026 01:00:00 +0000\r\n",
+            "MIME-Version: 1.0\r\n",
+            "Content-Type: multipart/alternative; boundary=\"ALT\"\r\n",
+            "\r\n",
+            "--ALT\r\n",
+            "Content-Type: text/plain; charset=utf-8\r\n",
+            "\r\n",
+            "Plain version here\r\n",
+            "--ALT\r\n",
+            "Content-Type: text/html; charset=utf-8\r\n",
+            "\r\n",
+            "<h1>HTML version here</h1>\r\n",
+            "--ALT--\r\n"
+        );
+
+        let parsed = parse_rfc822(raw.as_bytes(), "alt.eml".into()).unwrap();
+        let html = parsed.html.as_deref().expect("expected HTML part");
+        let text_html = parsed.text_html.as_deref().expect("expected text part");
+        assert!(html.contains("<h1>HTML version here</h1>"));
+        assert!(text_html.contains("Plain version here"));
+        assert!(!text_html.contains("HTML version here"));
+    }
+
+    #[test]
+    fn html_only_email_converts_to_clean_plain_text_with_links() {
+        let raw = concat!(
+            "From: Alerts <alerts@example.com>\r\n",
+            "To: Alex <alex@example.com>\r\n",
+            "Subject: HTML only alert\r\n",
+            "Date: Fri, 11 Dec 2026 01:00:00 +0000\r\n",
+            "MIME-Version: 1.0\r\n",
+            "Content-Type: text/html; charset=utf-8\r\n",
+            "\r\n",
+            "<div style=\"display:none\">secret preheader</div>\r\n",
+            "<p>Check <a href=\"https://example.com/alerts\">View Alert</a> now.</p>\r\n",
+            "<blockquote>Previous alert</blockquote>\r\n"
+        );
+
+        let parsed = parse_rfc822(raw.as_bytes(), "alert.eml".into()).unwrap();
+        assert!(parsed.html.is_some());
+        let text_html = parsed
+            .text_html
+            .as_deref()
+            .expect("expected converted plain-text fallback");
+        assert!(!text_html.contains("secret preheader"));
+        assert!(text_html.contains("View Alert <a href=\"https://example.com/alerts\">[example.com/alerts]</a>"));
+        assert!(text_html.contains("<blockquote>Previous alert</blockquote>"));
     }
 }
