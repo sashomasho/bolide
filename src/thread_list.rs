@@ -23,6 +23,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use std::collections::HashSet;
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -63,6 +64,9 @@ pub struct ThreadListView {
     _subscriptions: Vec<Subscription>,
     active_query: String,
     threads: Vec<ThreadRow>,
+    /// Thread IDs that no longer match `active_query` after a tag mutation;
+    /// kept visible (dimmed) until the next search or refresh (`$` / `r`).
+    stale_threads: HashSet<String>,
     selected_index: usize,
     scroll_handle: UniformListScrollHandle,
     search_generation: Arc<AtomicU64>,
@@ -106,6 +110,7 @@ impl ThreadListView {
             _subscriptions: vec![sub],
             active_query: initial_query.clone(),
             threads: Vec::new(),
+            stale_threads: HashSet::new(),
             selected_index: 0,
             scroll_handle: UniformListScrollHandle::new(),
             search_generation: Arc::new(AtomicU64::new(0)),
@@ -144,6 +149,7 @@ impl ThreadListView {
             query: query.clone(),
         });
         self.threads.clear();
+        self.stale_threads.clear();
         self.selected_index = 0;
         self.status = SearchStatus::Searching { loaded: 0 };
         self.scroll_handle.scroll_to_item(0, ScrollStrategy::Top);
@@ -234,7 +240,7 @@ impl ThreadListView {
             } else {
                 (self.selected_index + len - step) % len
             };
-            if self.threads[ix].unread {
+            if self.threads[ix].unread && !self.stale_threads.contains(&self.threads[ix].id) {
                 self.select_index(ix, cx);
                 return;
             }
@@ -271,11 +277,23 @@ impl ThreadListView {
         }
     }
 
-    /// Update a thread row's tags and unread status in place after a notmuch mutation.
+    /// Update a thread row's tags, unread status, matched count, and stale
+    /// (no-longer-matching) state in place after a notmuch mutation.
     pub fn apply_tag_update(&mut self, update: &TagUpdate, cx: &mut Context<Self>) {
         if let Some(row) = self.threads.iter_mut().find(|r| r.id == update.thread_id) {
             row.tags = update.thread_tags.clone();
             row.unread = row.tags.iter().any(|t| t == "unread");
+            if let Some(matched_opt) = update.query_matches.get(&self.active_query) {
+                match matched_opt {
+                    Some(matched) => {
+                        row.matched = *matched;
+                        self.stale_threads.remove(&update.thread_id);
+                    }
+                    None => {
+                        self.stale_threads.insert(update.thread_id.clone());
+                    }
+                }
+            }
             cx.notify();
         }
     }
@@ -418,9 +436,11 @@ impl ThreadListView {
         row: &ThreadRow,
         ix: usize,
         selected: bool,
+        stale: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let theme = cx.theme();
+        let gone = stale && row.tags.iter().any(|t| t == "deleted" || t == "spam");
         let row_bg = if selected {
             theme.list_active
         } else if ix % 2 == 1 {
@@ -435,7 +455,7 @@ impl ThreadListView {
         };
 
         let weight = if row.unread {
-            FontWeight::SEMIBOLD
+            FontWeight::BOLD
         } else {
             FontWeight::NORMAL
         };
@@ -474,6 +494,55 @@ impl ThreadListView {
             );
         }
 
+        // Dim the row's contents (keeping the selection highlight/left bar crisp)
+        // when the thread no longer matches the active query.
+        let content = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .font_weight(weight)
+            .when(stale, |el| el.opacity(if gone { 0.45 } else { 0.4 }))
+            .child(
+                div()
+                    .w(rems(5.25))
+                    .flex_shrink_0()
+                    .text_right()
+                    .text_xs()
+                    .text_color(fg)
+                    .child(row.date_label.clone()),
+            )
+            .child(
+                div()
+                    .w(rems(3.0))
+                    .flex_shrink_0()
+                    .text_right()
+                    .text_xs()
+                    .text_color(fg)
+                    .child(count_text),
+            )
+            .child(
+                div()
+                    .w(rems(13.25))
+                    .flex_shrink_0()
+                    .truncate()
+                    .text_color(fg)
+                    .when(gone, |el| el.line_through())
+                    .child(row.authors.clone()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(theme.foreground)
+                    .when(gone, |el| el.line_through())
+                    .child(row.subject.clone()),
+            )
+            .child(tag_strip);
+
         div()
             .id(("thread-row", ix))
             .h(rems(2.125))
@@ -481,7 +550,6 @@ impl ThreadListView {
             .flex()
             .flex_row()
             .items_center()
-            .gap_3()
             .px_3()
             .bg(row_bg)
             .border_b_1()
@@ -502,60 +570,33 @@ impl ThreadListView {
                     }
                 }),
             )
-            .child(
-                div()
-                    .w(rems(5.25))
-                    .flex_shrink_0()
-                    .text_right()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(row.date_label.clone()),
-            )
-            .child(
-                div()
-                    .w(rems(3.0))
-                    .flex_shrink_0()
-                    .text_right()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(count_text),
-            )
-            .child(
-                div()
-                    .w(rems(13.25))
-                    .flex_shrink_0()
-                    .truncate()
-                    .font_weight(weight)
-                    .text_color(fg)
-                    .child(row.authors.clone()),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .font_weight(weight)
-                    .text_color(theme.foreground)
-                    .child(row.subject.clone()),
-            )
-            .child(tag_strip)
+            .child(content)
     }
 
     fn render_status_bar(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let zoom_pct = AppZoom::percent(cx);
+        let stale_count = self.stale_threads.len();
         let (status_text, is_error) = match &self.status {
             SearchStatus::Searching { loaded } => {
                 (format!("Searching `{}`… ({loaded} loaded)", self.active_query), false)
             }
-            SearchStatus::Done { count, elapsed_ms } => (
-                format!(
-                    "{count} thread{} for `{}` ({elapsed_ms:.0} ms)",
-                    if *count == 1 { "" } else { "s" },
-                    self.active_query
-                ),
-                false,
-            ),
+            SearchStatus::Done { count, elapsed_ms } => {
+                let active_count = count.saturating_sub(stale_count);
+                let stale_suffix = if stale_count > 0 {
+                    format!(" · {stale_count} no longer match ($ to drop)")
+                } else {
+                    String::new()
+                };
+                (
+                    format!(
+                        "{active_count} thread{} for `{}`{stale_suffix} ({elapsed_ms:.0} ms)",
+                        if active_count == 1 { "" } else { "s" },
+                        self.active_query
+                    ),
+                    false,
+                )
+            }
             SearchStatus::Error(msg) => (format!("Error: {msg}"), true),
         };
 
@@ -645,10 +686,10 @@ impl Render for ThreadListView {
                     let selected = this.selected_index;
                     range
                         .filter_map(|ix| {
-                            this.threads
-                                .get(ix)
-                                .cloned()
-                                .map(|row| Self::render_row(&row, ix, ix == selected, cx))
+                            this.threads.get(ix).cloned().map(|row| {
+                                let stale = this.stale_threads.contains(&row.id);
+                                Self::render_row(&row, ix, ix == selected, stale, cx)
+                            })
                         })
                         .collect()
                 }),

@@ -8,7 +8,7 @@
 use anyhow::{Context, Result, anyhow};
 use jiff::{Timestamp, Zoned, tz::TimeZone};
 use notmuch::{ConfigKey, Database, DatabaseMode, Exclude, Message, Query, Sort};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{
     Arc,
@@ -361,6 +361,9 @@ pub struct TagUpdate {
     pub thread_tags: Vec<String>,
     pub messages: Vec<MessageTags>,
     pub changes: Vec<TagChange>,
+    /// For each active search query checked after the commit: `Some(matched)`
+    /// if the thread still matches the query, or `None` if it dropped out.
+    pub query_matches: HashMap<String, Option<i32>>,
 }
 
 struct TagOp<'a> {
@@ -391,8 +394,14 @@ pub fn parse_tag_ops(input: &str) -> (Vec<String>, Vec<String>) {
     (add.into_iter().collect(), remove.into_iter().collect())
 }
 
-/// Add and/or remove tags on every message of `thread_id`.
-pub fn tag_thread(thread_id: &str, add: &[String], remove: &[String]) -> Result<TagUpdate> {
+/// Add and/or remove tags on every message of `thread_id`, and check whether
+/// the thread still matches each query in `queries`.
+pub fn tag_thread(
+    thread_id: &str,
+    add: &[String],
+    remove: &[String],
+    queries: &[String],
+) -> Result<TagUpdate> {
     let db = open_rw()?;
     let q = db
         .create_query(&format!("thread:{thread_id}"))
@@ -406,15 +415,17 @@ pub fn tag_thread(thread_id: &str, add: &[String], remove: &[String]) -> Result<
         .map(|msg| TagOp { msg, add, remove })
         .collect();
     let changes = apply_tag_ops(&db, &ops)?;
-    read_back_thread_tags(&db, thread_id, changes)
+    read_back_thread_tags(&db, thread_id, changes, queries)
 }
 
-/// Add and/or remove tags on a single message `message_id` inside `thread_id`.
+/// Add and/or remove tags on a single message `message_id` inside `thread_id`,
+/// and check whether the thread still matches each query in `queries`.
 pub fn tag_message(
     thread_id: &str,
     message_id: &str,
     add: &[String],
     remove: &[String],
+    queries: &[String],
 ) -> Result<TagUpdate> {
     let db = open_rw()?;
     let msg = db
@@ -423,12 +434,16 @@ pub fn tag_message(
         .with_context(|| format!("message not found: {message_id}"))?;
     let ops = [TagOp { msg, add, remove }];
     let changes = apply_tag_ops(&db, &ops)?;
-    read_back_thread_tags(&db, thread_id, changes)
+    read_back_thread_tags(&db, thread_id, changes, queries)
 }
 
 /// Revert an earlier set of `TagChange`s (removes what was added, re-adds what
-/// was removed) inside a single atomic section.
-pub fn undo_tags(thread_id: &str, changes: &[TagChange]) -> Result<TagUpdate> {
+/// was removed) inside a single atomic section, and re-check `queries`.
+pub fn undo_tags(
+    thread_id: &str,
+    changes: &[TagChange],
+    queries: &[String],
+) -> Result<TagUpdate> {
     let db = open_rw()?;
     let mut ops = Vec::with_capacity(changes.len());
     for change in changes {
@@ -443,7 +458,7 @@ pub fn undo_tags(thread_id: &str, changes: &[TagChange]) -> Result<TagUpdate> {
         });
     }
     let undone = apply_tag_ops(&db, &ops)?;
-    read_back_thread_tags(&db, thread_id, undone)
+    read_back_thread_tags(&db, thread_id, undone, queries)
 }
 
 /// Return every tag in the notmuch database, sorted (for tag prompt suggestions).
@@ -504,10 +519,34 @@ fn apply_tag_ops(db: &Database, ops: &[TagOp<'_>]) -> Result<Vec<TagChange>> {
     Ok(changes)
 }
 
+fn combine_thread_query(thread_id: &str, query: &str) -> String {
+    // `*` is match-all only on its own in notmuch; `(*) and (thread:...)` can
+    // miss rows. Using `thread:{id}` directly still applies `search.exclude_tags`
+    // (so tagging a thread `+deleted` or `+spam` drops it from `*` unless the
+    // query explicitly mentions that tag).
+    match query.trim() {
+        "" | "*" => format!("thread:{thread_id}"),
+        q => format!("({q}) and (thread:{thread_id})"),
+    }
+}
+
+fn check_thread_matches_query(db: &Database, thread_id: &str, query: &str) -> Result<Option<i32>> {
+    let combined = combine_thread_query(thread_id, query);
+    let q = db
+        .create_query(&combined)
+        .map_err(|e| anyhow!("invalid query `{combined}`: {e}"))?;
+    apply_excludes(db, &q);
+    Ok(q.search_threads()
+        .map_err(|e| anyhow!("match check failed: {e}"))?
+        .next()
+        .map(|t| t.matched_messages()))
+}
+
 fn read_back_thread_tags(
     db: &Database,
     thread_id: &str,
     changes: Vec<TagChange>,
+    queries: &[String],
 ) -> Result<TagUpdate> {
     let q = db
         .create_query(&format!("thread:{thread_id}"))
@@ -526,11 +565,23 @@ fn read_back_thread_tags(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
+
+    let mut query_matches = HashMap::new();
+    for query in queries {
+        if query_matches.contains_key(query) {
+            continue;
+        }
+        if let Ok(matched) = check_thread_matches_query(db, thread_id, query) {
+            query_matches.insert(query.clone(), matched);
+        }
+    }
+
     Ok(TagUpdate {
         thread_id: thread_id.to_string(),
         thread_tags,
         messages,
         changes,
+        query_matches,
     })
 }
 
@@ -558,5 +609,19 @@ mod tests {
         let (add, remove) = parse_tag_ops("+todo -inbox flagged - + +todo -flagged");
         assert_eq!(add, vec!["todo".to_string()]);
         assert_eq!(remove, vec!["flagged".to_string(), "inbox".to_string()]);
+    }
+
+    #[test]
+    fn combines_thread_query_for_match_checks() {
+        assert_eq!(combine_thread_query("abc", ""), "thread:abc");
+        assert_eq!(combine_thread_query("abc", "  * "), "thread:abc");
+        assert_eq!(
+            combine_thread_query("abc", "tag:inbox"),
+            "(tag:inbox) and (thread:abc)"
+        );
+        assert_eq!(
+            combine_thread_query("abc", "tag:inbox or tag:todo"),
+            "(tag:inbox or tag:todo) and (thread:abc)"
+        );
     }
 }

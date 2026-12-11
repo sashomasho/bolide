@@ -10,7 +10,7 @@ mod zoom;
 use blitz_view::{BlitzMailView, BlitzSizing};
 use clap::{Parser, ValueEnum};
 use gpui_kit::component::{
-    ActiveTheme, Icon, IconName, Sizable,
+    ActiveTheme, Icon, IconName, Sizable, Theme,
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
     text::{TextView, TextViewState},
@@ -811,6 +811,19 @@ impl AppView {
         }
     }
 
+    fn active_search_queries(&self) -> Vec<String> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut out = Vec::new();
+        for tab in &self.tabs {
+            if let TabKind::Search { query, .. } = &tab.kind {
+                if seen.insert(query.clone()) {
+                    out.push(query.clone());
+                }
+            }
+        }
+        out
+    }
+
     fn run_thread_tag_mutation(
         &mut self,
         thread_id: String,
@@ -822,10 +835,11 @@ impl AppView {
         if add.is_empty() && remove.is_empty() {
             return;
         }
+        let queries = self.active_search_queries();
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move { notmuch_db::tag_thread(&thread_id, &add, &remove) })
+                .spawn(async move { notmuch_db::tag_thread(&thread_id, &add, &remove, &queries) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.apply_tag_update_result(res, label, true, cx);
@@ -846,11 +860,12 @@ impl AppView {
         if add.is_empty() && remove.is_empty() {
             return;
         }
+        let queries = self.active_search_queries();
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    notmuch_db::tag_message(&thread_id, &message_id, &add, &remove)
+                    notmuch_db::tag_message(&thread_id, &message_id, &add, &remove, &queries)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -891,10 +906,11 @@ impl AppView {
         let label = entry.label;
         let thread_id = entry.thread_id;
         let changes = entry.changes;
+        let queries = self.active_search_queries();
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move { notmuch_db::undo_tags(&thread_id, &changes) })
+                .spawn(async move { notmuch_db::undo_tags(&thread_id, &changes, &queries) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.apply_tag_update_result(res, label, false, cx);
@@ -1882,6 +1898,53 @@ impl Render for AppView {
     }
 }
 
+/// Work around a `gpui-pre-wgpu` / `CosmicTextSystem` limitation on Linux where
+/// variable-weight single-file fonts (such as NixOS's `NotoSans.ttf`) resolve
+/// `FontWeight::NORMAL` and `FontWeight::BOLD` to the exact same `FontId`,
+/// rendering every weight as Regular 400. When that happens, switch the theme's
+/// UI font to the first installed static sans-serif family with distinct normal
+/// and bold faces.
+fn ensure_ui_font_supports_bold(cx: &mut App) {
+    let has_distinct_bold = |ts: &TextSystem, family: &str| -> bool {
+        let normal = ts.resolve_font(&Font {
+            family: family.to_string().into(),
+            weight: FontWeight::NORMAL,
+            ..Default::default()
+        });
+        let bold = ts.resolve_font(&Font {
+            family: family.to_string().into(),
+            weight: FontWeight::BOLD,
+            ..Default::default()
+        });
+        normal != bold
+    };
+
+    let current = cx.theme().font_family.clone();
+    if has_distinct_bold(cx.text_system(), current.as_ref()) {
+        return;
+    }
+
+    let installed: std::collections::HashSet<String> =
+        cx.text_system().all_font_names().into_iter().collect();
+    const CANDIDATES: &[&str] = &[
+        "DejaVu Sans",
+        "Liberation Sans",
+        "Inter",
+        "Ubuntu",
+        "Cantarell",
+        "Roboto",
+        "FreeSans",
+    ];
+    for candidate in CANDIDATES {
+        if installed.contains(*candidate) && has_distinct_bold(cx.text_system(), candidate) {
+            Theme::update(cx, |theme| {
+                theme.font_family = (*candidate).into();
+            });
+            return;
+        }
+    }
+}
+
 fn main() {
     let cli = Cli::parse();
     let mode = cli.mode;
@@ -1913,6 +1976,7 @@ fn main() {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            ensure_ui_font_supports_bold(cx);
 
             cx.on_action(|_: &Quit, cx| cx.quit());
             keymap::bind_default_keys(cx);
