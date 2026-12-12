@@ -9,7 +9,7 @@ anyrender = "0.16"
 anyrender_vello_cpu = { version = "0.20", features = ["multithreading"] }
 atomic_refcell = "0.1"
 base64 = "0.22"
-blitz-dom = "=0.3.0-beta.7"
+blitz-dom = { version = "=0.3.0-beta.7", features = ["floats"] }
 blitz-html = "=0.3.0-beta.7"
 blitz-net = "=0.3.0-beta.7"
 blitz-paint = "=0.3.0-beta.7"

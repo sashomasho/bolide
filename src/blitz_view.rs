@@ -281,7 +281,7 @@ impl BlitzMailView {
                     zoom,
                 }),
                 base_url: Some(BASE_URL.to_string()),
-                ua_stylesheets: vec![UserAgentStylesheet::default_sheet()],
+                ua_stylesheets: email_ua_stylesheets(),
                 net_provider: Some(net_provider),
                 navigation_provider: Some(nav_provider),
                 font_ctx: Some(font_ctx.clone()),
@@ -644,6 +644,24 @@ impl BlitzMailView {
         self.dirty = false;
         height_changed
     }
+}
+
+fn email_ua_stylesheets() -> Vec<UserAgentStylesheet> {
+    static EMAIL_HTML5_UA: std::sync::LazyLock<UserAgentStylesheet> =
+        std::sync::LazyLock::new(|| {
+            // Standard HTML5 §15.3.9 / §15.3.10 presentational float rules missing
+            // from blitz-dom 0.3.0-beta.7's default UA sheet. Keeping them in the
+            // UA origin lets responsive author CSS (`float: none !important`) win.
+            UserAgentStylesheet::parse(
+                r#"
+                table[align="left" i]  { float: left; }
+                table[align="right" i] { float: right; }
+                img[align="left" i]    { float: left; }
+                img[align="right" i]   { float: right; }
+                "#,
+            )
+        });
+    vec![UserAgentStylesheet::default_sheet(), EMAIL_HTML5_UA.clone()]
 }
 
 fn effective_html_zoom(cx: &App) -> f32 {
@@ -1303,5 +1321,65 @@ severity = critical<br>
         );
         // Second pass should be a no-op once the cell fits its content.
         assert!(!rescue_blitz_table_layout(&mut doc));
+    }
+
+    #[::core::prelude::v1::test]
+    fn floats_align_left_and_right_tables_side_by_side() {
+        let html = r#"<!DOCTYPE html>
+<html>
+<body style="margin: 0;">
+<table width="640" style="width: 640px;">
+  <tr>
+    <td align="center" style="padding: 0 40px;">
+      <table width="100%">
+        <tr>
+          <td align="center">
+            <table id="left-col" align="left" width="267" style="width: 267px;">
+              <tr><td height="150">Image</td></tr>
+            </table>
+            <table id="right-col" align="right" width="267" style="width: 267px;">
+              <tr><td height="150">Title</td></tr>
+            </table>
+          </td>
+        </tr>
+      </table>
+    </td>
+  </tr>
+</table>
+</body>
+</html>"#;
+
+        let mut doc = HtmlDocument::from_html(
+            html,
+            DocumentConfig {
+                viewport: Some(Viewport {
+                    window_size: (900, 600),
+                    hidpi_scale: 1.0,
+                    color_scheme: ColorScheme::Light,
+                    zoom: 1.0,
+                }),
+                ua_stylesheets: email_ua_stylesheets(),
+                ..Default::default()
+            },
+        );
+        doc.resolve_frame(Timestamp::from_duration(Duration::ZERO));
+
+        let left_id = doc.query_selector("#left-col").unwrap().unwrap();
+        let right_id = doc.query_selector("#right-col").unwrap().unwrap();
+        let left = doc.get_node(left_id).unwrap().final_layout();
+        let right = doc.get_node(right_id).unwrap().final_layout();
+
+        assert!(
+            (left.location.y - right.location.y).abs() < 2.0,
+            "expected left and right tables on the same row, got left.y={} right.y={}",
+            left.location.y,
+            right.location.y
+        );
+        assert!(
+            right.location.x >= left.location.x + 250.0,
+            "expected right table beside left table, got left.x={} right.x={}",
+            left.location.x,
+            right.location.x
+        );
     }
 }
