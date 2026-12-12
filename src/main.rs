@@ -1980,6 +1980,72 @@ fn ensure_ui_font_supports_bold(cx: &mut App) {
     }
 }
 
+/// Soften `gpui-component`'s default dark theme (which uses near-black `#09090b`
+/// backgrounds and near-white `#fafafa` text/primary buttons) into a calmer,
+/// lower-contrast charcoal slate palette for comfortable long reading sessions.
+fn apply_soft_dark_palette(theme: &mut Theme) {
+    let hex = |rgb: u32| -> Hsla { rgba((rgb << 8) | 0xff).into() };
+    let c = &mut theme.colors;
+
+    // Surfaces (soft charcoal, no pure black)
+    c.background = hex(0x1e2026);
+    c.list = hex(0x1e2026);
+    c.list_even = hex(0x21242b);
+    c.list_head = hex(0x23262e);
+    c.list_hover = hex(0x292d37);
+    c.list_active = hex(0x2b3850);
+    c.list_active_border = hex(0x6b92d6);
+    c.secondary = hex(0x252830);
+    c.secondary_hover = hex(0x2d313b);
+    c.secondary_active = hex(0x22252d);
+    c.muted = hex(0x2b2f3a);
+    c.accent = hex(0x2d3240);
+    c.popover = hex(0x252830);
+    c.sidebar = hex(0x1b1d23);
+    c.sidebar_accent = hex(0x292d37);
+
+    // Borders & inputs
+    c.border = hex(0x323642);
+    c.input = hex(0x373c4a);
+    c.ring = hex(0x6b92d6);
+
+    // Text (soft off-white & muted slate, no harsh pure white)
+    c.foreground = hex(0xcfd4de);
+    c.secondary_foreground = hex(0xc5cbd6);
+    c.accent_foreground = hex(0xcfd4de);
+    c.popover_foreground = hex(0xcfd4de);
+    c.sidebar_foreground = hex(0xc5cbd6);
+    c.sidebar_accent_foreground = hex(0xcfd4de);
+    c.muted_foreground = hex(0x8c93a3);
+    c.caret = hex(0xcfd4de);
+
+    // Buttons & primary accent (calm slate-blue instead of bright white)
+    c.primary = hex(0x4b6fa8);
+    c.primary_hover = hex(0x587db8);
+    c.primary_active = hex(0x3f6196);
+    c.primary_foreground = hex(0xe4e9f2);
+    c.button = hex(0x2a2e38);
+    c.button_hover = hex(0x333845);
+    c.button_active = hex(0x242830);
+    c.button_foreground = hex(0xcfd4de);
+    c.button_primary = hex(0x4b6fa8);
+    c.button_primary_hover = hex(0x587db8);
+    c.button_primary_active = hex(0x3f6196);
+    c.button_primary_foreground = hex(0xe4e9f2);
+    c.button_secondary = hex(0x2a2e38);
+    c.button_secondary_hover = hex(0x333845);
+    c.button_secondary_active = hex(0x242830);
+    c.button_secondary_foreground = hex(0xcfd4de);
+
+    // Links, selection & scrollbars
+    c.link = hex(0x7aa2e8);
+    c.link_hover = hex(0x93b6f0);
+    c.link_active = hex(0x648fd9);
+    c.selection = rgba(0x3b599877).into();
+    c.scrollbar_thumb = hex(0x3f4554);
+    c.scrollbar_thumb_hover = hex(0x555d70);
+}
+
 /// Apply theme mode (`[display] theme`), optional UI font override (or static
 /// bold-capable fallback), and initial zoom factor when opening a window.
 ///
@@ -1993,6 +2059,9 @@ fn apply_window_appearance_and_zoom(initial_zoom: f32, window: &mut Window, cx: 
         ThemePref::Dark => ThemeMode::Dark,
     };
     Theme::change(mode, Some(window), cx);
+    if mode.is_dark() {
+        Theme::update(cx, apply_soft_dark_palette);
+    }
 
     let configured_font = AppConfig::global(cx).font_family.clone();
     if let Some(family) = configured_font {
