@@ -269,8 +269,9 @@ impl BlitzMailView {
         let nav_provider = Arc::new(EmailNavigationProvider {
             pending: pending_nav,
         });
+        let html = force_html5_parsing(html);
         HtmlDocument::from_html(
-            html,
+            &html,
             DocumentConfig {
                 viewport: Some(Viewport {
                     window_size: physical_size,
@@ -642,6 +643,62 @@ impl BlitzMailView {
         self.dirty = false;
         height_changed
     }
+}
+
+/// Prevent `blitz-html`'s XHTML sniffer from parsing `text/html` emails with
+/// `xml5ever`.
+///
+/// Many email templates (Alertmanager, Mailgun, Exchange, SendGrid) include a
+/// legacy `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 ...">` or
+/// `<html xmlns="http://www.w3.org/1999/xhtml">` preamble while still using
+/// HTML void elements like `<br>`, `<meta>`, `<img>`, and `<hr>` without `/>`.
+/// Real browsers always parse `text/html` as HTML5; `xml5ever` treats `<br>` as
+/// an unclosed container and swallows every following line inside it.
+fn force_html5_parsing(html: &str) -> std::borrow::Cow<'_, str> {
+    let trimmed = html.trim_start_matches('\u{feff}').trim_start();
+    let starts_xml = trimmed.starts_with("<?xml");
+    let starts_xhtml_doctype = trimmed
+        .get(..9)
+        .is_some_and(|p| p.eq_ignore_ascii_case("<!doctype"))
+        && trimmed
+            .lines()
+            .next()
+            .is_some_and(|line| line.to_ascii_lowercase().contains("xhtml"));
+    let starts_xhtml_root = trimmed
+        .get(..5)
+        .is_some_and(|p| p.eq_ignore_ascii_case("<html"))
+        && trimmed.find('>').is_some_and(|end| {
+            let tag = &trimmed[..end];
+            tag.contains("xmlns=\"http://www.w3.org/1999/xhtml\"")
+                || tag.contains("xmlns='http://www.w3.org/1999/xhtml'")
+        });
+
+    if !starts_xml && !starts_xhtml_doctype && !starts_xhtml_root {
+        return std::borrow::Cow::Borrowed(html);
+    }
+
+    let mut rest = trimmed;
+    if rest.starts_with("<?xml") {
+        if let Some(end) = rest.find("?>") {
+            rest = rest[end + 2..].trim_start();
+        }
+    }
+    if rest
+        .get(..9)
+        .is_some_and(|p| p.eq_ignore_ascii_case("<!doctype"))
+    {
+        if let Some(end) = rest.find('>') {
+            rest = rest[end + 1..].trim_start();
+        }
+    }
+
+    // Putting `<!DOCTYPE html>\n` on its own first line bypasses all three of
+    // `blitz-html`'s XHTML checks and forces `html5ever` standards-mode parsing
+    // while preserving every attribute on `<html>`, `<head>`, and `<body>`.
+    let mut out = String::with_capacity("<!DOCTYPE html>\n".len() + rest.len());
+    out.push_str("<!DOCTYPE html>\n");
+    out.push_str(rest);
+    std::borrow::Cow::Owned(out)
 }
 
 fn measure_content_height_css(doc: &HtmlDocument) -> f32 {
@@ -1052,5 +1109,65 @@ mod tests {
             .expect("valid selector")
             .expect("#hidden-cell exists");
         assert_eq!(doc.resolved_style_value(hidden_id, "display"), "none");
+    }
+
+    #[::core::prelude::v1::test]
+    fn forces_html5_parsing_for_xhtml_doctype_emails_with_void_br_tags() {
+        let xhtml_email = r#"<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd"><html xmlns="http://www.w3.org/1999/xhtml">
+<body>
+<p id="caution" style="color:red;"><small>---- <br>
+<em>Caution: external email</em><br>
+----</small></p>
+<div id="labels"><strong>Labels</strong><br>
+alertname = LiveKitManagerDown<br>
+severity = critical<br>
+</div>
+</body>
+</html>"#;
+
+        // Normal HTML5 documents are borrowed without allocating.
+        let plain_html5 = "<!DOCTYPE html>\n<html><body>Hello<br>world</body></html>";
+        assert!(matches!(
+            force_html5_parsing(plain_html5),
+            std::borrow::Cow::Borrowed(_)
+        ));
+
+        // XHTML doctype / xmlns / <?xml?> preambles are normalized to HTML5.
+        let forced = force_html5_parsing(xhtml_email);
+        assert!(matches!(forced, std::borrow::Cow::Owned(_)));
+        assert!(forced.starts_with("<!DOCTYPE html>\n<html xmlns="));
+
+        let mut doc = HtmlDocument::from_html(
+            &forced,
+            DocumentConfig {
+                viewport: Some(Viewport {
+                    window_size: (800, 600),
+                    hidpi_scale: 1.0,
+                    color_scheme: ColorScheme::Light,
+                    zoom: 1.0,
+                }),
+                ua_stylesheets: vec![UserAgentStylesheet::default_sheet()],
+                ..Default::default()
+            },
+        );
+        doc.resolve_frame(Timestamp::from_duration(Duration::ZERO));
+
+        for (sel, expected_substr) in [
+            ("#caution", "Caution: external email"),
+            ("#labels", "alertname = LiveKitManagerDown"),
+            ("#labels", "severity = critical"),
+        ] {
+            let id = doc.query_selector(sel).unwrap().unwrap();
+            let text = doc
+                .get_node(id)
+                .and_then(|n| n.element_data())
+                .and_then(|e| e.inline_layout_data.as_deref())
+                .map(|il| il.text.as_str())
+                .unwrap_or("");
+            assert!(
+                text.contains(expected_substr),
+                "expected `{sel}` inline text to contain `{expected_substr}`, got `{text:?}`"
+            );
+        }
     }
 }
