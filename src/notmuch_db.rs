@@ -472,6 +472,32 @@ pub fn all_tags() -> Result<Vec<String>> {
     Ok(tags)
 }
 
+/// Build `<query> and tag:unread`, handling `*` / empty queries cleanly since
+/// notmuch treats `*` as match-all only on its own.
+fn unread_query_for(query: &str) -> String {
+    match query.trim() {
+        "" | "*" => "tag:unread".to_string(),
+        q => format!("({q}) and tag:unread"),
+    }
+}
+
+/// Count unread threads matching each query in `queries` using a single
+/// read-only notmuch handle (for saved-searches sidebar badges).
+pub fn count_unread_for_queries(queries: &[String]) -> Vec<Option<u32>> {
+    let Ok(db) = open_ro() else {
+        return vec![None; queries.len()];
+    };
+    queries
+        .iter()
+        .map(|query| {
+            let uq = unread_query_for(query);
+            let q = db.create_query(&uq).ok()?;
+            apply_excludes(&db, &q);
+            q.count_threads().ok()
+        })
+        .collect()
+}
+
 fn apply_tag_ops(db: &Database, ops: &[TagOp<'_>]) -> Result<Vec<TagChange>> {
     let sync_flags = db.config_bool(ConfigKey::MaildirFlags).unwrap_or(false);
     db.begin_atomic()

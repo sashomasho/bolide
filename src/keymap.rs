@@ -24,6 +24,9 @@ actions!(
         ToggleHelp,
         ConfirmOverlay,
         DismissOverlay,
+        MenuDown,
+        MenuUp,
+        MenuSelect,
         UndoTag,
         ZoomIn,
         ZoomOut,
@@ -41,6 +44,25 @@ actions!(
         SelectTab7,
         SelectTab8,
         SelectTab9,
+        FocusSidebar,
+        ToggleSidebar,
+        SaveCurrentSearch,
+    ]
+);
+
+actions!(
+    sidebar,
+    [
+        SidebarDown,
+        SidebarUp,
+        SidebarOpen,
+        SidebarOpenNewTab,
+        SidebarNew,
+        SidebarEdit,
+        SidebarDelete,
+        SidebarMoveUp,
+        SidebarMoveDown,
+        SidebarEscape,
     ]
 );
 
@@ -146,6 +168,21 @@ pub const HELP_SECTIONS: &[HelpSection] = &[
             HelpEntry { keys: "u", description: "Undo last tag change" },
             HelpEntry { keys: "J / K", description: "Open next / previous thread in list" },
             HelpEntry { keys: "q / Esc", description: "Close thread and return to list" },
+        ],
+    },
+    HelpSection {
+        title: "Saved Searches Sidebar",
+        entries: &[
+            HelpEntry { keys: "s", description: "Focus saved-searches sidebar" },
+            HelpEntry { keys: "B", description: "Toggle full sidebar / narrow icon rail" },
+            HelpEntry { keys: "W", description: "Save current search query to sidebar" },
+            HelpEntry { keys: "j / k / ↑ / ↓", description: "Move cursor in sidebar" },
+            HelpEntry { keys: "Enter / Space", description: "Open search or toggle group" },
+            HelpEntry { keys: "o", description: "Open search in a new tab" },
+            HelpEntry { keys: "a / e / D", description: "Add / edit / delete saved search" },
+            HelpEntry { keys: "J / K", description: "Move search or group down / up" },
+            HelpEntry { keys: "Right-click", description: "Open search context menu" },
+            HelpEntry { keys: "Esc / q", description: "Return focus from sidebar" },
         ],
     },
     HelpSection {
@@ -271,7 +308,9 @@ fn configurable_specs() -> Vec<BindSpec> {
     const GLOBAL: &[Option<&str>] = &[None];
     const LIST: &[Option<&str>] = &[Some("ThreadList")];
     const THREAD: &[Option<&str>] = &[Some("ThreadView")];
+    const SIDEBAR: &[Option<&str>] = &[Some("Sidebar")];
     const LIST_AND_THREAD: &[Option<&str>] = &[Some("ThreadList"), Some("ThreadView")];
+    const ALL_PANES: &[Option<&str>] = &[Some("ThreadList"), Some("ThreadView"), Some("Sidebar")];
 
     macro_rules! spec {
         ($scope:expr, $name:expr, $contexts:expr, $defaults:expr, $action:ident) => {
@@ -304,8 +343,22 @@ fn configurable_specs() -> Vec<BindSpec> {
         spec!("global", "tab-7", GLOBAL, &["alt-7"], SelectTab7),
         spec!("global", "tab-8", GLOBAL, &["alt-8"], SelectTab8),
         spec!("global", "tab-9", GLOBAL, &["alt-9"], SelectTab9),
-        spec!("global", "help", LIST_AND_THREAD, &["?"], ToggleHelp),
+        spec!("global", "help", ALL_PANES, &["?"], ToggleHelp),
         spec!("global", "undo", LIST_AND_THREAD, &["u"], UndoTag),
+        spec!("global", "focus-sidebar", LIST_AND_THREAD, &["s"], FocusSidebar),
+        spec!("global", "toggle-sidebar", ALL_PANES, &["shift-b"], ToggleSidebar),
+        spec!("global", "save-search", LIST, &["shift-w"], SaveCurrentSearch),
+        // Sidebar (`[keys.sidebar]`)
+        spec!("sidebar", "down", SIDEBAR, &["j", "down"], SidebarDown),
+        spec!("sidebar", "up", SIDEBAR, &["k", "up"], SidebarUp),
+        spec!("sidebar", "open", SIDEBAR, &["enter", "space"], SidebarOpen),
+        spec!("sidebar", "open-new-tab", SIDEBAR, &["o"], SidebarOpenNewTab),
+        spec!("sidebar", "new", SIDEBAR, &["a", "n"], SidebarNew),
+        spec!("sidebar", "edit", SIDEBAR, &["e", "shift-e"], SidebarEdit),
+        spec!("sidebar", "delete", SIDEBAR, &["shift-d"], SidebarDelete),
+        spec!("sidebar", "move-up", SIDEBAR, &["shift-k"], SidebarMoveUp),
+        spec!("sidebar", "move-down", SIDEBAR, &["shift-j"], SidebarMoveDown),
+        spec!("sidebar", "escape", SIDEBAR, &["escape", "q"], SidebarEscape),
         // Thread list (`[keys.list]`)
         spec!("list", "down", LIST, &["j", "down"], ListDown),
         spec!("list", "up", LIST, &["k", "up"], ListUp),
@@ -430,11 +483,24 @@ pub fn bind_keys_with_config(cx: &mut App, config: &AppConfig) -> Vec<String> {
         KeyBinding::new("q", DismissOverlay, Some("HelpOverlay")),
         KeyBinding::new("?", DismissOverlay, Some("HelpOverlay")),
         KeyBinding::new("escape", DismissOverlay, Some("TagPrompt")),
+        KeyBinding::new("escape", DismissOverlay, Some("SearchEditor")),
+        KeyBinding::new("j", MenuDown, Some("ContextMenu")),
+        KeyBinding::new("down", MenuDown, Some("ContextMenu")),
+        KeyBinding::new("k", MenuUp, Some("ContextMenu")),
+        KeyBinding::new("up", MenuUp, Some("ContextMenu")),
+        KeyBinding::new("enter", MenuSelect, Some("ContextMenu")),
+        KeyBinding::new("escape", DismissOverlay, Some("ContextMenu")),
+        KeyBinding::new("q", DismissOverlay, Some("ContextMenu")),
         KeyBinding::new("enter", ConfirmOverlay, Some("ConfirmUndo")),
         KeyBinding::new("y", ConfirmOverlay, Some("ConfirmUndo")),
         KeyBinding::new("escape", DismissOverlay, Some("ConfirmUndo")),
         KeyBinding::new("n", DismissOverlay, Some("ConfirmUndo")),
         KeyBinding::new("q", DismissOverlay, Some("ConfirmUndo")),
+        KeyBinding::new("enter", ConfirmOverlay, Some("ConfirmDelete")),
+        KeyBinding::new("y", ConfirmOverlay, Some("ConfirmDelete")),
+        KeyBinding::new("escape", DismissOverlay, Some("ConfirmDelete")),
+        KeyBinding::new("n", DismissOverlay, Some("ConfirmDelete")),
+        KeyBinding::new("q", DismissOverlay, Some("ConfirmDelete")),
         KeyBinding::new("ctrl-c", CopySelection, Some("BlitzMailView")),
         KeyBinding::new("cmd-c", CopySelection, Some("BlitzMailView")),
         KeyBinding::new("escape", QueryEscape, Some("QueryBar")),

@@ -7,6 +7,8 @@
 //! Stored as a GPUI `Global` (`AppConfig`) so every view can read display
 //! preferences, saved searches, tag colors, and key overrides directly.
 
+use crate::icons;
+use anyhow::{Context as _, Result, anyhow};
 use gpui_kit::*;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -28,11 +30,15 @@ pub enum BodyPref {
     Text,
 }
 
-/// Saved search shown as a quick-filter button in the query bar.
+/// Saved search shown in the sidebar and quick-filter bar.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SavedSearch {
     pub name: String,
     pub query: String,
+    /// Optional Lucide (or Material Symbols alias) icon name.
+    pub icon: Option<String>,
+    /// Optional collapsible sidebar group name.
+    pub group: Option<String>,
 }
 
 /// Custom tag pill color from `[tag-colors]`.
@@ -68,6 +74,10 @@ pub struct AppConfig {
     pub row_height_px: u32,
     /// Draw thin dividers between thread-list rows (default `true`).
     pub row_separators: bool,
+    /// Expanded saved-searches sidebar width in base pixels (`140..=480`, default `220`).
+    pub sidebar_width_px: u32,
+    /// Start with the saved-searches sidebar collapsed to a narrow icon rail.
+    pub sidebar_collapsed: bool,
     /// Tags hidden from pill strips (default empty = show all).
     pub hidden_tags: HashSet<String>,
     /// Per-tag color overrides from `[tag-colors]`.
@@ -93,6 +103,8 @@ impl Default for AppConfig {
             allow_remote_images: false,
             row_height_px: 34,
             row_separators: true,
+            sidebar_width_px: 220,
+            sidebar_collapsed: false,
             hidden_tags: HashSet::new(),
             tag_colors: BTreeMap::new(),
             keys: BTreeMap::new(),
@@ -114,20 +126,28 @@ impl AppConfig {
         }
         vec![
             SavedSearch {
-                name: "inbox".to_string(),
+                name: "Inbox".to_string(),
                 query: "tag:inbox".to_string(),
+                icon: Some("inbox".to_string()),
+                group: None,
             },
             SavedSearch {
-                name: "unread".to_string(),
+                name: "Unread".to_string(),
                 query: "tag:unread".to_string(),
+                icon: Some("mail".to_string()),
+                group: None,
             },
             SavedSearch {
-                name: "flagged".to_string(),
+                name: "Flagged".to_string(),
                 query: "tag:flagged".to_string(),
+                icon: Some("star".to_string()),
+                group: None,
             },
             SavedSearch {
-                name: "all".to_string(),
+                name: "All Mail".to_string(),
                 query: "*".to_string(),
+                icon: Some("mails".to_string()),
+                group: None,
             },
         ]
     }
@@ -349,9 +369,32 @@ fn parse_searches(val: &toml::Value, cfg: &mut AppConfig) {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(query);
+        let icon = match t.get("icon") {
+            None => None,
+            Some(v) => match v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(raw) => match icons::resolve_icon_name(raw) {
+                    Some(canonical) => Some(canonical.to_string()),
+                    None => {
+                        cfg.errors.push(format!(
+                            "`searches[{ix}].icon` unknown icon `{raw}` (using default)"
+                        ));
+                        None
+                    }
+                },
+                None => None,
+            },
+        };
+        let group = t
+            .get("group")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         cfg.searches.push(SavedSearch {
             name: name.to_string(),
             query: query.to_string(),
+            icon,
+            group,
         });
     }
 }
@@ -451,6 +494,18 @@ fn parse_display(val: &toml::Value, cfg: &mut AppConfig) {
                     "`[display] row-separators` must be a boolean".to_string(),
                 ),
             },
+            "sidebar-width" => match v.as_integer() {
+                Some(n) if (140..=480).contains(&n) => cfg.sidebar_width_px = n as u32,
+                _ => cfg.errors.push(
+                    "`[display] sidebar-width` must be an integer between 140 and 480".to_string(),
+                ),
+            },
+            "sidebar-collapsed" => match v.as_bool() {
+                Some(b) => cfg.sidebar_collapsed = b,
+                None => cfg.errors.push(
+                    "`[display] sidebar-collapsed` must be a boolean".to_string(),
+                ),
+            },
             "hidden-tags" => match v.as_array() {
                 Some(arr) => {
                     for item in arr {
@@ -523,9 +578,9 @@ fn parse_keys(val: &toml::Value, cfg: &mut AppConfig) {
     };
 
     for (scope, actions_val) in scopes {
-        if !matches!(scope.as_str(), "global" | "list" | "thread") {
+        if !matches!(scope.as_str(), "global" | "list" | "thread" | "sidebar") {
             cfg.errors.push(format!(
-                "Unknown `[keys.{scope}]` scope (expected global, list, or thread)"
+                "Unknown `[keys.{scope}]` scope (expected global, list, thread, or sidebar)"
             ));
             continue;
         }
@@ -562,6 +617,217 @@ fn parse_keys(val: &toml::Value, cfg: &mut AppConfig) {
             }
         }
     }
+}
+
+/// Add or update a `[[searches]]` entry in the TOML config file on disk,
+/// preserving comments, formatting, and all other sections via `toml_edit`.
+///
+/// If `old_name` is `Some`, updates that existing entry in place (renaming if
+/// `entry.name` changed); otherwise appends a new entry (or updates an entry
+/// with the same name). If the file had no `[[searches]]` yet and `seed` is
+/// non-empty, seeds those defaults first so editing one built-in search keeps
+/// the others visible.
+pub fn upsert_saved_search_on_disk(
+    path: &Path,
+    old_name: Option<&str>,
+    entry: &SavedSearch,
+    seed_if_empty: &[SavedSearch],
+) -> Result<()> {
+    let name = entry.name.trim();
+    let query = entry.query.trim();
+    if name.is_empty() || query.is_empty() {
+        return Err(anyhow!("Search name and query cannot be empty"));
+    }
+    let clean = SavedSearch {
+        name: name.to_string(),
+        query: query.to_string(),
+        icon: entry
+            .icon
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(icons::resolve_icon_name)
+            .map(str::to_string),
+        group: entry
+            .group
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+    };
+
+    edit_config_file(path, |doc| {
+        apply_upsert_search(doc, old_name, &clean, seed_if_empty)
+    })
+}
+
+/// Delete a `[[searches]]` entry by name from the TOML config file on disk,
+/// preserving all comments and other sections.
+pub fn delete_saved_search_on_disk(
+    path: &Path,
+    name: &str,
+    seed_if_empty: &[SavedSearch],
+) -> Result<()> {
+    edit_config_file(path, |doc| {
+        let arr = ensure_searches_array(doc, seed_if_empty)?;
+        let before = arr.len();
+        arr.retain(|t| t.get("name").and_then(|v| v.as_str()) != Some(name));
+        if arr.len() == before {
+            return Err(anyhow!("No saved search named `{name}`"));
+        }
+        Ok(())
+    })
+}
+
+/// Reorder `[[searches]]` entries in `config.toml` to match `ordered_names`,
+/// preserving every table's extra keys, comments, and all other config sections.
+pub fn reorder_saved_searches_on_disk(
+    path: &Path,
+    ordered_names: &[String],
+    seed_if_empty: &[SavedSearch],
+) -> Result<()> {
+    edit_config_file(path, |doc| {
+        apply_reorder_searches(doc, ordered_names, seed_if_empty)
+    })
+}
+
+fn apply_reorder_searches(
+    doc: &mut toml_edit::DocumentMut,
+    ordered_names: &[String],
+    seed_if_empty: &[SavedSearch],
+) -> Result<()> {
+    let arr = ensure_searches_array(doc, seed_if_empty)?;
+    let mut existing: Vec<toml_edit::Table> = arr.iter().cloned().collect();
+    // `toml_edit` serializes tables sorted by each table's recorded `position()`.
+    // Capture the original ascending position slots so reordered tables keep
+    // the `[[searches]]` section in place while emitting in the new order.
+    let mut orig_positions: Vec<usize> = existing.iter().filter_map(|t| t.position()).collect();
+    orig_positions.sort_unstable();
+    let fallback_pos = orig_positions.last().copied();
+
+    let mut ordered_tables: Vec<toml_edit::Table> = Vec::with_capacity(existing.len());
+    for target in ordered_names {
+        let Some(pos) = existing.iter().position(|t| {
+            t.get("name")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                == Some(target.as_str())
+        }) else {
+            return Err(anyhow!("No saved search named `{target}`"));
+        };
+        ordered_tables.push(existing.remove(pos));
+    }
+    // Keep any unmatched (e.g., malformed) entries intact at the end rather than dropping them.
+    ordered_tables.extend(existing);
+
+    let mut reordered = toml_edit::ArrayOfTables::new();
+    for (ix, mut table) in ordered_tables.into_iter().enumerate() {
+        if let Some(pos) = orig_positions.get(ix).copied().or(fallback_pos) {
+            table.set_position(pos);
+        }
+        reordered.push(table);
+    }
+    doc["searches"] = toml_edit::Item::ArrayOfTables(reordered);
+    Ok(())
+}
+
+fn edit_config_file(
+    path: &Path,
+    edit: impl FnOnce(&mut toml_edit::DocumentMut) -> Result<()>,
+) -> Result<()> {
+    let existing = match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e).with_context(|| format!("failed to read {}", path.display())),
+    };
+    let mut doc: toml_edit::DocumentMut = existing
+        .parse()
+        .with_context(|| format!("failed to parse {} for editing", path.display()))?;
+    edit(&mut doc)?;
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("failed to create {}", parent.display()))?;
+        }
+    }
+    std::fs::write(path, doc.to_string())
+        .with_context(|| format!("failed to write {}", path.display()))?;
+    Ok(())
+}
+
+fn ensure_searches_array<'a>(
+    doc: &'a mut toml_edit::DocumentMut,
+    seed_if_empty: &[SavedSearch],
+) -> Result<&'a mut toml_edit::ArrayOfTables> {
+    if !doc.contains_key("searches") {
+        let mut arr = toml_edit::ArrayOfTables::new();
+        for s in seed_if_empty {
+            arr.push(saved_search_to_table(s));
+        }
+        doc["searches"] = toml_edit::Item::ArrayOfTables(arr);
+    }
+    doc["searches"]
+        .as_array_of_tables_mut()
+        .ok_or_else(|| anyhow!("`searches` in config.toml is not an array of `[[searches]]` tables"))
+}
+
+fn saved_search_to_table(s: &SavedSearch) -> toml_edit::Table {
+    let mut t = toml_edit::Table::new();
+    t["name"] = toml_edit::value(s.name.as_str());
+    t["query"] = toml_edit::value(s.query.as_str());
+    if let Some(icon) = &s.icon {
+        t["icon"] = toml_edit::value(icon.as_str());
+    }
+    if let Some(group) = &s.group {
+        t["group"] = toml_edit::value(group.as_str());
+    }
+    t
+}
+
+fn apply_upsert_search(
+    doc: &mut toml_edit::DocumentMut,
+    old_name: Option<&str>,
+    entry: &SavedSearch,
+    seed_if_empty: &[SavedSearch],
+) -> Result<()> {
+    let arr = ensure_searches_array(doc, seed_if_empty)?;
+    let target_name = old_name.unwrap_or(entry.name.as_str());
+    let existing_ix = arr
+        .iter()
+        .position(|t| t.get("name").and_then(|v| v.as_str()) == Some(target_name));
+
+    if let Some(old) = old_name {
+        if entry.name != old
+            && arr
+                .iter()
+                .any(|t| t.get("name").and_then(|v| v.as_str()) == Some(entry.name.as_str()))
+        {
+            return Err(anyhow!("A saved search named `{}` already exists", entry.name));
+        }
+    }
+
+    match existing_ix.and_then(|i| arr.get_mut(i)) {
+        Some(t) => {
+            t["name"] = toml_edit::value(entry.name.as_str());
+            t["query"] = toml_edit::value(entry.query.as_str());
+            match &entry.icon {
+                Some(icon) => t["icon"] = toml_edit::value(icon.as_str()),
+                None => {
+                    t.remove("icon");
+                }
+            }
+            match &entry.group {
+                Some(group) => t["group"] = toml_edit::value(group.as_str()),
+                None => {
+                    t.remove("group");
+                }
+            }
+        }
+        None => {
+            arr.push(saved_search_to_table(entry));
+        }
+    }
+    Ok(())
 }
 
 /// Parse `#rrggbb` or `#rgb` into `0x00RRGGBB`.
@@ -605,9 +871,12 @@ mod tests {
             [[searches]]
             name = "Inbox"
             query = "tag:inbox"
+            icon = "inbox"
 
             [[searches]]
             query = "tag:todo"
+            icon = "bug_report"
+            group = "Work"
 
             [display]
             theme = "dark"
@@ -618,6 +887,8 @@ mod tests {
             allow-remote-images = true
             line-spacing = "compact"
             row-separators = false
+            sidebar-width = 240
+            sidebar-collapsed = true
             hidden-tags = ["inbox", "unread"]
 
             [tag-colors]
@@ -634,7 +905,10 @@ mod tests {
         assert!(cfg.errors.is_empty(), "unexpected errors: {:?}", cfg.errors);
         assert_eq!(cfg.searches.len(), 2);
         assert_eq!(cfg.searches[0].name, "Inbox");
+        assert_eq!(cfg.searches[0].icon.as_deref(), Some("inbox"));
         assert_eq!(cfg.searches[1].name, "tag:todo");
+        assert_eq!(cfg.searches[1].icon.as_deref(), Some("bug"));
+        assert_eq!(cfg.searches[1].group.as_deref(), Some("Work"));
         assert_eq!(cfg.theme, ThemePref::Dark);
         assert_eq!(cfg.zoom, Some(1.2));
         assert!((cfg.html_zoom - 1.15).abs() < 1e-5);
@@ -643,6 +917,8 @@ mod tests {
         assert!(cfg.allow_remote_images);
         assert_eq!(cfg.row_height_px, 26);
         assert!(!cfg.row_separators);
+        assert_eq!(cfg.sidebar_width_px, 240);
+        assert!(cfg.sidebar_collapsed);
         assert!(cfg.is_tag_hidden("inbox"));
         assert!(cfg.is_tag_hidden("unread"));
         assert!(!cfg.is_tag_hidden("flagged"));
@@ -722,5 +998,93 @@ mod tests {
             cfg.tag_pill_colors("teams", false),
             default_cfg.tag_pill_colors("teams", false)
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn toml_edit_preserves_comments_when_upserting_searches() {
+        let initial = r##"# top comment
+[display]
+theme = "dark" # inline comment
+
+[[searches]]
+name = "Inbox"
+query = "tag:inbox"
+"##;
+        let mut doc: toml_edit::DocumentMut = initial.parse().unwrap();
+        let edited = SavedSearch {
+            name: "Inbox".to_string(),
+            query: "tag:inbox and not tag:muted".to_string(),
+            icon: Some("inbox".to_string()),
+            group: Some("Primary".to_string()),
+        };
+        apply_upsert_search(&mut doc, Some("Inbox"), &edited, &[]).unwrap();
+        let added = SavedSearch {
+            name: "Alerts".to_string(),
+            query: "tag:alerts".to_string(),
+            icon: Some("bell".to_string()),
+            group: Some("Work".to_string()),
+        };
+        apply_upsert_search(&mut doc, None, &added, &[]).unwrap();
+
+        let rendered = doc.to_string();
+        assert!(rendered.contains("# top comment"));
+        assert!(rendered.contains("# inline comment"));
+        let reparsed = parse_config_str(&rendered, PathBuf::from("edited.toml"));
+        assert!(reparsed.errors.is_empty(), "errors: {:?}", reparsed.errors);
+        assert_eq!(reparsed.searches.len(), 2);
+        assert_eq!(reparsed.searches[0], edited);
+        assert_eq!(reparsed.searches[1], added);
+
+        // Reordering preserves comments and table contents.
+        apply_reorder_searches(
+            &mut doc,
+            &["Alerts".to_string(), "Inbox".to_string()],
+            &[],
+        )
+        .unwrap();
+        let reordered_str = doc.to_string();
+        assert!(reordered_str.contains("# top comment"));
+        let reparsed2 = parse_config_str(&reordered_str, PathBuf::from("reordered.toml"));
+        assert_eq!(reparsed2.searches[0].name, "Alerts");
+        assert_eq!(reparsed2.searches[1].name, "Inbox");
+    }
+
+    #[::core::prelude::v1::test]
+    fn toml_edit_reorders_already_parsed_searches_in_place() {
+        // Every `[[searches]]` table here is parsed from disk (so all have explicit
+        // `toml_edit` document positions). Swapping them must actually change
+        // serialized order rather than reverting to original `position()`.
+        let initial = r##"[display]
+theme = "dark"
+
+[tag-colors]
+
+[[searches]]
+name = "Inbox"
+query = "tag:inbox"
+
+[[searches]]
+name = "Unread"
+query = "tag:unread"
+
+[[searches]]
+name = "Flagged"
+query = "tag:flagged"
+"##;
+        let mut doc: toml_edit::DocumentMut = initial.parse().unwrap();
+        apply_reorder_searches(
+            &mut doc,
+            &[
+                "Unread".to_string(),
+                "Flagged".to_string(),
+                "Inbox".to_string(),
+            ],
+            &[],
+        )
+        .unwrap();
+        let out = doc.to_string();
+        let reparsed = parse_config_str(&out, PathBuf::from("reordered.toml"));
+        let names: Vec<&str> = reparsed.searches.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, vec!["Unread", "Flagged", "Inbox"]);
     }
 }

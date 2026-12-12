@@ -1,16 +1,18 @@
 mod blitz_view;
 mod config;
 mod html2text;
+mod icons;
 mod keymap;
 mod mail;
 mod notmuch_db;
+mod sidebar;
 mod thread_list;
 mod thread_view;
 mod zoom;
 
 use blitz_view::{BlitzMailView, BlitzSizing};
 use clap::{Parser, ValueEnum};
-use config::{AppConfig, BodyPref, ThemePref, load_config};
+use config::{AppConfig, BodyPref, SavedSearch, ThemePref, load_config};
 use gpui_kit::component::{
     ActiveTheme, Icon, IconName, Sizable, Theme, ThemeMode,
     button::{Button, ButtonVariants},
@@ -20,13 +22,16 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use icons::{effective_search_icon, lucide_icon, search_icons, total_icon_count};
 use keymap::{
-    CloseTab, ConfirmOverlay, DismissOverlay, HELP_SECTIONS, NewSearchTab, NextTab, PrevTab, Quit,
-    SelectTab1, SelectTab2, SelectTab3, SelectTab4, SelectTab5, SelectTab6, SelectTab7, SelectTab8,
-    SelectTab9, ToggleHelp, UndoTag, ZoomIn, ZoomOut, ZoomReset,
+    CloseTab, ConfirmOverlay, DismissOverlay, FocusSidebar, HELP_SECTIONS, MenuDown, MenuSelect,
+    MenuUp, NewSearchTab, NextTab, PrevTab, Quit, SaveCurrentSearch, SelectTab1, SelectTab2,
+    SelectTab3, SelectTab4, SelectTab5, SelectTab6, SelectTab7, SelectTab8, SelectTab9, ToggleHelp,
+    ToggleSidebar, UndoTag, ZoomIn, ZoomOut, ZoomReset,
 };
 use mail::{ParsedEmail, load_email, sample_email};
 use notmuch_db::{TagChange, TagUpdate, parse_tag_ops};
+use sidebar::{SidebarEvent, SidebarMenuTarget, SidebarView};
 use std::path::PathBuf;
 use std::time::Duration;
 use thread_list::{ThreadListEvent, ThreadListView, tag_colors};
@@ -541,10 +546,56 @@ impl WorkspaceTab {
     }
 }
 
+struct SearchEditorState {
+    /// Original name when editing an existing saved search; `None` when creating a new one.
+    old_name: Option<String>,
+    name_input: Entity<InputState>,
+    query_input: Entity<InputState>,
+    group_input: Entity<InputState>,
+    icon_filter_input: Entity<InputState>,
+    selected_icon: Option<String>,
+    _subs: Vec<Subscription>,
+}
+
+#[derive(Clone, Debug)]
+enum ContextMenuAction {
+    OpenSearch { query: String, new_tab: bool },
+    EditSearch(SavedSearch),
+    RequestDeleteSearch(String),
+    MoveEntry { name: String, delta: isize },
+    CopyQuery(String),
+    ToggleGroup(String),
+    MoveGroup { name: String, delta: isize },
+    NewSearch { group: Option<String> },
+    ToggleSidebar,
+}
+
+#[derive(Clone, Debug)]
+enum ContextMenuEntry {
+    Item {
+        icon: &'static str,
+        label: String,
+        shortcut: Option<&'static str>,
+        enabled: bool,
+        action: ContextMenuAction,
+    },
+    Separator,
+}
+
+struct ContextMenuState {
+    position: Point<Pixels>,
+    header: Option<String>,
+    entries: Vec<ContextMenuEntry>,
+    selected: usize,
+    focus: FocusHandle,
+}
+
 /// Top-level Astroid-style multi-tab workspace: keeps any number of notmuch
-/// search tabs and open thread tabs side-by-side with shared undo, tagging,
-/// and zoom synchronization.
+/// search tabs and open thread tabs side-by-side with a saved-searches sidebar,
+/// shared undo, tagging, and zoom synchronization.
 struct AppView {
+    sidebar: Entity<SidebarView>,
+    _sidebar_sub: Subscription,
     tabs: Vec<WorkspaceTab>,
     active_tab: usize,
     next_tab_id: u64,
@@ -552,7 +603,11 @@ struct AppView {
     help_focus: FocusHandle,
     undo_confirm_open: bool,
     undo_confirm_focus: FocusHandle,
+    delete_confirm_target: Option<String>,
+    delete_confirm_focus: FocusHandle,
+    context_menu: Option<ContextMenuState>,
     tag_prompt: Option<TagPromptState>,
+    search_editor: Option<SearchEditorState>,
     undo_stack: Vec<UndoEntry>,
     toast: Option<(String, bool)>,
     toast_generation: u64,
@@ -568,7 +623,58 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let sidebar = cx.new(|cx| SidebarView::new(Some(initial_query.clone()), cx));
+        let sidebar_sub = cx.subscribe_in(
+            &sidebar,
+            window,
+            |this, _sidebar, event: &SidebarEvent, window, cx| match event {
+                SidebarEvent::OpenSearch { query, new_tab } => {
+                    this.open_saved_search(query.clone(), *new_tab, window, cx);
+                }
+                SidebarEvent::RequestAddSearch { group } => {
+                    this.open_search_editor(
+                        None,
+                        String::new(),
+                        String::new(),
+                        None,
+                        group.clone(),
+                        window,
+                        cx,
+                    );
+                }
+                SidebarEvent::RequestEditSearch(entry) => {
+                    this.open_search_editor(
+                        Some(entry.name.clone()),
+                        entry.name.clone(),
+                        entry.query.clone(),
+                        entry.icon.clone(),
+                        entry.group.clone(),
+                        window,
+                        cx,
+                    );
+                }
+                SidebarEvent::RequestDeleteSearch(entry) => {
+                    this.request_delete_saved_search(entry.name.clone(), window, cx);
+                }
+                SidebarEvent::ReorderSearches(names) => {
+                    this.reorder_saved_searches(names, cx);
+                }
+                SidebarEvent::OpenContextMenu {
+                    target,
+                    position,
+                    collapsed,
+                } => {
+                    this.open_sidebar_context_menu(target, *position, *collapsed, window, cx);
+                }
+                SidebarEvent::ReturnFocus => {
+                    this.focus_active_tab(window, cx);
+                }
+            },
+        );
+
         let mut this = Self {
+            sidebar,
+            _sidebar_sub: sidebar_sub,
             tabs: Vec::new(),
             active_tab: 0,
             next_tab_id: 1,
@@ -576,7 +682,11 @@ impl AppView {
             help_focus: cx.focus_handle(),
             undo_confirm_open: false,
             undo_confirm_focus: cx.focus_handle(),
+            delete_confirm_target: None,
+            delete_confirm_focus: cx.focus_handle(),
+            context_menu: None,
             tag_prompt: None,
+            search_editor: None,
             undo_stack: Vec::new(),
             toast: None,
             toast_generation: 0,
@@ -665,9 +775,11 @@ impl AppView {
                     if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) {
                         if let TabKind::Search { query: q, .. } = &mut tab.kind {
                             *q = query.clone();
-                            cx.notify();
                         }
                     }
+                    this.sync_sidebar_active_query(cx);
+                    this.sidebar.update(cx, |s, cx| s.refresh_counts(cx));
+                    cx.notify();
                 }
                 ThreadListEvent::MutateThreadTags {
                     thread_id,
@@ -716,7 +828,39 @@ impl AppView {
         } else {
             focus_view.update(cx, |list, cx| list.focus_list(window, cx));
         }
+        self.sync_sidebar_active_query(cx);
         cx.notify();
+    }
+
+    fn sync_sidebar_active_query(&self, cx: &mut Context<Self>) {
+        let active_q = match self.tabs.get(self.active_tab).map(|t| &t.kind) {
+            Some(TabKind::Search { query, .. }) => Some(query.clone()),
+            _ => None,
+        };
+        self.sidebar
+            .update(cx, |s, cx| s.set_active_query(active_q, cx));
+    }
+
+    fn open_saved_search(
+        &mut self,
+        query: String,
+        new_tab: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !new_tab {
+            if let Some(existing_ix) = self.tabs.iter().position(|t| match &t.kind {
+                TabKind::Search { query: q, .. } => q.trim() == query.trim(),
+                _ => false,
+            }) {
+                self.active_tab = existing_ix;
+                self.focus_active_tab(window, cx);
+                self.sync_sidebar_active_query(cx);
+                cx.notify();
+                return;
+            }
+        }
+        self.open_search_tab(query, false, window, cx);
     }
 
     fn select_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -725,6 +869,7 @@ impl AppView {
         }
         self.active_tab = ix;
         self.focus_active_tab(window, cx);
+        self.sync_sidebar_active_query(cx);
         cx.notify();
     }
 
@@ -761,6 +906,7 @@ impl AppView {
         } else if ix < self.active_tab {
             self.active_tab -= 1;
         }
+        self.sync_sidebar_active_query(cx);
         cx.notify();
     }
 
@@ -813,6 +959,7 @@ impl AppView {
                         }
                     }
                 }
+                self.sidebar.update(cx, |s, cx| s.refresh_counts(cx));
                 if update.changes.is_empty() {
                     self.show_toast(format!("{label} (no change)"), false, cx);
                 } else if record_undo {
@@ -906,6 +1053,9 @@ impl AppView {
         }
         self.help_open = false;
         self.tag_prompt = None;
+        self.search_editor = None;
+        self.context_menu = None;
+        self.delete_confirm_target = None;
         self.undo_confirm_open = true;
         window.focus(&self.undo_confirm_focus, cx);
         cx.notify();
@@ -947,6 +1097,9 @@ impl AppView {
     fn open_tag_prompt(&mut self, target: TagTarget, window: &mut Window, cx: &mut Context<Self>) {
         self.help_open = false;
         self.undo_confirm_open = false;
+        self.search_editor = None;
+        self.context_menu = None;
+        self.delete_confirm_target = None;
         let input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("+add -remove (Enter to apply, Esc to cancel)")
         });
@@ -1199,6 +1352,9 @@ impl AppView {
     fn open_help(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.tag_prompt = None;
         self.undo_confirm_open = false;
+        self.search_editor = None;
+        self.context_menu = None;
+        self.delete_confirm_target = None;
         self.help_open = true;
         window.focus(&self.help_focus, cx);
         cx.notify();
@@ -1210,6 +1366,546 @@ impl AppView {
         }
         self.help_open = false;
         self.restore_focus(window, cx);
+        cx.notify();
+    }
+
+    fn reload_config_and_notify(&mut self, cx: &mut Context<Self>) {
+        let path = AppConfig::global(cx).path.clone();
+        let reloaded = load_config(Some(&path));
+        cx.set_global(reloaded);
+        self.sidebar.update(cx, |s, cx| s.reload_from_config(cx));
+        for tab in &self.tabs {
+            match &tab.kind {
+                TabKind::Search { view, .. } => view.update(cx, |_, cx| cx.notify()),
+                TabKind::Thread { view, .. } => view.update(cx, |_, cx| cx.notify()),
+            }
+        }
+        cx.notify();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open_search_editor(
+        &mut self,
+        old_name: Option<String>,
+        initial_name: String,
+        initial_query: String,
+        initial_icon: Option<String>,
+        initial_group: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.help_open = false;
+        self.undo_confirm_open = false;
+        self.tag_prompt = None;
+        self.context_menu = None;
+        self.delete_confirm_target = None;
+
+        let name_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Display name (e.g. Alerts, Receipts)")
+                .default_value(initial_name)
+        });
+        let query_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Notmuch query (e.g. tag:alerts and date:7d..)")
+                .default_value(initial_query)
+        });
+        let group_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Optional sidebar group (e.g. Work)")
+                .default_value(initial_group.unwrap_or_default())
+        });
+        let icon_filter_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(format!(
+                    "Filter {} Lucide icons (e.g. mail, bell, bug, work)…",
+                    total_icon_count()
+                ))
+        });
+
+        let name_focus = name_input.read(cx).focus_handle(cx);
+        window.focus(&name_focus, cx);
+
+        let sub_name = cx.subscribe_in(
+            &name_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.submit_search_editor(window, cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            },
+        );
+        let sub_query = cx.subscribe_in(
+            &query_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.submit_search_editor(window, cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            },
+        );
+        let sub_group = cx.subscribe_in(
+            &group_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.submit_search_editor(window, cx),
+                _ => {}
+            },
+        );
+        let sub_icon = cx.subscribe_in(
+            &icon_filter_input,
+            window,
+            |_, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        );
+
+        self.search_editor = Some(SearchEditorState {
+            old_name,
+            name_input,
+            query_input,
+            group_input,
+            icon_filter_input,
+            selected_icon: initial_icon,
+            _subs: vec![sub_name, sub_query, sub_group, sub_icon],
+        });
+        cx.notify();
+    }
+
+    fn open_save_current_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let query = match self.tabs.get(self.active_tab).map(|t| &t.kind) {
+            Some(TabKind::Search { query, .. }) => query.clone(),
+            _ => return,
+        };
+        let suggested = query
+            .trim()
+            .strip_prefix("tag:")
+            .unwrap_or(query.trim())
+            .to_string();
+        self.open_search_editor(None, suggested, query, None, None, window, cx);
+    }
+
+    fn close_search_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search_editor.take().is_some() {
+            self.restore_focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn submit_search_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = &self.search_editor else {
+            return;
+        };
+        let name = editor.name_input.read(cx).value().trim().to_string();
+        let query = editor.query_input.read(cx).value().trim().to_string();
+        let group_raw = editor.group_input.read(cx).value().trim().to_string();
+        if name.is_empty() || query.is_empty() {
+            self.show_toast("Name and query are required".to_string(), true, cx);
+            return;
+        }
+        let entry = SavedSearch {
+            name: name.clone(),
+            query,
+            icon: editor.selected_icon.clone(),
+            group: if group_raw.is_empty() {
+                None
+            } else {
+                Some(group_raw)
+            },
+        };
+        let old_name = editor.old_name.clone();
+        let cfg = AppConfig::global(cx);
+        let path = cfg.path.clone();
+        let seed = if cfg.searches.is_empty() {
+            cfg.effective_searches()
+        } else {
+            Vec::new()
+        };
+
+        match config::upsert_saved_search_on_disk(&path, old_name.as_deref(), &entry, &seed) {
+            Ok(()) => {
+                self.search_editor = None;
+                self.reload_config_and_notify(cx);
+                self.restore_focus(window, cx);
+                self.show_toast(format!("Saved search \"{name}\""), false, cx);
+            }
+            Err(err) => {
+                self.show_toast(format!("Could not save search: {err:#}"), true, cx);
+            }
+        }
+    }
+
+    fn delete_saved_search(&mut self, name: &str, cx: &mut Context<Self>) {
+        let cfg = AppConfig::global(cx);
+        let path = cfg.path.clone();
+        let seed = if cfg.searches.is_empty() {
+            cfg.effective_searches()
+        } else {
+            Vec::new()
+        };
+        match config::delete_saved_search_on_disk(&path, name, &seed) {
+            Ok(()) => {
+                self.reload_config_and_notify(cx);
+                self.show_toast(format!("Deleted search \"{name}\""), false, cx);
+            }
+            Err(err) => {
+                self.show_toast(format!("Could not delete search: {err:#}"), true, cx);
+            }
+        }
+    }
+
+    fn reorder_saved_searches(&mut self, ordered_names: &[String], cx: &mut Context<Self>) {
+        let cfg = AppConfig::global(cx);
+        let path = cfg.path.clone();
+        let seed = if cfg.searches.is_empty() {
+            cfg.effective_searches()
+        } else {
+            Vec::new()
+        };
+        match config::reorder_saved_searches_on_disk(&path, ordered_names, &seed) {
+            Ok(()) => {
+                self.reload_config_and_notify(cx);
+            }
+            Err(err) => {
+                self.show_toast(format!("Could not reorder searches: {err:#}"), true, cx);
+            }
+        }
+    }
+
+    fn request_delete_saved_search(
+        &mut self,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.help_open = false;
+        self.undo_confirm_open = false;
+        self.tag_prompt = None;
+        self.search_editor = None;
+        self.context_menu = None;
+        self.delete_confirm_target = Some(name);
+        window.focus(&self.delete_confirm_focus, cx);
+        cx.notify();
+    }
+
+    fn close_delete_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.delete_confirm_target.take().is_some() {
+            self.restore_focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn confirm_delete_saved_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(name) = self.delete_confirm_target.take() {
+            self.delete_saved_search(&name, cx);
+            self.restore_focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn open_sidebar_context_menu(
+        &mut self,
+        target: &SidebarMenuTarget,
+        position: Point<Pixels>,
+        collapsed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.help_open = false;
+        self.undo_confirm_open = false;
+        self.tag_prompt = None;
+        self.search_editor = None;
+        self.delete_confirm_target = None;
+
+        let sidebar_toggle_item = ContextMenuEntry::Item {
+            icon: if collapsed {
+                "panel-left-open"
+            } else {
+                "panel-left-close"
+            },
+            label: if collapsed {
+                "Expand sidebar".to_string()
+            } else {
+                "Collapse sidebar".to_string()
+            },
+            shortcut: Some("B"),
+            enabled: true,
+            action: ContextMenuAction::ToggleSidebar,
+        };
+
+        let (header, entries) = match target {
+            SidebarMenuTarget::Entry {
+                entry,
+                can_move_up,
+                can_move_down,
+            } => (
+                Some(entry.name.clone()),
+                vec![
+                    ContextMenuEntry::Item {
+                        icon: "list-filter",
+                        label: "Open".to_string(),
+                        shortcut: Some("Enter"),
+                        enabled: true,
+                        action: ContextMenuAction::OpenSearch {
+                            query: entry.query.clone(),
+                            new_tab: false,
+                        },
+                    },
+                    ContextMenuEntry::Item {
+                        icon: "square-arrow-out-up-right",
+                        label: "Open in new tab".to_string(),
+                        shortcut: None,
+                        enabled: true,
+                        action: ContextMenuAction::OpenSearch {
+                            query: entry.query.clone(),
+                            new_tab: true,
+                        },
+                    },
+                    ContextMenuEntry::Separator,
+                    ContextMenuEntry::Item {
+                        icon: "pencil",
+                        label: "Edit…".to_string(),
+                        shortcut: Some("E"),
+                        enabled: true,
+                        action: ContextMenuAction::EditSearch(entry.clone()),
+                    },
+                    ContextMenuEntry::Item {
+                        icon: "trash",
+                        label: "Delete…".to_string(),
+                        shortcut: Some("D"),
+                        enabled: true,
+                        action: ContextMenuAction::RequestDeleteSearch(entry.name.clone()),
+                    },
+                    ContextMenuEntry::Item {
+                        icon: "arrow-up",
+                        label: "Move up".to_string(),
+                        shortcut: Some("K"),
+                        enabled: *can_move_up,
+                        action: ContextMenuAction::MoveEntry {
+                            name: entry.name.clone(),
+                            delta: -1,
+                        },
+                    },
+                    ContextMenuEntry::Item {
+                        icon: "arrow-down",
+                        label: "Move down".to_string(),
+                        shortcut: Some("J"),
+                        enabled: *can_move_down,
+                        action: ContextMenuAction::MoveEntry {
+                            name: entry.name.clone(),
+                            delta: 1,
+                        },
+                    },
+                    ContextMenuEntry::Separator,
+                    ContextMenuEntry::Item {
+                        icon: "copy",
+                        label: "Copy query".to_string(),
+                        shortcut: None,
+                        enabled: true,
+                        action: ContextMenuAction::CopyQuery(entry.query.clone()),
+                    },
+                    ContextMenuEntry::Separator,
+                    ContextMenuEntry::Item {
+                        icon: "plus",
+                        label: "New saved search…".to_string(),
+                        shortcut: None,
+                        enabled: true,
+                        action: ContextMenuAction::NewSearch {
+                            group: entry.group.clone(),
+                        },
+                    },
+                    sidebar_toggle_item,
+                ],
+            ),
+            SidebarMenuTarget::Group {
+                name,
+                is_collapsed,
+                can_move_up,
+                can_move_down,
+            } => (
+                Some(name.clone()),
+                vec![
+                    ContextMenuEntry::Item {
+                        icon: if *is_collapsed {
+                            "chevron-right"
+                        } else {
+                            "chevron-down"
+                        },
+                        label: if *is_collapsed {
+                            "Expand group".to_string()
+                        } else {
+                            "Collapse group".to_string()
+                        },
+                        shortcut: Some("Enter"),
+                        enabled: true,
+                        action: ContextMenuAction::ToggleGroup(name.clone()),
+                    },
+                    ContextMenuEntry::Item {
+                        icon: "plus",
+                        label: format!("New search in \"{name}\"…"),
+                        shortcut: None,
+                        enabled: true,
+                        action: ContextMenuAction::NewSearch {
+                            group: Some(name.clone()),
+                        },
+                    },
+                    ContextMenuEntry::Separator,
+                    ContextMenuEntry::Item {
+                        icon: "arrow-up",
+                        label: "Move group up".to_string(),
+                        shortcut: Some("K"),
+                        enabled: *can_move_up,
+                        action: ContextMenuAction::MoveGroup {
+                            name: name.clone(),
+                            delta: -1,
+                        },
+                    },
+                    ContextMenuEntry::Item {
+                        icon: "arrow-down",
+                        label: "Move group down".to_string(),
+                        shortcut: Some("J"),
+                        enabled: *can_move_down,
+                        action: ContextMenuAction::MoveGroup {
+                            name: name.clone(),
+                            delta: 1,
+                        },
+                    },
+                    ContextMenuEntry::Separator,
+                    sidebar_toggle_item,
+                ],
+            ),
+            SidebarMenuTarget::Empty => (
+                Some("Saved Searches".to_string()),
+                vec![
+                    ContextMenuEntry::Item {
+                        icon: "plus",
+                        label: "New saved search…".to_string(),
+                        shortcut: Some("a"),
+                        enabled: true,
+                        action: ContextMenuAction::NewSearch { group: None },
+                    },
+                    sidebar_toggle_item,
+                ],
+            ),
+        };
+
+        let selected = entries
+            .iter()
+            .position(|e| matches!(e, ContextMenuEntry::Item { enabled: true, .. }))
+            .unwrap_or(0);
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        self.context_menu = Some(ContextMenuState {
+            position,
+            header,
+            entries,
+            selected,
+            focus,
+        });
+        cx.notify();
+    }
+
+    fn close_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.context_menu.take().is_some() {
+            self.restore_focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn step_context_menu(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(menu) = &mut self.context_menu else {
+            return;
+        };
+        let len = menu.entries.len();
+        if len == 0 {
+            return;
+        }
+        let mut idx = menu.selected;
+        for _ in 0..len {
+            idx = ((idx as isize + delta).rem_euclid(len as isize)) as usize;
+            if matches!(
+                menu.entries.get(idx),
+                Some(ContextMenuEntry::Item { enabled: true, .. })
+            ) {
+                menu.selected = idx;
+                cx.notify();
+                return;
+            }
+        }
+    }
+
+    fn activate_context_menu_item(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let action = match self.context_menu.as_ref().and_then(|m| m.entries.get(ix)) {
+            Some(ContextMenuEntry::Item {
+                enabled: true,
+                action,
+                ..
+            }) => action.clone(),
+            _ => return,
+        };
+        self.context_menu = None;
+        self.execute_context_menu_action(action, window, cx);
+    }
+
+    fn execute_context_menu_action(
+        &mut self,
+        action: ContextMenuAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            ContextMenuAction::OpenSearch { query, new_tab } => {
+                self.open_saved_search(query, new_tab, window, cx);
+            }
+            ContextMenuAction::EditSearch(entry) => {
+                self.open_search_editor(
+                    Some(entry.name.clone()),
+                    entry.name,
+                    entry.query,
+                    entry.icon,
+                    entry.group,
+                    window,
+                    cx,
+                );
+            }
+            ContextMenuAction::RequestDeleteSearch(name) => {
+                self.request_delete_saved_search(name, window, cx);
+            }
+            ContextMenuAction::MoveEntry { name, delta } => {
+                let reordered = self.sidebar.read(cx).plan_move_entry(&name, delta);
+                if let Some(names) = reordered {
+                    self.reorder_saved_searches(&names, cx);
+                }
+                self.restore_focus(window, cx);
+            }
+            ContextMenuAction::CopyQuery(query) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(query.clone()));
+                self.show_toast(format!("Copied query: {query}"), false, cx);
+                self.restore_focus(window, cx);
+            }
+            ContextMenuAction::ToggleGroup(name) => {
+                self.sidebar
+                    .update(cx, |s, cx| s.toggle_group_by_name(&name, cx));
+                self.restore_focus(window, cx);
+            }
+            ContextMenuAction::MoveGroup { name, delta } => {
+                let reordered = self.sidebar.read(cx).plan_move_group(&name, delta);
+                if let Some(names) = reordered {
+                    self.reorder_saved_searches(&names, cx);
+                }
+                self.restore_focus(window, cx);
+            }
+            ContextMenuAction::NewSearch { group } => {
+                self.open_search_editor(None, String::new(), String::new(), None, group, window, cx);
+            }
+            ContextMenuAction::ToggleSidebar => {
+                self.sidebar
+                    .update(cx, |s, cx| s.toggle_collapsed(window, cx));
+                self.restore_focus(window, cx);
+            }
+        }
         cx.notify();
     }
 
@@ -1265,14 +1961,28 @@ impl AppView {
             let active = ix == self.active_tab;
             let tab_id = tab.id;
             let title = tab.label();
-            let icon_name = if tab.is_search() {
-                if title == "tag:inbox" {
-                    IconName::Inbox
-                } else {
-                    IconName::Search
-                }
+            let tab_icon: AnyElement = if tab.is_search() {
+                let matched_icon = AppConfig::global(cx)
+                    .effective_searches()
+                    .into_iter()
+                    .find(|s| s.query.trim() == title.trim())
+                    .map(|s| effective_search_icon(s.icon.as_deref(), &s.name, &s.query))
+                    .unwrap_or_else(|| {
+                        if title == "tag:inbox" {
+                            "inbox"
+                        } else {
+                            "search"
+                        }
+                    });
+                lucide_icon(matched_icon)
+                    .size_4()
+                    .text_color(if active { fg } else { muted_fg })
+                    .into_any_element()
             } else {
-                IconName::FileText
+                Icon::new(IconName::FileText)
+                    .size_4()
+                    .text_color(if active { fg } else { muted_fg })
+                    .into_any_element()
             };
             let group_name: SharedString = format!("tab-group-{tab_id}").into();
 
@@ -1312,11 +2022,7 @@ impl AppView {
                         this.close_tab_by_id(tab_id, window, cx);
                     }),
                 )
-                .child(
-                    Icon::new(icon_name)
-                        .size_4()
-                        .text_color(if active { fg } else { muted_fg }),
-                )
+                .child(tab_icon)
                 .child(
                     div()
                         .flex_1()
@@ -1816,6 +2522,584 @@ impl AppView {
                     ),
             )
     }
+
+    fn render_search_editor_overlay(
+        &self,
+        editor: &SearchEditorState,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let bg = theme.background;
+        let secondary = theme.secondary;
+        let border = theme.border;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let hover_bg = theme.list_hover;
+        let active_bg = theme.list_active;
+        let accent = theme.list_active_border;
+
+        let filter = editor.icon_filter_input.read(cx).value().to_string();
+        let preview_name = editor.name_input.read(cx).value().to_string();
+        let preview_query = editor.query_input.read(cx).value().to_string();
+        let active_icon = effective_search_icon(
+            editor.selected_icon.as_deref(),
+            &preview_name,
+            &preview_query,
+        );
+        let icon_choices = search_icons(&filter, 96);
+
+        let mut icon_grid = div()
+            .id("search-editor-icon-grid")
+            .max_h(rems(12.5))
+            .overflow_y_scroll()
+            .p_2()
+            .rounded_md()
+            .bg(secondary)
+            .border_1()
+            .border_color(border)
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap_1();
+
+        if icon_choices.is_empty() {
+            icon_grid = icon_grid.child(
+                div()
+                    .w_full()
+                    .py_3()
+                    .text_center()
+                    .text_xs()
+                    .text_color(muted_fg)
+                    .child("No matching Lucide icons"),
+            );
+        } else {
+            for (ix, icon_name) in icon_choices.into_iter().enumerate() {
+                let is_selected = editor.selected_icon.as_deref() == Some(icon_name);
+                let chosen = icon_name.to_string();
+                let tip_label = icon_name.to_string();
+                icon_grid = icon_grid.child(
+                    div()
+                        .id(("icon-pick", ix))
+                        .w_8()
+                        .h_8()
+                        .rounded_md()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .bg(if is_selected {
+                            active_bg
+                        } else {
+                            transparent_black()
+                        })
+                        .when(is_selected, |el| el.border_1().border_color(accent))
+                        .hover(move |s| s.bg(if is_selected { active_bg } else { hover_bg }))
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(tip_label.clone()).build(window, cx)
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(ed) = &mut this.search_editor {
+                                ed.selected_icon = Some(chosen.clone());
+                                cx.notify();
+                            }
+                        }))
+                        .child(
+                            lucide_icon(icon_name)
+                                .size_4()
+                                .text_color(if is_selected { fg } else { muted_fg }),
+                        ),
+                );
+            }
+        }
+
+        let title = match &editor.old_name {
+            Some(old) => format!("Edit Saved Search — {old}"),
+            None => "New Saved Search".to_string(),
+        };
+        let delete_name = editor.old_name.clone();
+
+        div()
+            .id("search-editor-backdrop")
+            .key_context("SearchEditor")
+            .on_action(cx.listener(|this, _: &DismissOverlay, window, cx| {
+                this.close_search_editor(window, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.close_search_editor(window, cx);
+                }),
+            )
+            .absolute()
+            .inset_0()
+            .bg(rgba(0x00000088))
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_6()
+            .child(
+                div()
+                    .id("search-editor-card")
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .w(rems(34.0))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .p_5()
+                    .rounded_lg()
+                    .bg(bg)
+                    .border_1()
+                    .border_color(border)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(lucide_icon(active_icon).size_4().text_color(accent))
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .font_weight(FontWeight::BOLD)
+                                            .child(title),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted_fg)
+                                    .child(match &editor.selected_icon {
+                                        Some(ic) => format!("icon: {ic}"),
+                                        None => format!("icon: auto ({active_icon})"),
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(div().text_xs().text_color(muted_fg).child("Name"))
+                            .child(Input::new(&editor.name_input).small().cleanable(true)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(div().text_xs().text_color(muted_fg).child("Notmuch query"))
+                            .child(Input::new(&editor.query_input).small().cleanable(true)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted_fg)
+                                    .child("Group (optional)"),
+                            )
+                            .child(Input::new(&editor.group_input).small().cleanable(true)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(muted_fg)
+                                            .child("Icon (click to pick):"),
+                                    )
+                                    .when(editor.selected_icon.is_some(), |el| {
+                                        el.child(
+                                            Button::new("search-editor-icon-auto")
+                                                .xsmall()
+                                                .outline()
+                                                .label("Reset to auto")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    if let Some(ed) = &mut this.search_editor {
+                                                        ed.selected_icon = None;
+                                                        cx.notify();
+                                                    }
+                                                })),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                Input::new(&editor.icon_filter_input)
+                                    .small()
+                                    .cleanable(true),
+                            )
+                            .child(icon_grid),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(div().when_some(delete_name, |el, del_name| {
+                                el.child(
+                                    Button::new("search-editor-delete")
+                                        .small()
+                                        .danger()
+                                        .label("Delete")
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.request_delete_saved_search(
+                                                del_name.clone(),
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                )
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        Button::new("search-editor-cancel")
+                                            .small()
+                                            .outline()
+                                            .label("Cancel (Esc)")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.close_search_editor(window, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("search-editor-save")
+                                            .small()
+                                            .primary()
+                                            .label("Save (Enter)")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.submit_search_editor(window, cx);
+                                            })),
+                                    ),
+                            ),
+                    ),
+            )
+    }
+
+    fn render_context_menu_overlay(
+        &self,
+        menu: &ContextMenuState,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let bg = theme.popover;
+        let fg = theme.popover_foreground;
+        let muted_fg = theme.muted_foreground;
+        let border = theme.border;
+        let active_bg = theme.primary;
+        let active_fg = theme.primary_foreground;
+
+        let rem_px: f32 = window.rem_size().into();
+        let menu_w = px(15.0 * rem_px);
+        let mut est_h = 0.6 * rem_px;
+        if menu.header.is_some() {
+            est_h += 2.0 * rem_px;
+        }
+        for entry in &menu.entries {
+            est_h += match entry {
+                ContextMenuEntry::Item { .. } => 2.0 * rem_px,
+                ContextMenuEntry::Separator => 0.6 * rem_px,
+            };
+        }
+        let menu_h = px(est_h);
+        let viewport = window.viewport_size();
+        let margin = px(8.0);
+        let max_x = (viewport.width - menu_w - margin).max(margin);
+        let max_y = (viewport.height - menu_h - margin).max(margin);
+        let left = menu.position.x.min(max_x).max(margin);
+        let top = menu.position.y.min(max_y).max(margin);
+
+        let mut card = div()
+            .id("sidebar-context-menu-card")
+            .absolute()
+            .left(left)
+            .top(top)
+            .w(menu_w)
+            .py_1()
+            .rounded_lg()
+            .bg(bg)
+            .border_1()
+            .border_color(border)
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
+
+        if let Some(header) = &menu.header {
+            card = card
+                .child(
+                    div()
+                        .px_3()
+                        .py_1p5()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(muted_fg)
+                        .truncate()
+                        .child(header.clone()),
+                )
+                .child(div().w_full().h(px(1.0)).mb_1().bg(border));
+        }
+
+        for (ix, entry) in menu.entries.iter().enumerate() {
+            match entry {
+                ContextMenuEntry::Separator => {
+                    card = card.child(div().w_full().h(px(1.0)).my_1().bg(border));
+                }
+                ContextMenuEntry::Item {
+                    icon,
+                    label,
+                    shortcut,
+                    enabled,
+                    ..
+                } => {
+                    let enabled = *enabled;
+                    let is_selected = enabled && menu.selected == ix;
+                    let row_bg = if is_selected {
+                        active_bg
+                    } else {
+                        transparent_black()
+                    };
+                    let icon_fg = if is_selected { active_fg } else { muted_fg };
+                    let label_fg = if is_selected {
+                        active_fg
+                    } else if enabled {
+                        fg
+                    } else {
+                        muted_fg
+                    };
+                    let key_fg = if is_selected { active_fg } else { muted_fg };
+
+                    let mut row = div()
+                        .id(("ctx-menu-item", ix))
+                        .px_3()
+                        .py_1p5()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2p5()
+                        .bg(row_bg)
+                        .when(!enabled, |el| el.opacity(0.45))
+                        .when(enabled, |el| {
+                            el.cursor_pointer()
+                                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                    if *hovered {
+                                        if let Some(m) = &mut this.context_menu {
+                                            if m.selected != ix {
+                                                m.selected = ix;
+                                                cx.notify();
+                                            }
+                                        }
+                                    }
+                                }))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.activate_context_menu_item(ix, window, cx);
+                                    }),
+                                )
+                        })
+                        .child(lucide_icon(icon).size_4().flex_shrink_0().text_color(icon_fg))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_sm()
+                                .text_color(label_fg)
+                                .child(label.clone()),
+                        );
+
+                    if let Some(key) = shortcut {
+                        row = row.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_xs()
+                                .text_color(key_fg)
+                                .child(*key),
+                        );
+                    }
+
+                    card = card.child(row);
+                }
+            }
+        }
+
+        div()
+            .id("sidebar-context-menu-backdrop")
+            .track_focus(&menu.focus)
+            .key_context("ContextMenu")
+            .on_action(cx.listener(|this, _: &DismissOverlay, window, cx| {
+                this.close_context_menu(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &MenuDown, _, cx| {
+                this.step_context_menu(1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &MenuUp, _, cx| {
+                this.step_context_menu(-1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &MenuSelect, window, cx| {
+                if let Some(ix) = this.context_menu.as_ref().map(|m| m.selected) {
+                    this.activate_context_menu_item(ix, window, cx);
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.close_context_menu(window, cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, window, cx| {
+                    this.close_context_menu(window, cx);
+                }),
+            )
+            .absolute()
+            .inset_0()
+            .child(card)
+    }
+
+    fn render_delete_confirm_overlay(
+        &self,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let matched_query = AppConfig::global(cx)
+            .effective_searches()
+            .into_iter()
+            .find(|s| s.name == name)
+            .map(|s| s.query);
+
+        div()
+            .id("delete-confirm-backdrop")
+            .track_focus(&self.delete_confirm_focus)
+            .key_context("ConfirmDelete")
+            .on_action(cx.listener(|this, _: &ConfirmOverlay, window, cx| {
+                this.confirm_delete_saved_search(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &DismissOverlay, window, cx| {
+                this.close_delete_confirm(window, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.close_delete_confirm(window, cx);
+                }),
+            )
+            .absolute()
+            .inset_0()
+            .bg(rgba(0x00000088))
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_6()
+            .child(
+                div()
+                    .id("delete-confirm-card")
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .w(rems(26.0))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .p_5()
+                    .rounded_lg()
+                    .bg(theme.background)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(lucide_icon("trash").size_4().text_color(theme.danger))
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(FontWeight::BOLD)
+                                    .child("Delete saved search?"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(theme.foreground)
+                                    .child(format!("Remove \"{name}\" from your saved searches?")),
+                            )
+                            .when_some(matched_query, |el, query| {
+                                el.child(
+                                    div()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_sm()
+                                        .bg(theme.secondary)
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .truncate()
+                                        .child(query),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                Button::new("delete-confirm-cancel")
+                                    .small()
+                                    .outline()
+                                    .label("Cancel (Esc / n)")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.close_delete_confirm(window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("delete-confirm-ok")
+                                    .small()
+                                    .danger()
+                                    .label("Delete (Enter / y)")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.confirm_delete_saved_search(window, cx);
+                                    })),
+                            ),
+                    ),
+            )
+    }
 }
 
 fn format_tag_label(add: &[String], remove: &[String]) -> String {
@@ -1830,7 +3114,7 @@ fn format_tag_label(add: &[String], remove: &[String]) -> String {
 }
 
 impl Render for AppView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let bg = cx.theme().background;
         let fg = cx.theme().foreground;
         let danger = cx.theme().danger;
@@ -1848,10 +3132,20 @@ impl Render for AppView {
         let mut container = div()
             .relative()
             .flex()
-            .flex_col()
+            .flex_row()
             .size_full()
             .bg(bg)
             .text_color(fg)
+            .on_action(cx.listener(|this, _: &FocusSidebar, window, cx| {
+                this.sidebar.update(cx, |s, cx| s.focus_sidebar(window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
+                this.sidebar
+                    .update(cx, |s, cx| s.toggle_collapsed(window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &SaveCurrentSearch, window, cx| {
+                this.open_save_current_search(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &NewSearchTab, window, cx| {
                 let q = this.default_new_tab_query(cx);
                 this.open_search_tab(q, true, window, cx);
@@ -1894,8 +3188,17 @@ impl Render for AppView {
             .on_action(cx.listener(|this, _: &ZoomReset, window, cx| {
                 this.change_zoom(None, window, cx);
             }))
-            .child(self.render_tab_bar(cx))
-            .child(active_body);
+            .child(self.sidebar.clone())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .child(self.render_tab_bar(cx))
+                    .child(active_body),
+            );
 
         if let Some((msg, is_error)) = &self.toast {
             let (toast_bg, toast_fg) = if *is_error {
@@ -1919,10 +3222,16 @@ impl Render for AppView {
             );
         }
 
-        if self.undo_confirm_open {
+        if let Some(menu) = &self.context_menu {
+            container = container.child(self.render_context_menu_overlay(menu, window, cx));
+        } else if let Some(name) = &self.delete_confirm_target {
+            container = container.child(self.render_delete_confirm_overlay(name, cx));
+        } else if self.undo_confirm_open {
             if let Some(entry) = self.undo_stack.last() {
                 container = container.child(self.render_undo_confirm_overlay(entry, cx));
             }
+        } else if let Some(editor) = &self.search_editor {
+            container = container.child(self.render_search_editor_overlay(editor, cx));
         } else if let Some(prompt) = &self.tag_prompt {
             container = container.child(self.render_tag_prompt_overlay(prompt, cx));
         } else if self.help_open {
@@ -2110,7 +3419,7 @@ fn main() {
     };
 
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
 

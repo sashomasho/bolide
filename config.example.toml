@@ -5,29 +5,46 @@
 # Missing file means built-in defaults. Invalid individual entries produce a
 # warning toast on startup while all valid settings still apply.
 
-# Saved searches shown as quick-filter buttons in the query bar.
+# Saved searches shown in the left sidebar (s focuses it, B toggles narrow icon
+# rail, W saves the current query, a/e/D add/edit/delete in the sidebar).
 # The first entry becomes the initial query at startup unless `-q` is passed.
-# If omitted, defaults to inbox / unread / flagged / all.
+# If omitted, defaults to Inbox / Unread / Flagged / All Mail.
+#
+# `icon` accepts any of the 1,830 bundled Lucide icon names (lucide.dev/icons)
+# as well as common Material Symbols aliases (e.g. "bug_report", "work",
+# "notifications", "delete").
 #
 # [[searches]]
 # name = "Inbox"
 # query = "tag:inbox"
+# icon = "inbox"
 #
 # [[searches]]
 # name = "Unread"
 # query = "tag:unread"
+# icon = "mail"
 #
 # [[searches]]
 # name = "Flagged"
 # query = "tag:flagged"
+# icon = "star"
+#
+# [[searches]]
+# name = "Alerts"
+# query = "tag:alerts"
+# icon = "bell"
+# group = "Work"
 #
 # [[searches]]
 # name = "Last 7d"
 # query = "date:7d.."
+# icon = "calendar"
+# group = "Work"
 #
 # [[searches]]
-# name = "All"
+# name = "All Mail"
 # query = "*"
+# icon = "mails"
 
 [display]
 # Color theme: "auto" (follows system light/dark, default), "light", or "dark".
@@ -58,6 +75,12 @@
 
 # Thin horizontal divider between thread-list rows (default true).
 # row-separators = true
+
+# Width of the expanded saved-searches sidebar in px (140 - 480, default 220).
+# sidebar-width = 220
+
+# Start with the saved-searches sidebar collapsed to a narrow icon rail (default false).
+# sidebar-collapsed = false
 
 # Tags omitted from tag pill strips in list rows and message headers.
 # Still visible and editable inside the `l` tag prompt.
