@@ -55,6 +55,9 @@ pub struct AppConfig {
     pub theme: ThemePref,
     /// Default UI zoom factor from `[display] zoom` (None → 1.0).
     pub zoom: Option<f32>,
+    /// Extra zoom multiplier applied only to HTML email bodies in Blitz
+    /// (`0.5..=2.5`, default `1.0`, multiplied with app zoom).
+    pub html_zoom: f32,
     /// Optional UI font family override from `[display] font-family`.
     pub font_family: Option<String>,
     /// Default body view from `[display] body`.
@@ -84,6 +87,7 @@ impl Default for AppConfig {
             searches: Vec::new(),
             theme: ThemePref::Auto,
             zoom: None,
+            html_zoom: 1.0,
             font_family: None,
             body: BodyPref::Html,
             allow_remote_images: false,
@@ -382,6 +386,19 @@ fn parse_display(val: &toml::Value, cfg: &mut AppConfig) {
                     ),
                 }
             }
+            "html-zoom" => {
+                let num = v
+                    .as_float()
+                    .or_else(|| v.as_integer().map(|i| i as f64));
+                match num {
+                    Some(f) if f.is_finite() && (0.5..=2.5).contains(&f) => {
+                        cfg.html_zoom = f as f32;
+                    }
+                    _ => cfg.errors.push(
+                        "`[display] html-zoom` must be a number between 0.5 and 2.5".to_string(),
+                    ),
+                }
+            }
             "font-family" => match v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
                 Some(s) => cfg.font_family = Some(s.to_string()),
                 None => cfg.errors.push(
@@ -595,6 +612,7 @@ mod tests {
             [display]
             theme = "dark"
             zoom = 1.2
+            html-zoom = 1.15
             font-family = "DejaVu Sans"
             body = "text"
             allow-remote-images = true
@@ -619,6 +637,7 @@ mod tests {
         assert_eq!(cfg.searches[1].name, "tag:todo");
         assert_eq!(cfg.theme, ThemePref::Dark);
         assert_eq!(cfg.zoom, Some(1.2));
+        assert!((cfg.html_zoom - 1.15).abs() < 1e-5);
         assert_eq!(cfg.font_family.as_deref(), Some("DejaVu Sans"));
         assert_eq!(cfg.body, BodyPref::Text);
         assert!(cfg.allow_remote_images);

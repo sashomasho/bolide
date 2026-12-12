@@ -1,3 +1,4 @@
+use crate::config::AppConfig;
 use crate::zoom::AppZoom;
 use anyrender::ImageRenderer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
@@ -187,7 +188,7 @@ impl BlitzMailView {
         let net_version = Arc::new(AtomicU64::new(0));
         let pending_nav = Arc::new(Mutex::new(Vec::new()));
         let initial_size = (600, 600);
-        let zoom = AppZoom::factor(cx);
+        let zoom = effective_html_zoom(cx);
         let doc = Self::build_document(
             &rt,
             &font_ctx,
@@ -294,7 +295,7 @@ impl BlitzMailView {
             return;
         }
         self.allow_remote_images = allow;
-        let zoom = AppZoom::factor(cx);
+        let zoom = effective_html_zoom(cx);
         self.zoom = zoom;
         let phys_w = ((self.layout_size.0 as f32) * self.scale_factor)
             .round()
@@ -547,7 +548,7 @@ impl BlitzMailView {
         }
 
         let scale = window.scale_factor().max(1.0);
-        let zoom = AppZoom::factor(cx);
+        let zoom = effective_html_zoom(cx);
         let scale_changed = (self.scale_factor - scale).abs() > 0.01;
         let zoom_changed = (self.zoom - zoom).abs() > 0.005;
         self.scale_factor = scale;
@@ -645,6 +646,15 @@ impl BlitzMailView {
     }
 }
 
+fn effective_html_zoom(cx: &App) -> f32 {
+    let app_zoom = AppZoom::factor(cx);
+    let html_zoom = cx
+        .try_global::<AppConfig>()
+        .map(|c| c.html_zoom)
+        .unwrap_or(1.0);
+    (app_zoom * html_zoom).clamp(0.4, 4.0)
+}
+
 /// Prevent `blitz-html`'s XHTML sniffer from parsing `text/html` emails with
 /// `xml5ever`.
 ///
@@ -715,18 +725,24 @@ fn measure_content_height_css(doc: &HtmlDocument) -> f32 {
     (h + 8.0).ceil().clamp(40.0, 24_000.0)
 }
 
-/// Work around a `blitz-dom 0.3.0-beta.7` table-layout limitation:
-/// `collect_table_cells` ignores any child inside a `table` / `tbody` / `tr`
-/// whose computed `display` is `block`/`flex`/etc. instead of wrapping it in an
-/// anonymous table box (CSS Table §2.1). Email templates (Alertmanager, Mailgun,
-/// responsive layouts) frequently put `display: block !important` on `<td>` or
-/// `<tr>`, which caused the entire email body to disappear.
+/// Work around two `blitz-dom 0.3.0-beta.7` table-layout limitations:
 ///
-/// This pass inspects Blitz's resolved styles and restores `display: table-cell`
-/// / `display: table-row` only on non-hidden, in-flow children that Blitz would
-/// otherwise drop.
+/// 1. `collect_table_cells` ignores any child inside a `table` / `tbody` / `tr`
+///    whose computed `display` is `block`/`flex`/etc. instead of wrapping it in
+///    an anonymous table box (CSS Table §2.1). Email templates (Alertmanager,
+///    Mailgun, responsive layouts) frequently put `display: block !important`
+///    on `<td>` or `<tr>`, which caused the entire email body to disappear.
+/// 2. `collect_table_cells` leaves a `<td>`/`<th>`'s fixed `height` (e.g.
+///    `<td height="150">` in MailerLite/newsletter templates) as a hard grid-item
+///    `size.height` instead of a minimum height (CSS 2.1 §17.5.3). When wrapped
+///    text exceeds `150px`, the following table paints right over the last line.
+///
+/// This pass restores `display: table-cell`/`table-row` on non-hidden dropped
+/// table children and converts overflowing fixed-height table cells into
+/// `min-height: <h>px !important; height: auto !important`.
 fn rescue_blitz_table_layout(doc: &mut HtmlDocument) -> bool {
-    let mut fixes: Vec<(NodeId, &'static str)> = Vec::new();
+    let mut display_fixes: Vec<(NodeId, &'static str)> = Vec::new();
+    let mut height_fixes: Vec<(NodeId, f32)> = Vec::new();
     let mut stack = vec![doc.root_node().id];
 
     while let Some(node_id) = stack.pop() {
@@ -742,6 +758,36 @@ fn rescue_blitz_table_layout(doc: &mut HtmlDocument) -> bool {
 
         if let Some(parent_display) = display.as_deref() {
             match parent_display {
+                "table-cell" => {
+                    let layout = node.final_layout();
+                    let cell_h = layout.size.height;
+                    if cell_h > 0.0 {
+                        let mut content_bottom = layout.scrollable_overflow_rect.bottom();
+                        for &child_id in &children {
+                            if let Some(child) = doc.get_node(child_id) {
+                                if !child.is_element() {
+                                    continue;
+                                }
+                                let cl = child.final_layout();
+                                content_bottom = content_bottom.max(
+                                    cl.location.y
+                                        + cl.size
+                                            .height
+                                            .max(cl.scrollable_overflow_rect.bottom()),
+                                );
+                            }
+                        }
+                        if content_bottom > cell_h + 0.5 {
+                            let existing_style = node
+                                .element_data()
+                                .and_then(|el| el.attr(local_name!("style")))
+                                .unwrap_or("");
+                            if !existing_style.contains("height: auto !important") {
+                                height_fixes.push((node_id, cell_h));
+                            }
+                        }
+                    }
+                }
                 "table-row" => {
                     for &child_id in &children {
                         if let Some(child) = doc.get_node(child_id) {
@@ -753,7 +799,7 @@ fn rescue_blitz_table_layout(doc: &mut HtmlDocument) -> bool {
                             if !matches!(cd.as_str(), "none" | "table-cell" | "contents" | "")
                                 && !matches!(pos.as_str(), "absolute" | "fixed")
                             {
-                                fixes.push((child_id, "table-cell"));
+                                display_fixes.push((child_id, "table-cell"));
                             }
                         }
                     }
@@ -761,31 +807,31 @@ fn rescue_blitz_table_layout(doc: &mut HtmlDocument) -> bool {
                 "table" | "inline-table" | "table-row-group" | "table-header-group"
                 | "table-footer-group" => {
                     for &child_id in &children {
-                        let Some(child) = doc.get_node(child_id) else {
-                            continue;
-                        };
-                        let Some(el) = child.element_data() else {
-                            continue;
-                        };
-                        let tag = &*el.name.local;
-                        let target = if tag.eq_ignore_ascii_case("tr") {
-                            Some("table-row")
-                        } else if tag.eq_ignore_ascii_case("td") || tag.eq_ignore_ascii_case("th")
-                        {
-                            Some("table-cell")
-                        } else {
-                            None
-                        };
-                        if let Some(target_display) = target {
-                            let cd = doc.resolved_style_value(child_id, "display");
-                            let pos = doc.resolved_style_value(child_id, "position");
-                            if cd != "none"
-                                && cd != target_display
-                                && cd != "contents"
-                                && !cd.is_empty()
-                                && !matches!(pos.as_str(), "absolute" | "fixed")
+                        if let Some(child) = doc.get_node(child_id) {
+                            let Some(el) = child.element_data() else {
+                                continue;
+                            };
+                            let tag = &*el.name.local;
+                            let target = if tag.eq_ignore_ascii_case("tr") {
+                                Some("table-row")
+                            } else if tag.eq_ignore_ascii_case("td")
+                                || tag.eq_ignore_ascii_case("th")
                             {
-                                fixes.push((child_id, target_display));
+                                Some("table-cell")
+                            } else {
+                                None
+                            };
+                            if let Some(target_display) = target {
+                                let cd = doc.resolved_style_value(child_id, "display");
+                                let pos = doc.resolved_style_value(child_id, "position");
+                                if cd != "none"
+                                    && cd != target_display
+                                    && cd != "contents"
+                                    && !cd.is_empty()
+                                    && !matches!(pos.as_str(), "absolute" | "fixed")
+                                {
+                                    display_fixes.push((child_id, target_display));
+                                }
                             }
                         }
                     }
@@ -797,12 +843,12 @@ fn rescue_blitz_table_layout(doc: &mut HtmlDocument) -> bool {
         stack.extend(children);
     }
 
-    if fixes.is_empty() {
+    if display_fixes.is_empty() && height_fixes.is_empty() {
         return false;
     }
 
     let style_name = QualName::new(None, ns!(), local_name!("style"));
-    let updates: Vec<(NodeId, String)> = fixes
+    let mut updates: Vec<(NodeId, String)> = display_fixes
         .into_iter()
         .filter_map(|(node_id, target_display)| {
             let existing = doc
@@ -814,6 +860,32 @@ fn rescue_blitz_table_layout(doc: &mut HtmlDocument) -> bool {
             Some((node_id, next))
         })
         .collect();
+
+    for (node_id, min_h) in height_fixes {
+        let existing = updates
+            .iter()
+            .find(|(id, _)| *id == node_id)
+            .map(|(_, s)| s.as_str())
+            .or_else(|| {
+                doc.get_node(node_id)
+                    .and_then(|n| n.element_data())
+                    .and_then(|el| el.attr(local_name!("style")))
+            })
+            .unwrap_or("");
+        let min_h_val = format!("{}px", min_h.ceil() as u32);
+        let Some(step1) = doc.style_attr_set_property(existing, "min-height", &min_h_val, true)
+        else {
+            continue;
+        };
+        let Some(step2) = doc.style_attr_set_property(&step1, "height", "auto", true) else {
+            continue;
+        };
+        if let Some(entry) = updates.iter_mut().find(|(id, _)| *id == node_id) {
+            entry.1 = step2;
+        } else {
+            updates.push((node_id, step2));
+        }
+    }
 
     if updates.is_empty() {
         return false;
@@ -1169,5 +1241,67 @@ severity = critical<br>
                 "expected `{sel}` inline text to contain `{expected_substr}`, got `{text:?}`"
             );
         }
+    }
+
+    #[::core::prelude::v1::test]
+    fn expands_fixed_height_table_cells_whose_content_overflows() {
+        // Mirrors MailerLite newsletter cards: `<td height="100">` wraps a nested
+        // table whose wrapped headline is taller than 100px. Per CSS 2.1 §17.5.3,
+        // table-cell `height` is a minimum, so the cell must grow rather than let
+        // a following white separator table paint over the bottom line.
+        let html = r#"<!DOCTYPE html>
+<html>
+<body style="margin: 0;">
+<table width="267" style="width: 267px;">
+  <tr>
+    <td id="card-cell" height="100" valign="top">
+      <table width="100%">
+        <tr><td style="font-size: 14px; line-height: 150%;">CATEGORY</td></tr>
+        <tr><td height="10"></td></tr>
+        <tr><td style="font-size: 18px; line-height: 150%; font-weight: 700;">
+          Антикорупционният фонд откри данни за нагласени търгове за мантинели за 108 млн. евро
+        </td></tr>
+      </table>
+    </td>
+  </tr>
+</table>
+</body>
+</html>"#;
+
+        let mut doc = HtmlDocument::from_html(
+            html,
+            DocumentConfig {
+                viewport: Some(Viewport {
+                    window_size: (800, 600),
+                    hidpi_scale: 1.0,
+                    color_scheme: ColorScheme::Light,
+                    zoom: 1.0,
+                }),
+                ua_stylesheets: vec![UserAgentStylesheet::default_sheet()],
+                ..Default::default()
+            },
+        );
+        let now = Timestamp::from_duration(Duration::ZERO);
+        doc.resolve_frame(now);
+
+        let cell_id = doc.query_selector("#card-cell").unwrap().unwrap();
+        let before_h = doc.get_node(cell_id).unwrap().final_layout().size.height;
+        assert!(
+            before_h <= 105.0,
+            "expected blitz-dom to clamp cell height to ~100px before rescue, got {before_h}"
+        );
+
+        assert!(rescue_blitz_table_layout(&mut doc));
+        doc.set_incremental_layout(false);
+        doc.resolve_frame(now);
+        doc.set_incremental_layout(true);
+
+        let after_h = doc.get_node(cell_id).unwrap().final_layout().size.height;
+        assert!(
+            after_h > 130.0,
+            "expected rescued cell to grow to fit wrapped title (>130px), got {after_h}"
+        );
+        // Second pass should be a no-op once the cell fits its content.
+        assert!(!rescue_blitz_table_layout(&mut doc));
     }
 }

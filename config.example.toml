@@ -36,6 +36,10 @@
 # Initial application zoom factor (0.6 - 2.5, default 1.0; `--zoom` overrides).
 # zoom = 1.0
 
+# Extra zoom multiplier applied only to HTML email bodies in Blitz (0.5 - 2.5,
+# default 1.0; multiplied with app zoom so Ctrl++/Ctrl+- still scales everything).
+# html-zoom = 1.15
+
 # Optional UI font family override. By default the app picks a static
 # sans-serif font whose Regular and Bold faces render distinctly on Linux.
 # font-family = "DejaVu Sans"
