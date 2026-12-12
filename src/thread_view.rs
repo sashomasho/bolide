@@ -9,6 +9,7 @@
 //!   `e` expand/collapse all, `q`/`Esc` back to thread list).
 
 use crate::blitz_view::{BlitzMailView, BlitzSizing, BlitzViewEvent};
+use crate::config::AppConfig;
 use crate::keymap::{
     ThreadArchive, ThreadBottom, ThreadClose, ThreadEditTags, ThreadHalfPageDown, ThreadHalfPageUp,
     ThreadNextMessage, ThreadNextThread, ThreadNextUnread, ThreadPageDown, ThreadPageUp,
@@ -571,19 +572,26 @@ impl ThreadView {
 
         let chevron = if slot.expanded { "▾" } else { "▸" };
         let from_weight = if slot.meta.unread {
-            FontWeight::SEMIBOLD
+            FontWeight::BOLD
         } else {
-            FontWeight::MEDIUM
+            FontWeight::NORMAL
         };
 
+        let cfg = AppConfig::global(cx);
         let mut tags_el = div()
             .flex()
             .flex_row()
             .items_center()
             .gap_1()
             .flex_shrink_0();
-        for tag in slot.meta.tags.iter().take(4) {
-            let (pill_bg, pill_fg) = tag_colors(tag, theme.is_dark());
+        for tag in slot
+            .meta
+            .tags
+            .iter()
+            .filter(|t| !cfg.is_tag_hidden(t))
+            .take(4)
+        {
+            let (pill_bg, pill_fg) = tag_colors(tag, theme.is_dark(), cfg);
             tags_el = tags_el.child(
                 div()
                     .px_1p5()

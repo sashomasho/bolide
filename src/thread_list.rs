@@ -9,6 +9,7 @@
 //!   virtualized scrolling over tens of thousands of threads
 //! - `EventEmitter<OpenThreadEvent>` to decouple the list from the message viewer
 
+use crate::config::AppConfig;
 use crate::keymap::{
     ListArchive, ListBottom, ListDown, ListEditTags, ListHalfPageDown, ListHalfPageUp,
     ListNextUnread, ListOpen, ListPageDown, ListPageUp, ListPrevUnread, ListRefresh, ListSearch,
@@ -345,15 +346,26 @@ impl ThreadListView {
         let theme = cx.theme();
         let border = theme.border;
         let bg = theme.secondary;
+        let muted_fg = theme.muted_foreground;
+        let searches = AppConfig::global(cx).effective_searches();
 
-        let preset_btn = |id: &'static str, label: &'static str, query: &'static str| {
-            let active = self.active_query.trim() == query;
-            let btn = Button::new(id).small().label(label);
+        let mut presets = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .pl_2()
+            .border_l_1()
+            .border_color(border);
+        for (ix, search) in searches.into_iter().enumerate() {
+            let active = self.active_query.trim() == search.query.trim();
+            let query = search.query;
+            let btn = Button::new(("preset-search", ix)).small().label(search.name);
             let btn = if active { btn.primary() } else { btn.outline() };
-            btn.on_click(cx.listener(move |this, _, window, cx| {
-                this.run_preset(query, window, cx);
-            }))
-        };
+            presets = presets.child(btn.on_click(cx.listener(move |this, _, window, cx| {
+                this.run_preset(&query, window, cx);
+            })));
+        }
 
         div()
             .key_context("QueryBar")
@@ -376,7 +388,7 @@ impl ThreadListView {
                 div()
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.muted_foreground)
+                    .text_color(muted_fg)
                     .child("Query:"),
             )
             .child(
@@ -394,20 +406,7 @@ impl ThreadListView {
                         this.submit_query(window, cx);
                     })),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_1()
-                    .pl_2()
-                    .border_l_1()
-                    .border_color(border)
-                    .child(preset_btn("preset-inbox", "inbox", "tag:inbox"))
-                    .child(preset_btn("preset-unread", "unread", "tag:unread"))
-                    .child(preset_btn("preset-flagged", "flagged", "tag:flagged"))
-                    .child(preset_btn("preset-all", "all", "*")),
-            )
+            .child(presets)
     }
 
     fn render_column_header(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -470,6 +469,10 @@ impl ThreadListView {
             format!("({}/{})", row.matched, row.total)
         };
 
+        let cfg = AppConfig::global(cx);
+        let row_height = rems(cfg.row_height_px as f32 / 16.0);
+        let row_separators = cfg.row_separators;
+
         let mut tag_strip = div()
             .flex()
             .flex_row()
@@ -480,8 +483,13 @@ impl ThreadListView {
             .overflow_hidden()
             .flex_shrink_0();
 
-        for tag in row.tags.iter().take(4) {
-            let (pill_bg, pill_fg) = tag_colors(tag, theme.is_dark());
+        for tag in row
+            .tags
+            .iter()
+            .filter(|t| !cfg.is_tag_hidden(t))
+            .take(4)
+        {
+            let (pill_bg, pill_fg) = tag_colors(tag, theme.is_dark(), cfg);
             tag_strip = tag_strip.child(
                 div()
                     .px_1p5()
@@ -545,15 +553,16 @@ impl ThreadListView {
 
         div()
             .id(("thread-row", ix))
-            .h(rems(2.125))
+            .h(row_height)
             .w_full()
             .flex()
             .flex_row()
             .items_center()
             .px_3()
             .bg(row_bg)
-            .border_b_1()
-            .border_color(theme.border.opacity(0.45))
+            .when(row_separators, |el| {
+                el.border_b_1().border_color(theme.border.opacity(0.45))
+            })
             .when(selected, |el| {
                 el.border_l_2().border_color(theme.list_active_border)
             })
@@ -763,42 +772,6 @@ impl Render for ThreadListView {
     }
 }
 
-pub(crate) fn tag_colors(tag: &str, dark: bool) -> (Hsla, Hsla) {
-    match tag {
-        "unread" => {
-            if dark {
-                (hsla(217.0 / 360.0, 0.7, 0.30, 1.0), hsla(213.0 / 360.0, 0.9, 0.85, 1.0))
-            } else {
-                (hsla(214.0 / 360.0, 0.95, 0.91, 1.0), hsla(221.0 / 360.0, 0.83, 0.35, 1.0))
-            }
-        }
-        "flagged" => {
-            if dark {
-                (hsla(38.0 / 360.0, 0.7, 0.28, 1.0), hsla(45.0 / 360.0, 0.95, 0.80, 1.0))
-            } else {
-                (hsla(48.0 / 360.0, 0.96, 0.86, 1.0), hsla(28.0 / 360.0, 0.80, 0.30, 1.0))
-            }
-        }
-        "inbox" => {
-            if dark {
-                (hsla(152.0 / 360.0, 0.5, 0.24, 1.0), hsla(150.0 / 360.0, 0.75, 0.80, 1.0))
-            } else {
-                (hsla(149.0 / 360.0, 0.75, 0.90, 1.0), hsla(155.0 / 360.0, 0.70, 0.26, 1.0))
-            }
-        }
-        "attachment" => {
-            if dark {
-                (hsla(270.0 / 360.0, 0.45, 0.28, 1.0), hsla(270.0 / 360.0, 0.85, 0.85, 1.0))
-            } else {
-                (hsla(270.0 / 360.0, 0.85, 0.93, 1.0), hsla(271.0 / 360.0, 0.65, 0.35, 1.0))
-            }
-        }
-        _ => {
-            if dark {
-                (hsla(0.0, 0.0, 0.24, 1.0), hsla(0.0, 0.0, 0.80, 1.0))
-            } else {
-                (hsla(0.0, 0.0, 0.92, 1.0), hsla(0.0, 0.0, 0.32, 1.0))
-            }
-        }
-    }
+pub(crate) fn tag_colors(tag: &str, dark: bool, cfg: &AppConfig) -> (Hsla, Hsla) {
+    cfg.tag_pill_colors(tag, dark)
 }

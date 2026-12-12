@@ -3078,8 +3078,10 @@ dependencies = [
  "keyboard-types",
  "mail-parser",
  "notmuch",
+ "serde",
  "smallvec",
  "tokio",
+ "toml 0.8.23",
 ]
 
 [[package]]

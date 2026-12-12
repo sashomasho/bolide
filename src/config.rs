@@ -1,0 +1,707 @@
+//! Application configuration loaded from `$XDG_CONFIG_HOME/gpui-mail/config.toml`
+//! (default `~/.config/gpui-mail/config.toml`, or overridden via `--config <PATH>`).
+//!
+//! Missing files silently produce defaults. Individual invalid values are
+//! collected in `errors` and skipped so the rest of the config still applies.
+//!
+//! Stored as a GPUI `Global` (`AppConfig`) so every view can read display
+//! preferences, saved searches, tag colors, and key overrides directly.
+
+use gpui_kit::*;
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+
+/// Preferred color theme mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ThemePref {
+    #[default]
+    Auto,
+    Light,
+    Dark,
+}
+
+/// Default email body rendering preference.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BodyPref {
+    #[default]
+    Html,
+    Text,
+}
+
+/// Saved search shown as a quick-filter button in the query bar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedSearch {
+    pub name: String,
+    pub query: String,
+}
+
+/// Custom tag pill color from `[tag-colors]`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TagColor {
+    /// Hue in degrees (`0.0..360.0`); saturation/lightness adapt to light/dark theme.
+    Hue(f32),
+    /// Exact sRGB background color (`0xRRGGBB`) with auto-contrasted foreground.
+    Exact { bg_rgb: u32, dark_text: bool },
+}
+
+/// Resolved application configuration.
+#[derive(Clone, Debug)]
+pub struct AppConfig {
+    /// Resolved path of the config file (even if it didn't exist on disk).
+    pub path: PathBuf,
+    /// Saved searches from `[[searches]]` (empty → built-in defaults).
+    pub searches: Vec<SavedSearch>,
+    /// Theme preference from `[display] theme`.
+    pub theme: ThemePref,
+    /// Default UI zoom factor from `[display] zoom` (None → 1.0).
+    pub zoom: Option<f32>,
+    /// Optional UI font family override from `[display] font-family`.
+    pub font_family: Option<String>,
+    /// Default body view from `[display] body`.
+    pub body: BodyPref,
+    /// Allow remote images by default from `[display] allow-remote-images`.
+    pub allow_remote_images: bool,
+    /// Thread-list row height in base pixels (`20..=64`, default `34`).
+    pub row_height_px: u32,
+    /// Draw thin dividers between thread-list rows (default `true`).
+    pub row_separators: bool,
+    /// Tags hidden from pill strips (default empty = show all).
+    pub hidden_tags: HashSet<String>,
+    /// Per-tag color overrides from `[tag-colors]`.
+    pub tag_colors: BTreeMap<String, TagColor>,
+    /// Keybinding overrides: `scope ("global"|"list"|"thread") -> action -> keys`.
+    pub keys: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+    /// Non-fatal validation warnings for individual entries.
+    pub errors: Vec<String>,
+}
+
+impl Global for AppConfig {}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            path: default_config_path(),
+            searches: Vec::new(),
+            theme: ThemePref::Auto,
+            zoom: None,
+            font_family: None,
+            body: BodyPref::Html,
+            allow_remote_images: false,
+            row_height_px: 34,
+            row_separators: true,
+            hidden_tags: HashSet::new(),
+            tag_colors: BTreeMap::new(),
+            keys: BTreeMap::new(),
+            errors: Vec::new(),
+        }
+    }
+}
+
+impl AppConfig {
+    /// Read the global `AppConfig`, or panic if not initialized.
+    pub fn global(cx: &App) -> &Self {
+        cx.global::<Self>()
+    }
+
+    /// Saved searches if configured, otherwise the 4 built-in quick presets.
+    pub fn effective_searches(&self) -> Vec<SavedSearch> {
+        if !self.searches.is_empty() {
+            return self.searches.clone();
+        }
+        vec![
+            SavedSearch {
+                name: "inbox".to_string(),
+                query: "tag:inbox".to_string(),
+            },
+            SavedSearch {
+                name: "unread".to_string(),
+                query: "tag:unread".to_string(),
+            },
+            SavedSearch {
+                name: "flagged".to_string(),
+                query: "tag:flagged".to_string(),
+            },
+            SavedSearch {
+                name: "all".to_string(),
+                query: "*".to_string(),
+            },
+        ]
+    }
+
+    /// Initial query when `-q` was not explicitly provided on the CLI.
+    pub fn default_startup_query(&self) -> String {
+        self.searches
+            .first()
+            .map(|s| s.query.clone())
+            .unwrap_or_else(|| "tag:inbox".to_string())
+    }
+
+    /// Whether `tag` should be hidden from tag pill strips.
+    pub fn is_tag_hidden(&self, tag: &str) -> bool {
+        self.hidden_tags.contains(tag)
+    }
+
+    /// Resolve pill `(background, foreground)` colors for `tag`.
+    ///
+    /// Order of precedence:
+    /// 1. Explicit `[tag-colors]` override (exact hex or custom hue)
+    /// 2. Deterministic hue hashed from `tag`'s name (FNV-1a 32-bit, identical
+    ///    across sessions and restarts, rendered in perceptually uniform OKLCH).
+    pub fn tag_pill_colors(&self, tag: &str, dark: bool) -> (Hsla, Hsla) {
+        match self.tag_colors.get(tag) {
+            Some(TagColor::Exact { bg_rgb, dark_text }) => {
+                let bg: Hsla = rgba((*bg_rgb << 8) | 0xff).into();
+                let fg: Hsla = if *dark_text {
+                    rgba(0x111827ff).into()
+                } else {
+                    rgba(0xf9fafbff).into()
+                };
+                (bg, fg)
+            }
+            Some(TagColor::Hue(deg)) => hue_pill_colors(*deg, dark),
+            None => hue_pill_colors(tag_hue(tag), dark),
+        }
+    }
+}
+
+/// Deterministic hue in `0..360` hashed from `tag`'s name via FNV-1a 32-bit
+/// over UTF-16 code units (matches `notmuch-tauri`'s `tagHue` exactly, stable
+/// across sessions, platforms, and Rust versions).
+pub fn tag_hue(tag: &str) -> f32 {
+    let mut h: u32 = 0x811c_9dc5;
+    for unit in tag.encode_utf16() {
+        h ^= unit as u32;
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    (h % 360) as f32
+}
+
+/// Perceptually uniform OKLCH pill colors `(bg, fg)` for `hue_deg`, tuned to
+/// match `notmuch-tauri` in both light and dark themes.
+pub fn hue_pill_colors(hue_deg: f32, dark: bool) -> (Hsla, Hsla) {
+    let hue = hue_deg.rem_euclid(360.0);
+    if dark {
+        (
+            oklch_to_hsla(0.33, 0.06, hue),
+            oklch_to_hsla(0.86, 0.09, hue),
+        )
+    } else {
+        (
+            oklch_to_hsla(0.93, 0.045, hue),
+            oklch_to_hsla(0.42, 0.12, hue),
+        )
+    }
+}
+
+/// Convert OKLCH `(l, c, h_deg)` into GPUI's `Hsla` via Oklab → linear sRGB → sRGB.
+fn oklch_to_hsla(l: f32, c: f32, h_deg: f32) -> Hsla {
+    let rad = h_deg.to_radians();
+    let a = c * rad.cos();
+    let b = c * rad.sin();
+
+    let l_ = l + 0.396_337_78 * a + 0.215_803_76 * b;
+    let m_ = l - 0.105_561_346 * a - 0.063_854_17 * b;
+    let s_ = l - 0.089_484_18 * a - 1.291_485_5 * b;
+
+    let l3 = l_ * l_ * l_;
+    let m3 = m_ * m_ * m_;
+    let s3 = s_ * s_ * s_;
+
+    let r_lin = 4.076_741_7 * l3 - 3.307_711_6 * m3 + 0.230_969_94 * s3;
+    let g_lin = -1.268_438 * l3 + 2.609_757_4 * m3 - 0.341_319_38 * s3;
+    let b_lin = -0.004_196_086_3 * l3 - 0.703_418_6 * m3 + 1.707_614_7 * s3;
+
+    let to_srgb = |x: f32| -> f32 {
+        let x = x.clamp(0.0, 1.0);
+        if x <= 0.003_130_8 {
+            12.92 * x
+        } else {
+            1.055 * x.powf(1.0 / 2.4) - 0.055
+        }
+    };
+
+    Rgba {
+        r: to_srgb(r_lin),
+        g: to_srgb(g_lin),
+        b: to_srgb(b_lin),
+        a: 1.0,
+    }
+    .into()
+}
+
+/// Default config path: `$XDG_CONFIG_HOME/gpui-mail/config.toml` or
+/// `~/.config/gpui-mail/config.toml`.
+pub fn default_config_path() -> PathBuf {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|h| PathBuf::from(h).join(".config"))
+        })
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("gpui-mail").join("config.toml")
+}
+
+/// Load config from `explicit_path` (if passed via `--config`) or the default
+/// XDG path. Missing default files silently return `AppConfig::default()`.
+pub fn load_config(explicit_path: Option<&Path>) -> AppConfig {
+    let (path, must_exist) = match explicit_path {
+        Some(p) => (p.to_path_buf(), true),
+        None => (default_config_path(), false),
+    };
+
+    let content = match std::fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound && !must_exist => {
+            return AppConfig {
+                path,
+                ..AppConfig::default()
+            };
+        }
+        Err(err) => {
+            return AppConfig {
+                path: path.clone(),
+                errors: vec![format!("Could not read {}: {err}", path.display())],
+                ..AppConfig::default()
+            };
+        }
+    };
+
+    parse_config_str(&content, path)
+}
+
+/// Parse TOML config text into an `AppConfig`, collecting per-entry warnings
+/// without aborting valid entries.
+pub fn parse_config_str(src: &str, path: PathBuf) -> AppConfig {
+    let mut cfg = AppConfig {
+        path,
+        ..AppConfig::default()
+    };
+
+    let root: toml::Value = match toml::from_str(src) {
+        Ok(v) => v,
+        Err(err) => {
+            cfg.errors.push(format!("Config TOML syntax error: {err}"));
+            return cfg;
+        }
+    };
+
+    let Some(table) = root.as_table() else {
+        cfg.errors
+            .push("Config root must be a TOML table".to_string());
+        return cfg;
+    };
+
+    // Warn on unknown top-level keys to catch typos early.
+    for key in table.keys() {
+        if !matches!(key.as_str(), "searches" | "display" | "tag-colors" | "keys") {
+            cfg.errors.push(format!("Unknown config section `[{key}]`"));
+        }
+    }
+
+    if let Some(val) = table.get("searches") {
+        parse_searches(val, &mut cfg);
+    }
+    if let Some(val) = table.get("display") {
+        parse_display(val, &mut cfg);
+    }
+    if let Some(val) = table.get("tag-colors") {
+        parse_tag_colors(val, &mut cfg);
+    }
+    if let Some(val) = table.get("keys") {
+        parse_keys(val, &mut cfg);
+    }
+
+    cfg
+}
+
+fn parse_searches(val: &toml::Value, cfg: &mut AppConfig) {
+    let Some(arr) = val.as_array() else {
+        cfg.errors
+            .push("`searches` must be an array of `[[searches]]` tables".to_string());
+        return;
+    };
+    for (ix, item) in arr.iter().enumerate() {
+        let Some(t) = item.as_table() else {
+            cfg.errors
+                .push(format!("`searches[{ix}]` must be a table"));
+            continue;
+        };
+        let query = t
+            .get("query")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let Some(query) = query else {
+            cfg.errors
+                .push(format!("`searches[{ix}]` is missing a non-empty `query`"));
+            continue;
+        };
+        let name = t
+            .get("name")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(query);
+        cfg.searches.push(SavedSearch {
+            name: name.to_string(),
+            query: query.to_string(),
+        });
+    }
+}
+
+fn parse_display(val: &toml::Value, cfg: &mut AppConfig) {
+    let Some(t) = val.as_table() else {
+        cfg.errors
+            .push("`[display]` must be a TOML table".to_string());
+        return;
+    };
+
+    for (key, v) in t {
+        match key.as_str() {
+            "theme" => match v.as_str().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+                Some("auto") => cfg.theme = ThemePref::Auto,
+                Some("light") => cfg.theme = ThemePref::Light,
+                Some("dark") => cfg.theme = ThemePref::Dark,
+                _ => cfg.errors.push(
+                    "`[display] theme` must be \"auto\", \"light\", or \"dark\"".to_string(),
+                ),
+            },
+            "zoom" => {
+                let num = v
+                    .as_float()
+                    .or_else(|| v.as_integer().map(|i| i as f64));
+                match num {
+                    Some(f) if f.is_finite() && (0.6..=2.5).contains(&f) => {
+                        cfg.zoom = Some(f as f32);
+                    }
+                    _ => cfg.errors.push(
+                        "`[display] zoom` must be a number between 0.6 and 2.5".to_string(),
+                    ),
+                }
+            }
+            "font-family" => match v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(s) => cfg.font_family = Some(s.to_string()),
+                None => cfg.errors.push(
+                    "`[display] font-family` must be a non-empty string".to_string(),
+                ),
+            },
+            "body" => match v.as_str().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+                Some("html" | "blitz") => cfg.body = BodyPref::Html,
+                Some("text" | "plain" | "textview") => cfg.body = BodyPref::Text,
+                _ => cfg.errors.push(
+                    "`[display] body` must be \"html\" or \"text\"".to_string(),
+                ),
+            },
+            "allow-remote-images" => match v.as_bool() {
+                Some(b) => cfg.allow_remote_images = b,
+                None => cfg.errors.push(
+                    "`[display] allow-remote-images` must be a boolean".to_string(),
+                ),
+            },
+            "line-spacing" => {
+                if let Some(s) = v.as_str() {
+                    match s.trim().to_ascii_lowercase().as_str() {
+                        "compact" => cfg.row_height_px = 26,
+                        "normal" => cfg.row_height_px = 34,
+                        "comfortable" => cfg.row_height_px = 40,
+                        "relaxed" => cfg.row_height_px = 46,
+                        other => cfg.errors.push(format!(
+                            "`[display] line-spacing` unknown preset `{other}` (use compact/normal/comfortable/relaxed or 20..64)"
+                        )),
+                    }
+                } else if let Some(n) = v.as_integer() {
+                    if (20..=64).contains(&n) {
+                        cfg.row_height_px = n as u32;
+                    } else {
+                        cfg.errors.push(
+                            "`[display] line-spacing` pixel height must be between 20 and 64"
+                                .to_string(),
+                        );
+                    }
+                } else {
+                    cfg.errors.push(
+                        "`[display] line-spacing` must be a preset string or pixel integer (20..64)"
+                            .to_string(),
+                    );
+                }
+            }
+            "row-separators" => match v.as_bool() {
+                Some(b) => cfg.row_separators = b,
+                None => cfg.errors.push(
+                    "`[display] row-separators` must be a boolean".to_string(),
+                ),
+            },
+            "hidden-tags" => match v.as_array() {
+                Some(arr) => {
+                    for item in arr {
+                        if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                            cfg.hidden_tags.insert(s.to_string());
+                        } else {
+                            cfg.errors.push(
+                                "`[display] hidden-tags` entries must be non-empty strings"
+                                    .to_string(),
+                            );
+                        }
+                    }
+                }
+                None => cfg.errors.push(
+                    "`[display] hidden-tags` must be a list of tag strings".to_string(),
+                ),
+            },
+            other => {
+                cfg.errors
+                    .push(format!("Unknown `[display]` setting `{other}`"));
+            }
+        }
+    }
+}
+
+fn parse_tag_colors(val: &toml::Value, cfg: &mut AppConfig) {
+    let Some(t) = val.as_table() else {
+        cfg.errors
+            .push("`[tag-colors]` must be a TOML table".to_string());
+        return;
+    };
+
+    for (tag, v) in t {
+        if let Some(n) = v.as_integer().map(|i| i as f64).or_else(|| v.as_float()) {
+            if n.is_finite() && (0.0..360.0).contains(&n) {
+                cfg.tag_colors.insert(tag.clone(), TagColor::Hue(n as f32));
+            } else {
+                cfg.errors.push(format!(
+                    "`[tag-colors] {tag}` hue must be in 0..360 (got {n})"
+                ));
+            }
+        } else if let Some(s) = v.as_str() {
+            match parse_hex_rgb(s) {
+                Some(rgb) => {
+                    cfg.tag_colors.insert(
+                        tag.clone(),
+                        TagColor::Exact {
+                            bg_rgb: rgb,
+                            dark_text: needs_dark_text(rgb),
+                        },
+                    );
+                }
+                None => cfg.errors.push(format!(
+                    "`[tag-colors] {tag}` invalid hex color `{s}` (expected `#rrggbb` or `#rgb`)"
+                )),
+            }
+        } else {
+            cfg.errors.push(format!(
+                "`[tag-colors] {tag}` must be a hue (0-359) or hex string (`#rrggbb`)"
+            ));
+        }
+    }
+}
+
+fn parse_keys(val: &toml::Value, cfg: &mut AppConfig) {
+    let Some(scopes) = val.as_table() else {
+        cfg.errors
+            .push("`[keys]` must be a TOML table".to_string());
+        return;
+    };
+
+    for (scope, actions_val) in scopes {
+        if !matches!(scope.as_str(), "global" | "list" | "thread") {
+            cfg.errors.push(format!(
+                "Unknown `[keys.{scope}]` scope (expected global, list, or thread)"
+            ));
+            continue;
+        }
+        let Some(actions) = actions_val.as_table() else {
+            cfg.errors
+                .push(format!("`[keys.{scope}]` must be a TOML table"));
+            continue;
+        };
+        let scope_map = cfg.keys.entry(scope.clone()).or_default();
+        for (action, key_val) in actions {
+            if let Some(single) = key_val.as_str() {
+                scope_map.insert(action.clone(), vec![single.to_string()]);
+            } else if let Some(arr) = key_val.as_array() {
+                let mut list = Vec::with_capacity(arr.len());
+                let mut ok = true;
+                for item in arr {
+                    if let Some(s) = item.as_str() {
+                        list.push(s.to_string());
+                    } else {
+                        ok = false;
+                        cfg.errors.push(format!(
+                            "`[keys.{scope}] {action}` entries must be key strings"
+                        ));
+                        break;
+                    }
+                }
+                if ok {
+                    scope_map.insert(action.clone(), list);
+                }
+            } else {
+                cfg.errors.push(format!(
+                    "`[keys.{scope}] {action}` must be a key string or list of key strings"
+                ));
+            }
+        }
+    }
+}
+
+/// Parse `#rrggbb` or `#rgb` into `0x00RRGGBB`.
+pub fn parse_hex_rgb(raw: &str) -> Option<u32> {
+    let hex = raw.trim().strip_prefix('#')?;
+    match hex.len() {
+        6 => u32::from_str_radix(hex, 16).ok(),
+        3 => {
+            let v = u32::from_str_radix(hex, 16).ok()?;
+            let r = (v >> 8) & 0xf;
+            let g = (v >> 4) & 0xf;
+            let b = v & 0xf;
+            Some(((r * 17) << 16) | ((g * 17) << 8) | (b * 17))
+        }
+        _ => None,
+    }
+}
+
+/// WCAG relative luminance check: returns `true` when dark text gives better
+/// contrast against `rgb` (`0x00RRGGBB`).
+fn needs_dark_text(rgb: u32) -> bool {
+    let channel = |shift: u32| -> f64 {
+        let c = ((rgb >> shift) & 0xff) as f64 / 255.0;
+        if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let lum = 0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0);
+    lum > 0.35
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn parses_full_valid_config() {
+        let toml = r##"
+            [[searches]]
+            name = "Inbox"
+            query = "tag:inbox"
+
+            [[searches]]
+            query = "tag:todo"
+
+            [display]
+            theme = "dark"
+            zoom = 1.2
+            font-family = "DejaVu Sans"
+            body = "text"
+            allow-remote-images = true
+            line-spacing = "compact"
+            row-separators = false
+            hidden-tags = ["inbox", "unread"]
+
+            [tag-colors]
+            attachment = 140
+            urgent = "#ef4444"
+            soft = "#cfc"
+
+            [keys.list]
+            archive = "e"
+            down = ["j", "ArrowDown"]
+            flag = []
+        "##;
+        let cfg = parse_config_str(toml, PathBuf::from("test.toml"));
+        assert!(cfg.errors.is_empty(), "unexpected errors: {:?}", cfg.errors);
+        assert_eq!(cfg.searches.len(), 2);
+        assert_eq!(cfg.searches[0].name, "Inbox");
+        assert_eq!(cfg.searches[1].name, "tag:todo");
+        assert_eq!(cfg.theme, ThemePref::Dark);
+        assert_eq!(cfg.zoom, Some(1.2));
+        assert_eq!(cfg.font_family.as_deref(), Some("DejaVu Sans"));
+        assert_eq!(cfg.body, BodyPref::Text);
+        assert!(cfg.allow_remote_images);
+        assert_eq!(cfg.row_height_px, 26);
+        assert!(!cfg.row_separators);
+        assert!(cfg.is_tag_hidden("inbox"));
+        assert!(cfg.is_tag_hidden("unread"));
+        assert!(!cfg.is_tag_hidden("flagged"));
+        assert_eq!(cfg.tag_colors.get("attachment"), Some(&TagColor::Hue(140.0)));
+        assert_eq!(
+            cfg.tag_colors.get("urgent"),
+            Some(&TagColor::Exact {
+                bg_rgb: 0xef4444,
+                dark_text: false
+            })
+        );
+        assert_eq!(
+            cfg.tag_colors.get("soft"),
+            Some(&TagColor::Exact {
+                bg_rgb: 0xccffcc,
+                dark_text: true
+            })
+        );
+        assert_eq!(cfg.keys["list"]["archive"], vec!["e"]);
+        assert_eq!(cfg.keys["list"]["down"], vec!["j", "ArrowDown"]);
+        assert!(cfg.keys["list"]["flag"].is_empty());
+    }
+
+    #[::core::prelude::v1::test]
+    fn collects_errors_while_keeping_valid_entries() {
+        let toml = r##"
+            [display]
+            theme = "neon"
+            zoom = 99
+            line-spacing = 38
+            unknown-opt = true
+
+            [tag-colors]
+            bad_hex = "#12345"
+            good_hue = 200
+        "##;
+        let cfg = parse_config_str(toml, PathBuf::from("bad.toml"));
+        assert_eq!(cfg.row_height_px, 38);
+        assert_eq!(cfg.tag_colors.get("good_hue"), Some(&TagColor::Hue(200.0)));
+        assert_eq!(cfg.errors.len(), 4, "errors: {:?}", cfg.errors);
+    }
+
+    #[::core::prelude::v1::test]
+    fn parses_hex_colors_and_contrast() {
+        assert_eq!(parse_hex_rgb("#c8e6c9"), Some(0xc8e6c9));
+        assert_eq!(parse_hex_rgb("#fff"), Some(0xffffff));
+        assert_eq!(parse_hex_rgb("#000"), Some(0x000000));
+        assert_eq!(parse_hex_rgb("c8e6c9"), None);
+        assert!(needs_dark_text(0xc8e6c9));
+        assert!(!needs_dark_text(0x1e3a8a));
+    }
+
+    #[::core::prelude::v1::test]
+    fn hashes_tag_hue_deterministically_and_respects_overrides() {
+        // Stable FNV-1a 32-bit modulo 360 values across sessions.
+        let h_inbox = tag_hue("inbox");
+        let h_teams = tag_hue("teams");
+        assert!((0.0..360.0).contains(&h_inbox));
+        assert!((0.0..360.0).contains(&h_teams));
+        assert_eq!(h_inbox, tag_hue("inbox"));
+        assert_ne!(h_inbox, h_teams);
+
+        // Overrides replace the hashed default; other tags keep their hashed color.
+        let cfg = parse_config_str(
+            r##"
+            [tag-colors]
+            teams = "#c8e6c9"
+            "##,
+            PathBuf::from("test.toml"),
+        );
+        let default_cfg = AppConfig::default();
+        assert_eq!(
+            cfg.tag_pill_colors("inbox", false),
+            default_cfg.tag_pill_colors("inbox", false)
+        );
+        assert_ne!(
+            cfg.tag_pill_colors("teams", false),
+            default_cfg.tag_pill_colors("teams", false)
+        );
+    }
+}

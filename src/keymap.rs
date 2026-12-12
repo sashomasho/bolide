@@ -12,7 +12,10 @@
 //!   keys bubble up to `ThreadView` automatically
 
 use crate::blitz_view::CopySelection;
+use crate::config::AppConfig;
 use gpui_kit::*;
+use std::collections::HashSet;
+use std::rc::Rc;
 
 actions!(
     app,
@@ -160,47 +163,269 @@ pub const HELP_SECTIONS: &[HelpSection] = &[
     },
 ];
 
-/// Register all default keybindings across GPUI key contexts.
-pub fn bind_default_keys(cx: &mut App) {
-    cx.bind_keys([
-        // Global
-        KeyBinding::new("ctrl-q", Quit, None),
-        KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("ctrl-=", ZoomIn, None),
-        KeyBinding::new("ctrl-+", ZoomIn, None),
-        KeyBinding::new("ctrl-shift-=", ZoomIn, None),
-        KeyBinding::new("cmd-=", ZoomIn, None),
-        KeyBinding::new("cmd-+", ZoomIn, None),
-        KeyBinding::new("ctrl--", ZoomOut, None),
-        KeyBinding::new("ctrl-_", ZoomOut, None),
-        KeyBinding::new("cmd--", ZoomOut, None),
-        KeyBinding::new("ctrl-0", ZoomReset, None),
-        KeyBinding::new("cmd-0", ZoomReset, None),
-        // Tabs (global modifiers + Vim `g t` / `g T` in list/thread views)
-        KeyBinding::new("ctrl-t", NewSearchTab, None),
-        KeyBinding::new("cmd-t", NewSearchTab, None),
-        KeyBinding::new("ctrl-w", CloseTab, None),
-        KeyBinding::new("cmd-w", CloseTab, None),
-        KeyBinding::new("ctrl-tab", NextTab, None),
-        KeyBinding::new("ctrl-shift-tab", PrevTab, None),
-        KeyBinding::new("alt-1", SelectTab1, None),
-        KeyBinding::new("alt-2", SelectTab2, None),
-        KeyBinding::new("alt-3", SelectTab3, None),
-        KeyBinding::new("alt-4", SelectTab4, None),
-        KeyBinding::new("alt-5", SelectTab5, None),
-        KeyBinding::new("alt-6", SelectTab6, None),
-        KeyBinding::new("alt-7", SelectTab7, None),
-        KeyBinding::new("alt-8", SelectTab8, None),
-        KeyBinding::new("alt-9", SelectTab9, None),
-        KeyBinding::new("g t", NextTab, Some("ThreadList")),
-        KeyBinding::new("g shift-t", PrevTab, Some("ThreadList")),
-        KeyBinding::new("g t", NextTab, Some("ThreadView")),
-        KeyBinding::new("g shift-t", PrevTab, Some("ThreadView")),
-        KeyBinding::new("q", CloseTab, Some("ThreadList")),
-        KeyBinding::new("?", ToggleHelp, Some("ThreadList")),
-        KeyBinding::new("?", ToggleHelp, Some("ThreadView")),
-        KeyBinding::new("u", UndoTag, Some("ThreadList")),
-        KeyBinding::new("u", UndoTag, Some("ThreadView")),
+struct BindSpec {
+    scope: &'static str,
+    name: &'static str,
+    contexts: &'static [Option<&'static str>],
+    defaults: &'static [&'static str],
+    action: fn() -> Box<dyn Action>,
+}
+
+/// Normalize a user-supplied key sequence (supporting both GPUI syntax like
+/// `"ctrl-d"`, `"shift-g"`, `"pagedown"` and `notmuch-tauri`/Emacs shorthands
+/// like `"C-d"`, `"G"`, `"M-1"`, `"S-Tab"`, `"ArrowDown"`, `"Esc"`, `"g T"`)
+/// into GPUI's `KeyBinding::load` syntax.
+pub fn normalize_key_sequence(spec: &str) -> Result<String, String> {
+    let tokens: Vec<&str> = spec.split_whitespace().collect();
+    if tokens.is_empty() {
+        return Err("empty key binding".to_string());
+    }
+    let out: Vec<String> = tokens.into_iter().map(normalize_single_key).collect();
+    Ok(out.join(" "))
+}
+
+fn normalize_single_key(raw: &str) -> String {
+    let mut rest = raw;
+    let mut ctrl = false;
+    let mut alt = false;
+    let mut shift = false;
+    let mut cmd = false;
+
+    loop {
+        if let Some(r) = rest
+            .strip_prefix("C-")
+            .or_else(|| rest.strip_prefix("Ctrl-"))
+            .or_else(|| rest.strip_prefix("ctrl-"))
+            .or_else(|| rest.strip_prefix("CTRL-"))
+        {
+            ctrl = true;
+            rest = r;
+        } else if let Some(r) = rest
+            .strip_prefix("M-")
+            .or_else(|| rest.strip_prefix("Alt-"))
+            .or_else(|| rest.strip_prefix("alt-"))
+            .or_else(|| rest.strip_prefix("ALT-"))
+        {
+            alt = true;
+            rest = r;
+        } else if let Some(r) = rest
+            .strip_prefix("S-")
+            .or_else(|| rest.strip_prefix("Shift-"))
+            .or_else(|| rest.strip_prefix("shift-"))
+            .or_else(|| rest.strip_prefix("SHIFT-"))
+        {
+            shift = true;
+            rest = r;
+        } else if let Some(r) = rest
+            .strip_prefix("Cmd-")
+            .or_else(|| rest.strip_prefix("cmd-"))
+            .or_else(|| rest.strip_prefix("Super-"))
+            .or_else(|| rest.strip_prefix("super-"))
+        {
+            cmd = true;
+            rest = r;
+        } else {
+            break;
+        }
+    }
+
+    let key = if rest.len() == 1 && rest.as_bytes()[0].is_ascii_uppercase() {
+        shift = true;
+        rest.to_ascii_lowercase()
+    } else {
+        match rest.to_ascii_lowercase().as_str() {
+            "arrowdown" => "down".to_string(),
+            "arrowup" => "up".to_string(),
+            "arrowleft" => "left".to_string(),
+            "arrowright" => "right".to_string(),
+            "esc" => "escape".to_string(),
+            "pgdn" => "pagedown".to_string(),
+            "pgup" => "pageup".to_string(),
+            "return" => "enter".to_string(),
+            "del" => "delete".to_string(),
+            // Preserve exact punctuation (`*`, `?`, `$`, `/`, `-`, `=`, `+`, `_`)
+            // and lowercase named keys (`Enter`, `Space`, `Tab`, `Home`, `End`, `F1`..).
+            other if rest.len() > 1 => other.to_string(),
+            _ => rest.to_string(),
+        }
+    };
+
+    let mut parts = Vec::with_capacity(5);
+    if ctrl {
+        parts.push("ctrl");
+    }
+    if alt {
+        parts.push("alt");
+    }
+    if shift {
+        parts.push("shift");
+    }
+    if cmd {
+        parts.push("cmd");
+    }
+    parts.push(&key);
+    parts.join("-")
+}
+
+fn configurable_specs() -> Vec<BindSpec> {
+    const GLOBAL: &[Option<&str>] = &[None];
+    const LIST: &[Option<&str>] = &[Some("ThreadList")];
+    const THREAD: &[Option<&str>] = &[Some("ThreadView")];
+    const LIST_AND_THREAD: &[Option<&str>] = &[Some("ThreadList"), Some("ThreadView")];
+
+    macro_rules! spec {
+        ($scope:expr, $name:expr, $contexts:expr, $defaults:expr, $action:ident) => {
+            BindSpec {
+                scope: $scope,
+                name: $name,
+                contexts: $contexts,
+                defaults: $defaults,
+                action: || Box::new($action),
+            }
+        };
+    }
+
+    vec![
+        // Global (`[keys.global]`)
+        spec!("global", "quit", GLOBAL, &["ctrl-q", "cmd-q"], Quit),
+        spec!("global", "zoom-in", GLOBAL, &["ctrl-=", "ctrl-+", "ctrl-shift-=", "cmd-=", "cmd-+"], ZoomIn),
+        spec!("global", "zoom-out", GLOBAL, &["ctrl--", "ctrl-_", "cmd--"], ZoomOut),
+        spec!("global", "zoom-reset", GLOBAL, &["ctrl-0", "cmd-0"], ZoomReset),
+        spec!("global", "new-search", GLOBAL, &["ctrl-t", "cmd-t"], NewSearchTab),
+        spec!("global", "close-tab", GLOBAL, &["ctrl-w", "cmd-w"], CloseTab),
+        spec!("global", "next-tab", GLOBAL, &["ctrl-tab"], NextTab),
+        spec!("global", "prev-tab", GLOBAL, &["ctrl-shift-tab"], PrevTab),
+        spec!("global", "tab-1", GLOBAL, &["alt-1"], SelectTab1),
+        spec!("global", "tab-2", GLOBAL, &["alt-2"], SelectTab2),
+        spec!("global", "tab-3", GLOBAL, &["alt-3"], SelectTab3),
+        spec!("global", "tab-4", GLOBAL, &["alt-4"], SelectTab4),
+        spec!("global", "tab-5", GLOBAL, &["alt-5"], SelectTab5),
+        spec!("global", "tab-6", GLOBAL, &["alt-6"], SelectTab6),
+        spec!("global", "tab-7", GLOBAL, &["alt-7"], SelectTab7),
+        spec!("global", "tab-8", GLOBAL, &["alt-8"], SelectTab8),
+        spec!("global", "tab-9", GLOBAL, &["alt-9"], SelectTab9),
+        spec!("global", "help", LIST_AND_THREAD, &["?"], ToggleHelp),
+        spec!("global", "undo", LIST_AND_THREAD, &["u"], UndoTag),
+        // Thread list (`[keys.list]`)
+        spec!("list", "down", LIST, &["j", "down"], ListDown),
+        spec!("list", "up", LIST, &["k", "up"], ListUp),
+        spec!("list", "half-page-down", LIST, &["ctrl-d"], ListHalfPageDown),
+        spec!("list", "half-page-up", LIST, &["ctrl-u"], ListHalfPageUp),
+        spec!("list", "page-down", LIST, &["ctrl-f", "pagedown"], ListPageDown),
+        spec!("list", "page-up", LIST, &["ctrl-b", "pageup"], ListPageUp),
+        spec!("list", "top", LIST, &["g g", "home"], ListTop),
+        spec!("list", "bottom", LIST, &["shift-g", "end"], ListBottom),
+        spec!("list", "next-unread", LIST, &["tab"], ListNextUnread),
+        spec!("list", "prev-unread", LIST, &["shift-tab"], ListPrevUnread),
+        spec!("list", "open", LIST, &["enter"], ListOpen),
+        spec!("list", "search", LIST, &["/", "ctrl-l", "cmd-l"], ListSearch),
+        spec!("list", "refresh", LIST, &["$", "r"], ListRefresh),
+        spec!("list", "archive", LIST, &["a"], ListArchive),
+        spec!("list", "unread", LIST, &["shift-n"], ListToggleUnread),
+        spec!("list", "flag", LIST, &["*"], ListToggleFlag),
+        spec!("list", "tags", LIST, &["l"], ListEditTags),
+        spec!("list", "close-tab", LIST, &["q"], CloseTab),
+        // Thread view (`[keys.thread]`)
+        spec!("thread", "scroll-down", THREAD, &["j", "down"], ThreadScrollDown),
+        spec!("thread", "scroll-up", THREAD, &["k", "up"], ThreadScrollUp),
+        spec!("thread", "half-page-down", THREAD, &["ctrl-d"], ThreadHalfPageDown),
+        spec!("thread", "half-page-up", THREAD, &["ctrl-u"], ThreadHalfPageUp),
+        spec!("thread", "page-down", THREAD, &["space", "pagedown"], ThreadPageDown),
+        spec!("thread", "page-up", THREAD, &["shift-space", "pageup"], ThreadPageUp),
+        spec!("thread", "top", THREAD, &["g g", "home"], ThreadTop),
+        spec!("thread", "bottom", THREAD, &["shift-g", "end"], ThreadBottom),
+        spec!("thread", "next-message", THREAD, &["n"], ThreadNextMessage),
+        spec!("thread", "prev-message", THREAD, &["p"], ThreadPrevMessage),
+        spec!("thread", "next-unread", THREAD, &["tab"], ThreadNextUnread),
+        spec!("thread", "prev-unread", THREAD, &["shift-tab"], ThreadPrevUnread),
+        spec!("thread", "toggle-message", THREAD, &["enter", "o"], ThreadToggleMessage),
+        spec!("thread", "toggle-all", THREAD, &["shift-o"], ThreadToggleAll),
+        spec!("thread", "remote-images", THREAD, &["i"], ThreadRemoteImages),
+        spec!("thread", "toggle-html", THREAD, &["shift-h"], ThreadToggleHtml),
+        spec!("thread", "archive", THREAD, &["a"], ThreadArchive),
+        spec!("thread", "unread", THREAD, &["shift-n"], ThreadToggleUnread),
+        spec!("thread", "flag", THREAD, &["*"], ThreadToggleFlag),
+        spec!("thread", "tags", THREAD, &["l"], ThreadEditTags),
+        spec!("thread", "next-thread", THREAD, &["shift-j"], ThreadNextThread),
+        spec!("thread", "prev-thread", THREAD, &["shift-k"], ThreadPrevThread),
+        spec!("thread", "close", THREAD, &["q", "escape"], ThreadClose),
+    ]
+}
+
+/// Register keybindings across GPUI key contexts, applying any `[keys.*]`
+/// overrides from `config` and returning validation errors (if any).
+pub fn bind_keys_with_config(cx: &mut App, config: &AppConfig) -> Vec<String> {
+    let specs = configurable_specs();
+    let mut errors = Vec::new();
+    let mut bindings = Vec::new();
+
+    // Check for unknown action names in `[keys.<scope>]` so typos are reported.
+    let known: HashSet<(&str, &str)> = specs.iter().map(|s| (s.scope, s.name)).collect();
+    for (scope, actions) in &config.keys {
+        for action in actions.keys() {
+            if !known.contains(&(scope.as_str(), action.as_str())) {
+                errors.push(format!("Unknown keybinding `[keys.{scope}] {action}`"));
+            }
+        }
+    }
+
+    for spec in &specs {
+        let override_keys = config
+            .keys
+            .get(spec.scope)
+            .and_then(|m| m.get(spec.name));
+
+        let keys: Vec<String> = match override_keys {
+            Some(user_keys) => {
+                let mut parsed = Vec::with_capacity(user_keys.len());
+                for raw in user_keys {
+                    match normalize_key_sequence(raw) {
+                        Ok(norm) => parsed.push(norm),
+                        Err(e) => errors.push(format!(
+                            "`[keys.{}] {}`: {e}",
+                            spec.scope, spec.name
+                        )),
+                    }
+                }
+                parsed
+            }
+            None => spec.defaults.iter().map(|s| (*s).to_string()).collect(),
+        };
+
+        for key in keys {
+            for &context in spec.contexts {
+                let predicate = context.map(|ctx| {
+                    Rc::new(
+                        KeyBindingContextPredicate::parse(ctx)
+                            .expect("static key context must parse"),
+                    )
+                });
+                match KeyBinding::load(&key, (spec.action)(), predicate, false, None, cx) {
+                    Ok(binding) => bindings.push(binding),
+                    Err(err) => {
+                        errors.push(format!(
+                            "`[keys.{}] {}` invalid key `{key}`: {err}",
+                            spec.scope, spec.name
+                        ));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    // Vim-style `g t` / `g T` tab switching when `next-tab`/`prev-tab` aren't overridden.
+    if config.keys.get("global").and_then(|m| m.get("next-tab")).is_none() {
+        bindings.push(KeyBinding::new("g t", NextTab, Some("ThreadList")));
+        bindings.push(KeyBinding::new("g t", NextTab, Some("ThreadView")));
+    }
+    if config.keys.get("global").and_then(|m| m.get("prev-tab")).is_none() {
+        bindings.push(KeyBinding::new("g shift-t", PrevTab, Some("ThreadList")));
+        bindings.push(KeyBinding::new("g shift-t", PrevTab, Some("ThreadView")));
+    }
+
+    // Fixed modal, query-bar, and selection bindings (always active).
+    bindings.extend([
         KeyBinding::new("escape", DismissOverlay, Some("HelpOverlay")),
         KeyBinding::new("q", DismissOverlay, Some("HelpOverlay")),
         KeyBinding::new("?", DismissOverlay, Some("HelpOverlay")),
@@ -210,73 +435,15 @@ pub fn bind_default_keys(cx: &mut App) {
         KeyBinding::new("escape", DismissOverlay, Some("ConfirmUndo")),
         KeyBinding::new("n", DismissOverlay, Some("ConfirmUndo")),
         KeyBinding::new("q", DismissOverlay, Some("ConfirmUndo")),
-        // Selection copy inside Blitz HTML views
         KeyBinding::new("ctrl-c", CopySelection, Some("BlitzMailView")),
         KeyBinding::new("cmd-c", CopySelection, Some("BlitzMailView")),
-        // Thread list (`[keys.list]`)
-        KeyBinding::new("j", ListDown, Some("ThreadList")),
-        KeyBinding::new("down", ListDown, Some("ThreadList")),
-        KeyBinding::new("k", ListUp, Some("ThreadList")),
-        KeyBinding::new("up", ListUp, Some("ThreadList")),
-        KeyBinding::new("ctrl-d", ListHalfPageDown, Some("ThreadList")),
-        KeyBinding::new("ctrl-u", ListHalfPageUp, Some("ThreadList")),
-        KeyBinding::new("ctrl-f", ListPageDown, Some("ThreadList")),
-        KeyBinding::new("pagedown", ListPageDown, Some("ThreadList")),
-        KeyBinding::new("ctrl-b", ListPageUp, Some("ThreadList")),
-        KeyBinding::new("pageup", ListPageUp, Some("ThreadList")),
-        KeyBinding::new("g g", ListTop, Some("ThreadList")),
-        KeyBinding::new("home", ListTop, Some("ThreadList")),
-        KeyBinding::new("shift-g", ListBottom, Some("ThreadList")),
-        KeyBinding::new("end", ListBottom, Some("ThreadList")),
-        KeyBinding::new("tab", ListNextUnread, Some("ThreadList")),
-        KeyBinding::new("shift-tab", ListPrevUnread, Some("ThreadList")),
-        KeyBinding::new("enter", ListOpen, Some("ThreadList")),
-        KeyBinding::new("/", ListSearch, Some("ThreadList")),
-        KeyBinding::new("ctrl-l", ListSearch, Some("ThreadList")),
-        KeyBinding::new("cmd-l", ListSearch, Some("ThreadList")),
-        KeyBinding::new("$", ListRefresh, Some("ThreadList")),
-        KeyBinding::new("r", ListRefresh, Some("ThreadList")),
-        KeyBinding::new("a", ListArchive, Some("ThreadList")),
-        KeyBinding::new("shift-n", ListToggleUnread, Some("ThreadList")),
-        KeyBinding::new("*", ListToggleFlag, Some("ThreadList")),
-        KeyBinding::new("l", ListEditTags, Some("ThreadList")),
-        // Query bar
         KeyBinding::new("escape", QueryEscape, Some("QueryBar")),
         KeyBinding::new("ctrl-l", ListSearch, Some("QueryBar")),
         KeyBinding::new("cmd-l", ListSearch, Some("QueryBar")),
-        // Thread view (`[keys.thread]`)
-        KeyBinding::new("j", ThreadScrollDown, Some("ThreadView")),
-        KeyBinding::new("down", ThreadScrollDown, Some("ThreadView")),
-        KeyBinding::new("k", ThreadScrollUp, Some("ThreadView")),
-        KeyBinding::new("up", ThreadScrollUp, Some("ThreadView")),
-        KeyBinding::new("ctrl-d", ThreadHalfPageDown, Some("ThreadView")),
-        KeyBinding::new("ctrl-u", ThreadHalfPageUp, Some("ThreadView")),
-        KeyBinding::new("space", ThreadPageDown, Some("ThreadView")),
-        KeyBinding::new("pagedown", ThreadPageDown, Some("ThreadView")),
-        KeyBinding::new("shift-space", ThreadPageUp, Some("ThreadView")),
-        KeyBinding::new("pageup", ThreadPageUp, Some("ThreadView")),
-        KeyBinding::new("g g", ThreadTop, Some("ThreadView")),
-        KeyBinding::new("home", ThreadTop, Some("ThreadView")),
-        KeyBinding::new("shift-g", ThreadBottom, Some("ThreadView")),
-        KeyBinding::new("end", ThreadBottom, Some("ThreadView")),
-        KeyBinding::new("n", ThreadNextMessage, Some("ThreadView")),
-        KeyBinding::new("p", ThreadPrevMessage, Some("ThreadView")),
-        KeyBinding::new("tab", ThreadNextUnread, Some("ThreadView")),
-        KeyBinding::new("shift-tab", ThreadPrevUnread, Some("ThreadView")),
-        KeyBinding::new("enter", ThreadToggleMessage, Some("ThreadView")),
-        KeyBinding::new("o", ThreadToggleMessage, Some("ThreadView")),
-        KeyBinding::new("shift-o", ThreadToggleAll, Some("ThreadView")),
-        KeyBinding::new("i", ThreadRemoteImages, Some("ThreadView")),
-        KeyBinding::new("shift-h", ThreadToggleHtml, Some("ThreadView")),
-        KeyBinding::new("a", ThreadArchive, Some("ThreadView")),
-        KeyBinding::new("shift-n", ThreadToggleUnread, Some("ThreadView")),
-        KeyBinding::new("*", ThreadToggleFlag, Some("ThreadView")),
-        KeyBinding::new("l", ThreadEditTags, Some("ThreadView")),
-        KeyBinding::new("shift-j", ThreadNextThread, Some("ThreadView")),
-        KeyBinding::new("shift-k", ThreadPrevThread, Some("ThreadView")),
-        KeyBinding::new("q", ThreadClose, Some("ThreadView")),
-        KeyBinding::new("escape", ThreadClose, Some("ThreadView")),
     ]);
+
+    cx.bind_keys(bindings);
+    errors
 }
 
 #[cfg(test)]
@@ -284,34 +451,33 @@ mod tests {
     use super::*;
 
     #[::core::prelude::v1::test]
-    fn zoom_keystrokes_parse() {
-        for spec in [
-            "ctrl-=",
-            "ctrl-+",
-            "ctrl-shift-=",
-            "ctrl--",
-            "ctrl-_",
-            "ctrl-0",
-            "cmd-=",
-            "cmd--",
-            "cmd-0",
-            "a",
-            "shift-n",
-            "*",
-            "l",
-            "u",
-            "ctrl-t",
-            "ctrl-w",
-            "ctrl-tab",
-            "ctrl-shift-tab",
-            "alt-1",
-            "alt-9",
-            "shift-t",
-        ] {
-            assert!(
-                Keystroke::parse(spec).is_ok(),
-                "failed to parse keystroke `{spec}`"
-            );
+    fn default_specs_all_parse() {
+        for spec in configurable_specs() {
+            for key in spec.defaults {
+                for token in key.split_whitespace() {
+                    assert!(
+                        Keystroke::parse(token).is_ok(),
+                        "failed to parse default key `{key}` (token `{token}`) for `[keys.{}] {}`",
+                        spec.scope,
+                        spec.name
+                    );
+                }
+            }
         }
+    }
+
+    #[::core::prelude::v1::test]
+    fn normalizes_taurid_and_gpui_key_syntax() {
+        assert_eq!(normalize_key_sequence("C-d").unwrap(), "ctrl-d");
+        assert_eq!(normalize_key_sequence("M-1").unwrap(), "alt-1");
+        assert_eq!(normalize_key_sequence("S-Tab").unwrap(), "shift-tab");
+        assert_eq!(normalize_key_sequence("G").unwrap(), "shift-g");
+        assert_eq!(normalize_key_sequence("g T").unwrap(), "g shift-t");
+        assert_eq!(normalize_key_sequence("ArrowDown").unwrap(), "down");
+        assert_eq!(normalize_key_sequence("Esc").unwrap(), "escape");
+        assert_eq!(normalize_key_sequence("PageDown").unwrap(), "pagedown");
+        assert_eq!(normalize_key_sequence("*").unwrap(), "*");
+        assert_eq!(normalize_key_sequence("$").unwrap(), "$");
+        assert_eq!(normalize_key_sequence("ctrl-shift-=").unwrap(), "ctrl-shift-=");
     }
 }

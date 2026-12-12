@@ -1,4 +1,5 @@
 mod blitz_view;
+mod config;
 mod html2text;
 mod keymap;
 mod mail;
@@ -9,8 +10,9 @@ mod zoom;
 
 use blitz_view::{BlitzMailView, BlitzSizing};
 use clap::{Parser, ValueEnum};
+use config::{AppConfig, BodyPref, ThemePref, load_config};
 use gpui_kit::component::{
-    ActiveTheme, Icon, IconName, Sizable, Theme,
+    ActiveTheme, Icon, IconName, Sizable, Theme, ThemeMode,
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
     text::{TextView, TextViewState},
@@ -39,9 +41,13 @@ actions!(mail_viewer, [BackToList]);
     about = "Native-Wayland GPUI notmuch email client (Astroid-inspired) with Blitz HTML rendering"
 )]
 struct Cli {
-    /// Initial notmuch search query (used when not opening a single Maildir file)
-    #[arg(short, long, default_value = "tag:inbox")]
-    query: String,
+    /// Path to a TOML config file (default: $XDG_CONFIG_HOME/gpui-mail/config.toml)
+    #[arg(long, value_name = "PATH")]
+    config: Option<PathBuf>,
+
+    /// Initial notmuch search query (overrides first `[[searches]]` entry / `tag:inbox`)
+    #[arg(short, long)]
+    query: Option<String>,
 
     /// Open a single Maildir file or folder directly instead of the notmuch thread list
     #[arg(short, long)]
@@ -51,17 +57,17 @@ struct Cli {
     #[arg(long)]
     sample: bool,
 
-    /// Initial message render mode
-    #[arg(long, value_enum, default_value_t = ViewMode::Blitz)]
-    mode: ViewMode,
+    /// Initial message render mode (overrides `[display] body`)
+    #[arg(long, value_enum)]
+    mode: Option<ViewMode>,
 
     /// Allow Blitz to load remote http(s) images and styles by default
     #[arg(long)]
     allow_remote_images: bool,
 
     /// Initial application zoom factor (e.g. 1.2 for 120%, clamped to 0.6..=2.5)
-    #[arg(long, default_value_t = 1.0)]
-    zoom: f32,
+    #[arg(long)]
+    zoom: Option<f32>,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
@@ -578,6 +584,24 @@ impl AppView {
             allow_remote_images,
         };
         this.open_search_tab(initial_query, false, window, cx);
+
+        let config_errors = AppConfig::global(cx).errors.clone();
+        if !config_errors.is_empty() {
+            for err in &config_errors {
+                eprintln!("config warning: {err}");
+            }
+            let summary = if config_errors.len() == 1 {
+                format!("Config warning: {}", config_errors[0])
+            } else {
+                format!(
+                    "Config warning ({} issues): {}",
+                    config_errors.len(),
+                    config_errors[0]
+                )
+            };
+            this.show_toast(summary, true, cx);
+        }
+
         this
     }
 
@@ -605,7 +629,7 @@ impl AppView {
         self.focus_active_tab(window, cx);
     }
 
-    fn default_new_tab_query(&self) -> String {
+    fn default_new_tab_query(&self, cx: &App) -> String {
         if let Some(TabKind::Search { query, .. }) =
             self.tabs.get(self.active_tab).map(|t| &t.kind)
         {
@@ -616,7 +640,7 @@ impl AppView {
                 return query.clone();
             }
         }
-        "tag:inbox".to_string()
+        AppConfig::global(cx).default_startup_query()
     }
 
     fn open_search_tab(
@@ -1356,7 +1380,7 @@ impl AppView {
                     .hover(move |s| s.bg(bg_inactive_hover).text_color(fg))
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, window, cx| {
-                        let q = this.default_new_tab_query();
+                        let q = this.default_new_tab_query(cx);
                         this.open_search_tab(q, true, window, cx);
                     }))
                     .child(Icon::new(IconName::Plus).size_4()),
@@ -1456,7 +1480,7 @@ impl AppView {
                             .child(
                                 div()
                                     .text_base()
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .font_weight(FontWeight::BOLD)
                                     .child("Keyboard Shortcuts"),
                             )
                             .child(
@@ -1469,7 +1493,17 @@ impl AppView {
                                     })),
                             ),
                     )
-                    .child(sections),
+                    .child(sections)
+                    .child(
+                        div()
+                            .pt_2()
+                            .border_t_1()
+                            .border_color(theme.border)
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .truncate()
+                            .child(format!("Config: {}", AppConfig::global(cx).path.display())),
+                    ),
             )
     }
 
@@ -1620,7 +1654,7 @@ impl AppView {
 
         let mut current_row = div().flex().flex_row().flex_wrap().gap_1();
         for (ix, tag) in prompt.target.current_tags().iter().enumerate() {
-            let (pill_bg, pill_fg) = tag_colors(tag, is_dark);
+            let (pill_bg, pill_fg) = tag_colors(tag, is_dark, AppConfig::global(cx));
             let remove_token = format!("-{tag}");
             current_row = current_row.child(
                 div()
@@ -1651,6 +1685,7 @@ impl AppView {
 
         let mut suggestions_row = div().flex().flex_row().flex_wrap().gap_1();
         for (ix, tag) in suggestions.into_iter().enumerate() {
+            let (pill_bg, pill_fg) = tag_colors(&tag, is_dark, AppConfig::global(cx));
             let token = format!("{prefix}{tag}");
             let label = token.clone();
             suggestions_row = suggestions_row.child(
@@ -1659,9 +1694,9 @@ impl AppView {
                     .px_1p5()
                     .py_0p5()
                     .rounded_sm()
-                    .bg(theme.muted)
-                    .text_color(theme.foreground)
-                    .hover(|s| s.bg(theme.list_hover))
+                    .bg(pill_bg)
+                    .text_color(pill_fg)
+                    .hover(|s| s.opacity(0.8))
                     .text_xs()
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -1818,7 +1853,7 @@ impl Render for AppView {
             .bg(bg)
             .text_color(fg)
             .on_action(cx.listener(|this, _: &NewSearchTab, window, cx| {
-                let q = this.default_new_tab_query();
+                let q = this.default_new_tab_query(cx);
                 this.open_search_tab(q, true, window, cx);
             }))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
@@ -1945,11 +1980,45 @@ fn ensure_ui_font_supports_bold(cx: &mut App) {
     }
 }
 
+/// Apply theme mode (`[display] theme`), optional UI font override (or static
+/// bold-capable fallback), and initial zoom factor when opening a window.
+///
+/// Order matters: `Theme::change` reloads theme defaults (including resetting
+/// `font_family` and `font_size`), so font selection and zoom are applied after it.
+fn apply_window_appearance_and_zoom(initial_zoom: f32, window: &mut Window, cx: &mut App) {
+    let theme_pref = AppConfig::global(cx).theme;
+    let mode = match theme_pref {
+        ThemePref::Auto => ThemeMode::from(window.appearance()),
+        ThemePref::Light => ThemeMode::Light,
+        ThemePref::Dark => ThemeMode::Dark,
+    };
+    Theme::change(mode, Some(window), cx);
+
+    let configured_font = AppConfig::global(cx).font_family.clone();
+    if let Some(family) = configured_font {
+        Theme::update(cx, |theme| {
+            theme.font_family = family.into();
+        });
+    } else {
+        ensure_ui_font_supports_bold(cx);
+    }
+
+    AppZoom::apply_initial(initial_zoom, window, cx);
+}
+
 fn main() {
     let cli = Cli::parse();
-    let mode = cli.mode;
-    let allow_remote_images = cli.allow_remote_images;
-    let initial_zoom = cli.zoom;
+    let mut cfg = load_config(cli.config.as_deref());
+
+    let mode = cli.mode.unwrap_or(match cfg.body {
+        BodyPref::Html => ViewMode::Blitz,
+        BodyPref::Text => ViewMode::Textview,
+    });
+    let allow_remote_images = cli.allow_remote_images || cfg.allow_remote_images;
+    let initial_zoom = cli.zoom.or(cfg.zoom).unwrap_or(1.0);
+    let initial_query = cli
+        .query
+        .unwrap_or_else(|| cfg.default_startup_query());
 
     // Optional single-message mode (`--sample` or `--file <path>`).
     let single_email = if cli.sample {
@@ -1966,7 +2035,6 @@ fn main() {
         None
     };
 
-    let initial_query = cli.query;
     let window_title = match &single_email {
         Some(email) => format!("GPUI Mail — {}", email.subject),
         None => format!("GPUI Notmuch — {initial_query}"),
@@ -1976,10 +2044,11 @@ fn main() {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            ensure_ui_font_supports_bold(cx);
 
             cx.on_action(|_: &Quit, cx| cx.quit());
-            keymap::bind_default_keys(cx);
+            let key_errors = keymap::bind_keys_with_config(cx, &cfg);
+            cfg.errors.extend(key_errors);
+            cx.set_global(cfg);
             cx.bind_keys([
                 KeyBinding::new("escape", BackToList, Some("MailViewer")),
                 KeyBinding::new("q", BackToList, Some("MailViewer")),
@@ -2000,7 +2069,7 @@ fn main() {
 
             if let Some(email) = single_email {
                 gpui_kit::open_window(options, cx, move |window, cx| {
-                    AppZoom::apply_initial(initial_zoom, window, cx);
+                    apply_window_appearance_and_zoom(initial_zoom, window, cx);
                     cx.new(|cx| {
                         MailViewer::new(email, mode, allow_remote_images, false, window, cx)
                     })
@@ -2008,7 +2077,7 @@ fn main() {
                 .detach_and_log_err(cx);
             } else {
                 gpui_kit::open_window(options, cx, move |window, cx| {
-                    AppZoom::apply_initial(initial_zoom, window, cx);
+                    apply_window_appearance_and_zoom(initial_zoom, window, cx);
                     cx.new(|cx| AppView::new(initial_query, mode, allow_remote_images, window, cx))
                 })
                 .detach_and_log_err(cx);

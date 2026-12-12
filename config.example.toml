@@ -1,0 +1,137 @@
+# gpui-mail configuration.
+#
+# Copy to ~/.config/gpui-mail/config.toml (or $XDG_CONFIG_HOME/gpui-mail/config.toml),
+# or pass a custom path with `--config /path/to/config.toml`.
+# Missing file means built-in defaults. Invalid individual entries produce a
+# warning toast on startup while all valid settings still apply.
+
+# Saved searches shown as quick-filter buttons in the query bar.
+# The first entry becomes the initial query at startup unless `-q` is passed.
+# If omitted, defaults to inbox / unread / flagged / all.
+#
+# [[searches]]
+# name = "Inbox"
+# query = "tag:inbox"
+#
+# [[searches]]
+# name = "Unread"
+# query = "tag:unread"
+#
+# [[searches]]
+# name = "Flagged"
+# query = "tag:flagged"
+#
+# [[searches]]
+# name = "Last 7d"
+# query = "date:7d.."
+#
+# [[searches]]
+# name = "All"
+# query = "*"
+
+[display]
+# Color theme: "auto" (follows system light/dark, default), "light", or "dark".
+# theme = "auto"
+
+# Initial application zoom factor (0.6 - 2.5, default 1.0; `--zoom` overrides).
+# zoom = 1.0
+
+# Optional UI font family override. By default the app picks a static
+# sans-serif font whose Regular and Bold faces render distinctly on Linux.
+# font-family = "DejaVu Sans"
+
+# Default body view for emails that have an HTML part: "html" (Blitz, default)
+# or "text" (plain-text GPUI TextView). `H` toggles per message; `--mode` overrides.
+# body = "html"
+
+# Allow Blitz to fetch remote http(s) images & stylesheets by default (default false).
+# `i` toggles per thread; `--allow-remote-images` overrides.
+# allow-remote-images = false
+
+# Thread-list row height: "compact" (26px), "normal" (34px, default),
+# "comfortable" (40px), "relaxed" (46px), or a pixel number (20-64).
+# line-spacing = "normal"
+
+# Thin horizontal divider between thread-list rows (default true).
+# row-separators = true
+
+# Tags omitted from tag pill strips in list rows and message headers.
+# Still visible and editable inside the `l` tag prompt.
+# hidden-tags = ["inbox", "unread"]
+
+# Tag pill color overrides.
+# By default, every tag gets a deterministic OKLCH color hashed from its name
+# (FNV-1a 32-bit, same across restarts).
+# Override any tag here:
+# - A number (0-359) is a hue in degrees, automatically themed for light & dark mode.
+# - A hex string ("#rrggbb" or "#rgb") sets an exact background with auto-contrasted text.
+[tag-colors]
+# attachment = 140
+# work = 210
+# urgent = "#ef4444"
+# passed = "#c8e6c9"
+
+# Keybinding overrides. Each action takes a single key string or a list;
+# setting an action replaces its defaults, and `[]` unbinds it.
+#
+# Both GPUI syntax ("ctrl-d", "shift-g", "alt-1", "g g", "pagedown") and
+# Emacs shorthands ("C-d", "G", "M-1", "S-Tab", "ArrowDown", "Esc") work.
+#
+# [keys.global]
+# quit        = ["ctrl-q", "cmd-q"]
+# help        = ["?"]
+# undo        = ["u"]
+# zoom-in     = ["ctrl-=", "ctrl-+", "ctrl-shift-=", "cmd-=", "cmd-+"]
+# zoom-out    = ["ctrl--", "ctrl-_", "cmd--"]
+# zoom-reset  = ["ctrl-0", "cmd-0"]
+# new-search  = ["ctrl-t", "cmd-t"]
+# close-tab   = ["ctrl-w", "cmd-w"]
+# next-tab    = ["ctrl-tab"]       # also `g t` when not overridden
+# prev-tab    = ["ctrl-shift-tab"] # also `g T` when not overridden
+# tab-1       = ["alt-1"]
+# # ... tab-2 through tab-9 ...
+#
+# [keys.list]
+# down           = ["j", "down"]
+# up             = ["k", "up"]
+# half-page-down = ["ctrl-d"]
+# half-page-up   = ["ctrl-u"]
+# page-down      = ["ctrl-f", "pagedown"]
+# page-up        = ["ctrl-b", "pageup"]
+# top            = ["g g", "home"]
+# bottom         = ["shift-g", "end"]
+# next-unread    = ["tab"]
+# prev-unread    = ["shift-tab"]
+# open           = ["enter"]
+# search         = ["/", "ctrl-l", "cmd-l"]
+# refresh        = ["$", "r"]
+# archive        = ["a"]
+# unread         = ["shift-n"]
+# flag           = ["*"]
+# tags           = ["l"]
+# close-tab      = ["q"]
+#
+# [keys.thread]
+# scroll-down    = ["j", "down"]
+# scroll-up      = ["k", "up"]
+# half-page-down = ["ctrl-d"]
+# half-page-up   = ["ctrl-u"]
+# page-down      = ["space", "pagedown"]
+# page-up        = ["shift-space", "pageup"]
+# top            = ["g g", "home"]
+# bottom         = ["shift-g", "end"]
+# next-message   = ["n"]
+# prev-message   = ["p"]
+# next-unread    = ["tab"]
+# prev-unread    = ["shift-tab"]
+# toggle-message = ["enter", "o"]
+# toggle-all     = ["shift-o"]
+# remote-images  = ["i"]
+# toggle-html    = ["shift-h"]
+# archive        = ["a"]
+# unread         = ["shift-n"]
+# flag           = ["*"]
+# tags           = ["l"]
+# next-thread    = ["shift-j"]
+# prev-thread    = ["shift-k"]
+# close          = ["q", "escape"]
