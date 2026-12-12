@@ -19,7 +19,7 @@ use crate::keymap::{
 };
 use crate::mail::load_email;
 use crate::notmuch_db::{TagUpdate, ThreadDetail, ThreadMessageMeta};
-use crate::thread_list::tag_colors;
+use crate::thread_list::{render_status_icons, tag_colors};
 use crate::zoom::AppZoom;
 use gpui_kit::component::{
     ActiveTheme, Sizable,
@@ -584,6 +584,16 @@ impl ThreadView {
             .items_center()
             .gap_1()
             .flex_shrink_0();
+        if let Some(status_icons) = render_status_icons(
+            "msg-status-icon",
+            ix,
+            &slot.meta.tags,
+            cfg,
+            theme.muted_foreground,
+            false,
+        ) {
+            tags_el = tags_el.child(status_icons);
+        }
         for tag in slot
             .meta
             .tags

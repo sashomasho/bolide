@@ -83,8 +83,29 @@
 # sidebar-collapsed = false
 
 # Tags omitted from tag pill strips in list rows and message headers.
+# By default, inbox, replied, attachment, signed and encrypted render as status
+# icons and unread renders as bold; set `[]` to show every tag as a pill.
 # Still visible and editable inside the `l` tag prompt.
-# hidden-tags = ["inbox", "unread"]
+# hidden-tags = ["inbox", "unread", "replied", "attachment", "signed", "encrypted"]
+
+# Fixed-width status icon slots shown before tag pills in thread lists and
+# message headers: one slot per entry, "a|b" shows the icon of the first tag
+# present. Any tag can have a slot; `[]` turns status icons off.
+# status-icons = ["inbox", "replied|passed", "attachment", "encrypted|signed"]
+
+# Status icon colors: "tag" (in the tag's color, default) or "none" (all muted grey).
+# icon-colors = "tag"
+
+# Icons for tags (Lucide icon names or Material Symbols aliases), used by
+# `status-icons`. These are the defaults; add or override any tag.
+[tag-icons]
+# inbox = "inbox"
+# replied = "reply"
+# passed = "forward"
+# attachment = "paperclip"       # or Material alias "attach_file"
+# encrypted = "lock"
+# signed = "shield-check"        # or Material alias "verified_user"
+# todo = "square-check"          # or Material alias "check_box"
 
 # Tag pill color overrides.
 # By default, every tag gets a deterministic OKLCH color hashed from its name

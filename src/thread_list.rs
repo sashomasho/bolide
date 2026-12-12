@@ -10,6 +10,7 @@
 //! - `EventEmitter<OpenThreadEvent>` to decouple the list from the message viewer
 
 use crate::config::AppConfig;
+use crate::icons::{lucide_icon, tag_icon_tooltip};
 use crate::keymap::{
     ListArchive, ListBottom, ListDown, ListEditTags, ListHalfPageDown, ListHalfPageUp,
     ListNextUnread, ListOpen, ListPageDown, ListPageUp, ListPrevUnread, ListRefresh, ListSearch,
@@ -21,6 +22,7 @@ use gpui_kit::component::{
     ActiveTheme, Sizable,
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
+    tooltip::Tooltip,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -411,6 +413,14 @@ impl ThreadListView {
 
     fn render_column_header(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let slot_count = AppConfig::global(cx).status_icons.len();
+        let status_width = if slot_count > 0 {
+            Some(rems(
+                slot_count as f32 * 1.0 + slot_count.saturating_sub(1) as f32 * 0.25,
+            ))
+        } else {
+            None
+        };
         div()
             .flex()
             .flex_row()
@@ -428,6 +438,7 @@ impl ThreadListView {
             .child(div().w(rems(3.0)).text_right().child("Msgs"))
             .child(div().w(rems(13.25)).child("Authors"))
             .child(div().flex_1().min_w_0().child("Subject"))
+            .when_some(status_width, |el, w| el.child(div().w(w).flex_shrink_0()))
             .child(div().w(rems(11.25)).text_right().child("Tags"))
     }
 
@@ -472,6 +483,15 @@ impl ThreadListView {
         let cfg = AppConfig::global(cx);
         let row_height = rems(cfg.row_height_px as f32 / 16.0);
         let row_separators = cfg.row_separators;
+
+        let status_icons = render_status_icons(
+            "row-status-icon",
+            ix,
+            &row.tags,
+            cfg,
+            theme.muted_foreground,
+            true,
+        );
 
         let mut tag_strip = div()
             .flex()
@@ -549,6 +569,7 @@ impl ThreadListView {
                     .when(gone, |el| el.line_through())
                     .child(row.subject.clone()),
             )
+            .when_some(status_icons, |el, icons| el.child(icons))
             .child(tag_strip);
 
         div()
@@ -774,4 +795,60 @@ impl Render for ThreadListView {
 
 pub(crate) fn tag_colors(tag: &str, dark: bool, cfg: &AppConfig) -> (Hsla, Hsla) {
     cfg.tag_pill_colors(tag, dark)
+}
+
+/// Render status-tag icons (`[display] status-icons` + `[tag-icons]`).
+/// When `fixed_slots` is `true` (thread list), empty slots keep their width so
+/// columns stay vertically aligned across rows. When `false` (message headers),
+/// only active icons are rendered so headers don't have blank gaps.
+pub(crate) fn render_status_icons(
+    id_prefix: &'static str,
+    item_ix: usize,
+    tags: &[String],
+    cfg: &AppConfig,
+    muted_fg: Hsla,
+    fixed_slots: bool,
+) -> Option<Div> {
+    if cfg.status_icons.is_empty() {
+        return None;
+    }
+    let resolved = cfg.resolve_status_slots(tags);
+    if !fixed_slots && resolved.iter().all(Option::is_none) {
+        return None;
+    }
+
+    let mut strip = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .flex_shrink_0();
+
+    for (slot_ix, hit) in resolved.into_iter().enumerate() {
+        match hit {
+            Some((tag, icon_name)) => {
+                let color = cfg.tag_icon_color(tag, muted_fg);
+                let tip = tag_icon_tooltip(tag).to_string();
+                let slot_id = (item_ix << 8) | slot_ix;
+                strip = strip.child(
+                    div()
+                        .id((id_prefix, slot_id))
+                        .w_4()
+                        .h_4()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .flex_shrink_0()
+                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                        .child(lucide_icon(icon_name).size_3p5().text_color(color)),
+                );
+            }
+            None if fixed_slots => {
+                strip = strip.child(div().w_4().h_4().flex_shrink_0());
+            }
+            None => {}
+        }
+    }
+
+    Some(strip)
 }

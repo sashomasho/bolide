@@ -161,6 +161,9 @@ fn material_alias(name: &str) -> Option<&'static str> {
         "sports_soccer" => "trophy",
         "security" => "shield",
         "verified" => "badge-check",
+        "verified_user" => "shield-check",
+        "check_box" => "square-check",
+        "reply_all" => "reply-all",
         "new_releases" => "badge-alert",
         "task_alt" | "check_circle" => "circle-check",
         "done_all" => "check-check",
@@ -296,6 +299,34 @@ pub fn search_icons(query: &str, limit: usize) -> Vec<&'static str> {
     ranked.into_iter().take(limit).map(|(_, _, s)| s).collect()
 }
 
+/// Built-in default `[tag-icons]` mapping (matching `notmuch-tauri`'s status
+/// tags, using canonical Lucide icon names).
+pub const DEFAULT_TAG_ICONS: &[(&str, &str)] = &[
+    ("inbox", "inbox"),
+    ("replied", "reply"),
+    ("passed", "forward"),
+    ("attachment", "paperclip"),
+    ("encrypted", "lock"),
+    ("signed", "shield-check"),
+];
+
+/// Default Lucide icon name for a status tag when not overridden in `[tag-icons]`.
+pub fn default_tag_icon(tag: &str) -> Option<&'static str> {
+    DEFAULT_TAG_ICONS
+        .iter()
+        .find_map(|&(t, icon)| (t == tag).then_some(icon))
+}
+
+/// Human-friendly tooltip label for a status icon tag (matching `notmuch-tauri`).
+pub fn tag_icon_tooltip(tag: &str) -> &str {
+    match tag {
+        "inbox" => "in inbox",
+        "passed" => "forwarded",
+        "attachment" => "has attachments",
+        other => other,
+    }
+}
+
 /// Total number of Lucide icons available in `AllAssets`.
 pub fn total_icon_count() -> usize {
     ALL_ICONS.len()
@@ -333,5 +364,17 @@ mod tests {
         assert_eq!(hits.first().copied(), Some("mail"));
         let alias_hits = search_icons("bug_report", 5);
         assert_eq!(alias_hits.first().copied(), Some("bug"));
+
+        for &(tag, icon) in DEFAULT_TAG_ICONS {
+            assert_eq!(
+                resolve_icon_name(icon),
+                Some(icon),
+                "default tag icon `{icon}` for `{tag}` missing from AllAssets"
+            );
+        }
+        assert_eq!(resolve_icon_name("attach_file"), Some("paperclip"));
+        assert_eq!(resolve_icon_name("verified_user"), Some("shield-check"));
+        assert_eq!(resolve_icon_name("check_box"), Some("square-check"));
+        assert_eq!(resolve_icon_name("label"), Some("tag"));
     }
 }

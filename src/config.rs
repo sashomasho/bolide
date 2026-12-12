@@ -30,6 +30,40 @@ pub enum BodyPref {
     Text,
 }
 
+/// How status-tag icons are colored (`[display] icon-colors`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum IconColors {
+    /// Draw each status icon in its tag's color (`[tag-colors]` or hashed OKLCH hue).
+    #[default]
+    Tag,
+    /// Draw all status icons in muted monochrome foreground.
+    None,
+}
+
+/// Default `[display] status-icons` slots: one fixed-width slot per entry,
+/// `"a|b"` means the first matching tag wins.
+pub const DEFAULT_STATUS_ICONS: &[&str] =
+    &["inbox", "replied|passed", "attachment", "encrypted|signed"];
+
+/// Default `[display] hidden-tags`: `unread` renders as bold text and the rest
+/// render as status icons; `hidden-tags = []` shows every tag as a pill.
+pub const DEFAULT_HIDDEN_TAGS: &[&str] = &[
+    "inbox",
+    "unread",
+    "replied",
+    "attachment",
+    "signed",
+    "encrypted",
+];
+
+fn parse_status_slot(raw: &str) -> Vec<String> {
+    raw.split('|')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 /// Saved search shown in the sidebar and quick-filter bar.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SavedSearch {
@@ -78,11 +112,18 @@ pub struct AppConfig {
     pub sidebar_width_px: u32,
     /// Start with the saved-searches sidebar collapsed to a narrow icon rail.
     pub sidebar_collapsed: bool,
-    /// Tags hidden from pill strips (default empty = show all).
+    /// Tags hidden from pill strips (defaults to `DEFAULT_HIDDEN_TAGS`; `[]` shows all).
     pub hidden_tags: HashSet<String>,
+    /// Fixed-width status icon slots before tags (`[display] status-icons`).
+    /// Each slot is a priority-ordered list of tag names (`"a|b"`).
+    pub status_icons: Vec<Vec<String>>,
+    /// Status icon coloring mode (`[display] icon-colors = "tag" | "none"`).
+    pub icon_colors: IconColors,
     /// Per-tag color overrides from `[tag-colors]`.
     pub tag_colors: BTreeMap<String, TagColor>,
-    /// Keybinding overrides: `scope ("global"|"list"|"thread") -> action -> keys`.
+    /// Per-tag canonical Lucide icon overrides from `[tag-icons]`.
+    pub tag_icons: BTreeMap<String, &'static str>,
+    /// Keybinding overrides: `scope ("global"|"list"|"thread"|"sidebar") -> action -> keys`.
     pub keys: BTreeMap<String, BTreeMap<String, Vec<String>>>,
     /// Non-fatal validation warnings for individual entries.
     pub errors: Vec<String>,
@@ -105,8 +146,17 @@ impl Default for AppConfig {
             row_separators: true,
             sidebar_width_px: 220,
             sidebar_collapsed: false,
-            hidden_tags: HashSet::new(),
+            hidden_tags: DEFAULT_HIDDEN_TAGS
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
+            status_icons: DEFAULT_STATUS_ICONS
+                .iter()
+                .map(|s| parse_status_slot(s))
+                .collect(),
+            icon_colors: IconColors::Tag,
             tag_colors: BTreeMap::new(),
+            tag_icons: BTreeMap::new(),
             keys: BTreeMap::new(),
             errors: Vec::new(),
         }
@@ -185,6 +235,47 @@ impl AppConfig {
             Some(TagColor::Hue(deg)) => hue_pill_colors(*deg, dark),
             None => hue_pill_colors(tag_hue(tag), dark),
         }
+    }
+
+    /// Resolve the canonical Lucide icon name for `tag` (`[tag-icons]` override,
+    /// then built-in defaults, then `"tag"` fallback).
+    pub fn tag_icon(&self, tag: &str) -> &'static str {
+        self.tag_icons
+            .get(tag)
+            .copied()
+            .or_else(|| icons::default_tag_icon(tag))
+            .unwrap_or("tag")
+    }
+
+    /// Resolve the foreground color for a status icon of `tag` (matching
+    /// `notmuch-tauri`'s `tagIconColor`: mid-lightness OKLCH in both themes, or
+    /// the exact `[tag-colors]` hex, or `muted_fg` when `icon-colors = "none"`).
+    pub fn tag_icon_color(&self, tag: &str, muted_fg: Hsla) -> Hsla {
+        if self.icon_colors == IconColors::None {
+            return muted_fg;
+        }
+        match self.tag_colors.get(tag) {
+            Some(TagColor::Exact { bg_rgb, .. }) => rgba((*bg_rgb << 8) | 0xff).into(),
+            Some(TagColor::Hue(deg)) => oklch_to_hsla(0.64, 0.14, deg.rem_euclid(360.0)),
+            None => oklch_to_hsla(0.64, 0.14, tag_hue(tag)),
+        }
+    }
+
+    /// Evaluate every configured `[display] status-icons` slot against `tags`.
+    /// Each slot yields `Some((matched_tag, lucide_icon_name))` for the first
+    /// tag present, or `None` if empty (preserving fixed column width).
+    pub fn resolve_status_slots<'a>(
+        &'a self,
+        tags: &[String],
+    ) -> Vec<Option<(&'a str, &'static str)>> {
+        self.status_icons
+            .iter()
+            .map(|slot| {
+                slot.iter()
+                    .find(|candidate| tags.iter().any(|t| t == *candidate))
+                    .map(|matched| (matched.as_str(), self.tag_icon(matched)))
+            })
+            .collect()
     }
 }
 
@@ -320,7 +411,10 @@ pub fn parse_config_str(src: &str, path: PathBuf) -> AppConfig {
 
     // Warn on unknown top-level keys to catch typos early.
     for key in table.keys() {
-        if !matches!(key.as_str(), "searches" | "display" | "tag-colors" | "keys") {
+        if !matches!(
+            key.as_str(),
+            "searches" | "display" | "tag-colors" | "tag-icons" | "keys"
+        ) {
             cfg.errors.push(format!("Unknown config section `[{key}]`"));
         }
     }
@@ -333,6 +427,9 @@ pub fn parse_config_str(src: &str, path: PathBuf) -> AppConfig {
     }
     if let Some(val) = table.get("tag-colors") {
         parse_tag_colors(val, &mut cfg);
+    }
+    if let Some(val) = table.get("tag-icons") {
+        parse_tag_icons(val, &mut cfg);
     }
     if let Some(val) = table.get("keys") {
         parse_keys(val, &mut cfg);
@@ -508,6 +605,7 @@ fn parse_display(val: &toml::Value, cfg: &mut AppConfig) {
             },
             "hidden-tags" => match v.as_array() {
                 Some(arr) => {
+                    cfg.hidden_tags.clear();
                     for item in arr {
                         if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
                             cfg.hidden_tags.insert(s.to_string());
@@ -521,6 +619,36 @@ fn parse_display(val: &toml::Value, cfg: &mut AppConfig) {
                 }
                 None => cfg.errors.push(
                     "`[display] hidden-tags` must be a list of tag strings".to_string(),
+                ),
+            },
+            "status-icons" => match v.as_array() {
+                Some(arr) => {
+                    let mut slots = Vec::with_capacity(arr.len());
+                    for item in arr {
+                        if let Some(s) = item.as_str() {
+                            let parsed = parse_status_slot(s);
+                            if !parsed.is_empty() {
+                                slots.push(parsed);
+                            }
+                        } else {
+                            cfg.errors.push(
+                                "`[display] status-icons` entries must be strings like \"replied|passed\""
+                                    .to_string(),
+                            );
+                        }
+                    }
+                    cfg.status_icons = slots;
+                }
+                None => cfg.errors.push(
+                    "`[display] status-icons` must be a list like [\"replied|passed\", \"attachment\"]"
+                        .to_string(),
+                ),
+            },
+            "icon-colors" => match v.as_str().map(str::trim) {
+                Some("tag") => cfg.icon_colors = IconColors::Tag,
+                Some("none") => cfg.icon_colors = IconColors::None,
+                _ => cfg.errors.push(
+                    "`[display] icon-colors` must be \"tag\" or \"none\"".to_string(),
                 ),
             },
             other => {
@@ -566,6 +694,30 @@ fn parse_tag_colors(val: &toml::Value, cfg: &mut AppConfig) {
             cfg.errors.push(format!(
                 "`[tag-colors] {tag}` must be a hue (0-359) or hex string (`#rrggbb`)"
             ));
+        }
+    }
+}
+
+fn parse_tag_icons(val: &toml::Value, cfg: &mut AppConfig) {
+    let Some(t) = val.as_table() else {
+        cfg.errors
+            .push("`[tag-icons]` must be a TOML table".to_string());
+        return;
+    };
+
+    for (tag, v) in t {
+        match v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => match icons::resolve_icon_name(raw) {
+                Some(canonical) => {
+                    cfg.tag_icons.insert(tag.clone(), canonical);
+                }
+                None => cfg.errors.push(format!(
+                    "`[tag-icons] {tag}` unknown icon `{raw}` (expected a Lucide or Material Symbols icon name)"
+                )),
+            },
+            None => cfg.errors.push(format!(
+                "`[tag-icons] {tag}` must be a non-empty icon name string"
+            )),
         }
     }
 }
@@ -1086,5 +1238,70 @@ query = "tag:flagged"
         let reparsed = parse_config_str(&out, PathBuf::from("reordered.toml"));
         let names: Vec<&str> = reparsed.searches.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, vec!["Unread", "Flagged", "Inbox"]);
+    }
+
+    #[::core::prelude::v1::test]
+    fn parses_tag_icons_status_slots_and_hidden_tags_defaults() {
+        // Default config hides standard status/unread tags and provides 4 status slots.
+        let def = AppConfig::default();
+        assert!(def.is_tag_hidden("inbox"));
+        assert!(def.is_tag_hidden("unread"));
+        assert!(def.is_tag_hidden("attachment"));
+        assert!(!def.is_tag_hidden("work"));
+        assert_eq!(def.status_icons.len(), 4);
+        assert_eq!(def.tag_icon("inbox"), "inbox");
+        assert_eq!(def.tag_icon("attachment"), "paperclip");
+        assert_eq!(def.tag_icon("signed"), "shield-check");
+        assert_eq!(def.tag_icon("custom-unknown"), "tag");
+
+        let tags = vec![
+            "inbox".to_string(),
+            "passed".to_string(),
+            "signed".to_string(),
+            "encrypted".to_string(),
+        ];
+        let resolved = def.resolve_status_slots(&tags);
+        // Slot 0: inbox, Slot 1: replied|passed -> passed, Slot 2: attachment -> None, Slot 3: encrypted|signed -> encrypted
+        assert_eq!(
+            resolved,
+            vec![
+                Some(("inbox", "inbox")),
+                Some(("passed", "forward")),
+                None,
+                Some(("encrypted", "lock")),
+            ]
+        );
+
+        // Explicit `hidden-tags = []`, custom `status-icons`, `icon-colors = "none"`, and Material aliases in `[tag-icons]`.
+        let cfg = parse_config_str(
+            r##"
+            [display]
+            hidden-tags = []
+            status-icons = ["todo", "replied|passed", "unknown-tag"]
+            icon-colors = "none"
+
+            [tag-icons]
+            todo = "check_box"
+            replied = "reply"
+            "##,
+            PathBuf::from("icons.toml"),
+        );
+        assert!(cfg.errors.is_empty(), "errors: {:?}", cfg.errors);
+        assert!(!cfg.is_tag_hidden("inbox"));
+        assert!(!cfg.is_tag_hidden("unread"));
+        assert_eq!(cfg.icon_colors, IconColors::None);
+        assert_eq!(cfg.tag_icon("todo"), "square-check");
+        let muted = hsla(0.0, 0.0, 0.5, 1.0);
+        assert_eq!(cfg.tag_icon_color("todo", muted), muted);
+
+        let custom_tags = vec!["todo".to_string(), "unknown-tag".to_string()];
+        assert_eq!(
+            cfg.resolve_status_slots(&custom_tags),
+            vec![
+                Some(("todo", "square-check")),
+                None,
+                Some(("unknown-tag", "tag")),
+            ]
+        );
     }
 }
