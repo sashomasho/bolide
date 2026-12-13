@@ -557,6 +557,13 @@ struct SearchEditorState {
     _subs: Vec<Subscription>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TagFeedback {
+    RecordUndo,
+    Undone,
+    Silent,
+}
+
 #[derive(Clone, Debug)]
 enum ContextMenuAction {
     OpenSearch { query: String, new_tab: bool },
@@ -812,6 +819,9 @@ impl AppView {
                         cx,
                     );
                 }
+                ThreadListEvent::SearchSender { thread_id } => {
+                    this.open_sender_search_for_thread(thread_id.clone(), window, cx);
+                }
                 ThreadListEvent::PersistDisplayWidth { key, width_px } => {
                     this.persist_display_width(key, *width_px, cx);
                 }
@@ -948,7 +958,7 @@ impl AppView {
         &mut self,
         result: anyhow::Result<TagUpdate>,
         label: String,
-        record_undo: bool,
+        feedback: TagFeedback,
         cx: &mut Context<Self>,
     ) {
         match result {
@@ -965,26 +975,73 @@ impl AppView {
                     }
                 }
                 self.sidebar.update(cx, |s, cx| s.refresh_counts(cx));
-                if update.changes.is_empty() {
-                    self.show_toast(format!("{label} (no change)"), false, cx);
-                } else if record_undo {
-                    self.undo_stack.push(UndoEntry {
-                        label: label.clone(),
-                        thread_id: update.thread_id,
-                        changes: update.changes,
-                    });
-                    if self.undo_stack.len() > MAX_UNDO_HISTORY {
-                        self.undo_stack.remove(0);
+                match feedback {
+                    TagFeedback::Silent => {}
+                    TagFeedback::RecordUndo => {
+                        if update.changes.is_empty() {
+                            self.show_toast(format!("{label} (no change)"), false, cx);
+                        } else {
+                            self.undo_stack.push(UndoEntry {
+                                label: label.clone(),
+                                thread_id: update.thread_id,
+                                changes: update.changes,
+                            });
+                            if self.undo_stack.len() > MAX_UNDO_HISTORY {
+                                self.undo_stack.remove(0);
+                            }
+                            self.show_toast(format!("{label} · u to undo"), false, cx);
+                        }
                     }
-                    self.show_toast(format!("{label} · u to undo"), false, cx);
-                } else {
-                    self.show_toast(format!("Undone: {label}"), false, cx);
+                    TagFeedback::Undone => {
+                        if update.changes.is_empty() {
+                            self.show_toast(format!("{label} (no change)"), false, cx);
+                        } else {
+                            self.show_toast(format!("Undone: {label}"), false, cx);
+                        }
+                    }
                 }
             }
             Err(err) => {
                 self.show_toast(format!("Tag error: {err:#}"), true, cx);
             }
         }
+    }
+
+    fn mark_thread_read_silently(&mut self, thread_id: String, cx: &mut Context<Self>) {
+        let queries = self.active_search_queries();
+        let remove = vec!["unread".to_string()];
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { notmuch_db::tag_thread(&thread_id, &[], &remove, &queries) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.apply_tag_update_result(res, String::new(), TagFeedback::Silent, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn open_sender_search_for_thread(
+        &mut self,
+        thread_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { notmuch_db::first_sender_query(&thread_id) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| match res {
+                Ok(Some(query)) => this.open_search_tab(query, false, window, cx),
+                Ok(None) => this.show_toast("No sender address found".to_string(), false, cx),
+                Err(err) => {
+                    this.show_toast(format!("Could not look up sender: {err:#}"), true, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     fn active_search_queries(&self) -> Vec<String> {
@@ -1018,7 +1075,7 @@ impl AppView {
                 .spawn(async move { notmuch_db::tag_thread(&thread_id, &add, &remove, &queries) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.apply_tag_update_result(res, label, true, cx);
+                this.apply_tag_update_result(res, label, TagFeedback::RecordUndo, cx);
             });
         })
         .detach();
@@ -1045,7 +1102,7 @@ impl AppView {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.apply_tag_update_result(res, label, true, cx);
+                this.apply_tag_update_result(res, label, TagFeedback::RecordUndo, cx);
             });
         })
         .detach();
@@ -1092,7 +1149,7 @@ impl AppView {
                 .spawn(async move { notmuch_db::undo_tags(&thread_id, &changes, &queries) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.apply_tag_update_result(res, label, false, cx);
+                this.apply_tag_update_result(res, label, TagFeedback::Undone, cx);
             });
         })
         .detach();
@@ -1211,10 +1268,14 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> anyhow::Result<TabKind> {
         let detail = notmuch_db::load_thread_messages(thread_id)?;
+        let had_unread = detail.messages.iter().any(|m| m.unread);
         let subject = detail.subject.clone();
         let allow_remote = self.allow_remote_images;
         let use_tv = self.default_use_textview;
         let view = cx.new(|cx| ThreadView::new(detail, allow_remote, use_tv, window, cx));
+        if had_unread {
+            self.mark_thread_read_silently(thread_id.to_string(), cx);
+        }
         let sub = cx.subscribe_in(
             &view,
             window,
@@ -1269,6 +1330,9 @@ impl AppView {
                         window,
                         cx,
                     );
+                }
+                ThreadViewEvent::OpenSearchNewTab(query) => {
+                    this.open_search_tab(query.clone(), false, window, cx);
                 }
             },
         );

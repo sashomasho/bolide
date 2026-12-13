@@ -14,9 +14,9 @@ use crate::config::{
 };
 use crate::icons::{lucide_icon, tag_icon_tooltip};
 use crate::keymap::{
-    ListArchive, ListBottom, ListDown, ListEditTags, ListHalfPageDown, ListHalfPageUp,
+    ListArchive, ListBottom, ListDelete, ListDown, ListEditTags, ListHalfPageDown, ListHalfPageUp,
     ListNextUnread, ListOpen, ListPageDown, ListPageUp, ListPrevUnread, ListRefresh, ListSearch,
-    ListToggleFlag, ListToggleUnread, ListTop, ListUp, QueryEscape, ZoomReset,
+    ListSender, ListToggleFlag, ListToggleUnread, ListTop, ListUp, QueryEscape, ZoomReset,
 };
 use crate::notmuch_db::{SearchEvent, TagUpdate, ThreadRow, spawn_search};
 use crate::zoom::AppZoom;
@@ -53,6 +53,9 @@ pub enum ThreadListEvent {
         thread_id: String,
         subject: String,
         current_tags: Vec<String>,
+    },
+    SearchSender {
+        thread_id: String,
     },
     PersistDisplayWidth {
         key: &'static str,
@@ -383,6 +386,35 @@ impl ThreadListView {
         });
     }
 
+    fn toggle_delete_on_selected(&mut self, cx: &mut Context<Self>) {
+        let Some(row) = self.threads.get(self.selected_index) else {
+            return;
+        };
+        let is_deleted = row.tags.iter().any(|t| t == "deleted");
+        let (add, remove, label) = if is_deleted {
+            (
+                Vec::new(),
+                vec!["deleted".to_string()],
+                "Undeleted".to_string(),
+            )
+        } else {
+            (
+                vec!["deleted".to_string()],
+                vec!["inbox".to_string()],
+                "Marked deleted".to_string(),
+            )
+        };
+        cx.emit(ThreadListEvent::MutateThreadTags {
+            thread_id: row.id.clone(),
+            add,
+            remove,
+            label,
+        });
+        if !is_deleted {
+            self.move_by(1, cx);
+        }
+    }
+
     fn edit_tags_on_selected(&mut self, cx: &mut Context<Self>) {
         let Some(row) = self.threads.get(self.selected_index) else {
             return;
@@ -477,7 +509,7 @@ impl ThreadListView {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let theme = cx.theme();
-        let gone = stale && row.tags.iter().any(|t| t == "deleted" || t == "spam");
+        let gone = row.tags.iter().any(|t| t == "deleted" || t == "spam");
         let row_bg = if selected {
             theme.list_active
         } else if ix % 2 == 1 {
@@ -503,6 +535,8 @@ impl ThreadListView {
         };
 
         let cfg = AppConfig::global(cx);
+        let zoom = AppZoom::factor(cx);
+        let strike_thickness = px((2.0 * zoom).max(1.5));
         let row_height = rems(cfg.row_height_px as f32 / 16.0);
         let row_separators = cfg.row_separators;
         let date_width_px = cfg.date_width_px;
@@ -647,7 +681,7 @@ impl ThreadListView {
             .items_center()
             .gap_3()
             .font_weight(weight)
-            .when(stale, |el| el.opacity(if gone { 0.45 } else { 0.4 }))
+            .when(stale || gone, |el| el.opacity(if gone { 0.45 } else { 0.4 }))
             .child(date_cell)
             .child(
                 div()
@@ -663,7 +697,13 @@ impl ThreadListView {
                             .min_w_0()
                             .truncate()
                             .text_color(fg)
-                            .when(gone, |el| el.line_through())
+                            .when(gone, |mut el| {
+                                el.text_style().strikethrough = Some(StrikethroughStyle {
+                                    thickness: strike_thickness,
+                                    ..Default::default()
+                                });
+                                el
+                            })
                             .child(row.authors.clone()),
                     )
                     .when_some(count_badge, |el, badge| el.child(badge.flex_shrink_0())),
@@ -675,7 +715,13 @@ impl ThreadListView {
                     .min_w_0()
                     .truncate()
                     .text_color(theme.foreground)
-                    .when(gone, |el| el.line_through())
+                    .when(gone, |mut el| {
+                        el.text_style().strikethrough = Some(StrikethroughStyle {
+                            thickness: strike_thickness,
+                            ..Default::default()
+                        });
+                        el
+                    })
                     .child(row.subject.clone()),
             )
             .when_some(trailing_icons, |el, icons| el.child(icons));
@@ -902,7 +948,7 @@ impl ThreadListView {
                     .child(
                         div()
                             .text_color(theme.muted_foreground)
-                            .child("/ query · j/k move · a archive · N unread · * flag · l tags · u undo · ? help"),
+                            .child("/ query · j/k move · a archive · D del · N unread · * flag · l tags · u undo · ? help"),
                     ),
             )
     }
@@ -1035,6 +1081,9 @@ impl Render for ThreadListView {
                     .on_action(cx.listener(|this, _: &ListArchive, _, cx| {
                         this.toggle_tag_on_selected("inbox", "Moved to inbox", "Archived", cx);
                     }))
+                    .on_action(cx.listener(|this, _: &ListDelete, _, cx| {
+                        this.toggle_delete_on_selected(cx);
+                    }))
                     .on_action(cx.listener(|this, _: &ListToggleUnread, _, cx| {
                         this.toggle_tag_on_selected("unread", "Marked unread", "Marked read", cx);
                     }))
@@ -1043,6 +1092,13 @@ impl Render for ThreadListView {
                     }))
                     .on_action(cx.listener(|this, _: &ListEditTags, _, cx| {
                         this.edit_tags_on_selected(cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &ListSender, _, cx| {
+                        if let Some(row) = this.threads.get(this.selected_index) {
+                            cx.emit(ThreadListEvent::SearchSender {
+                                thread_id: row.id.clone(),
+                            });
+                        }
                     }))
                     .on_action(cx.listener(|this, _: &ListOpen, _, cx| {
                         this.open_thread_at(this.selected_index, cx);

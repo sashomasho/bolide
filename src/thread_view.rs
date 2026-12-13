@@ -11,14 +11,14 @@
 use crate::blitz_view::{BlitzMailView, BlitzSizing, BlitzViewEvent};
 use crate::config::AppConfig;
 use crate::keymap::{
-    ThreadArchive, ThreadBottom, ThreadClose, ThreadEditTags, ThreadHalfPageDown, ThreadHalfPageUp,
-    ThreadNextMessage, ThreadNextThread, ThreadNextUnread, ThreadPageDown, ThreadPageUp,
-    ThreadPrevMessage, ThreadPrevThread, ThreadPrevUnread, ThreadRemoteImages, ThreadScrollDown,
-    ThreadScrollUp, ThreadToggleAll, ThreadToggleFlag, ThreadToggleHtml, ThreadToggleMessage,
-    ThreadToggleUnread, ThreadTop, ZoomReset,
+    ThreadArchive, ThreadBottom, ThreadClose, ThreadDelete, ThreadEditTags, ThreadHalfPageDown,
+    ThreadHalfPageUp, ThreadNextMessage, ThreadNextThread, ThreadNextUnread, ThreadPageDown,
+    ThreadPageUp, ThreadPrevMessage, ThreadPrevThread, ThreadPrevUnread, ThreadRemoteImages,
+    ThreadScrollDown, ThreadScrollUp, ThreadSender, ThreadToggleAll, ThreadToggleFlag,
+    ThreadToggleHtml, ThreadToggleMessage, ThreadToggleUnread, ThreadTop, ZoomReset,
 };
 use crate::mail::load_email;
-use crate::notmuch_db::{TagUpdate, ThreadDetail, ThreadMessageMeta};
+use crate::notmuch_db::{TagUpdate, ThreadDetail, ThreadMessageMeta, from_sender_query};
 use crate::thread_list::{render_status_icons, tag_colors};
 use crate::zoom::AppZoom;
 use gpui_kit::component::{
@@ -57,6 +57,8 @@ pub enum ThreadViewEvent {
         from: String,
         current_tags: Vec<String>,
     },
+    /// Open a new search tab for a query (e.g. `F` — more from this sender).
+    OpenSearchNewTab(String),
 }
 
 struct LoadedMessage {
@@ -342,6 +344,32 @@ impl ThreadView {
                 vec!["inbox".to_string()],
                 Vec::new(),
                 "Moved to inbox".to_string(),
+            )
+        };
+        cx.emit(ThreadViewEvent::MutateThreadTags {
+            thread_id: self.thread_id.clone(),
+            add,
+            remove,
+            label,
+        });
+    }
+
+    fn toggle_delete_thread(&mut self, cx: &mut Context<Self>) {
+        let is_deleted = self
+            .messages
+            .iter()
+            .any(|m| m.meta.tags.iter().any(|t| t == "deleted"));
+        let (add, remove, label) = if is_deleted {
+            (
+                Vec::new(),
+                vec!["deleted".to_string()],
+                "Undeleted thread".to_string(),
+            )
+        } else {
+            (
+                vec!["deleted".to_string()],
+                vec!["inbox".to_string()],
+                "Marked thread deleted".to_string(),
             )
         };
         cx.emit(ThreadViewEvent::MutateThreadTags {
@@ -899,7 +927,7 @@ impl ThreadView {
                                 .child(format!("{zoom_pct}%")),
                         )
                     })
-                    .child("j/k scroll · n/p msg · o/O toggle · a archive · N unread · * flag · l tags · u undo · q back · ? help"),
+                    .child("j/k scroll · n/p msg · o/O toggle · a archive · D del · N unread · * flag · l tags · u undo · q back · ? help"),
             )
     }
 }
@@ -997,6 +1025,9 @@ impl Render for ThreadView {
             .on_action(cx.listener(|this, _: &ThreadArchive, _, cx| {
                 this.toggle_archive_thread(cx);
             }))
+            .on_action(cx.listener(|this, _: &ThreadDelete, _, cx| {
+                this.toggle_delete_thread(cx);
+            }))
             .on_action(cx.listener(|this, _: &ThreadToggleUnread, _, cx| {
                 this.toggle_tag_on_focused_message("unread", "Marked unread", "Marked read", cx);
             }))
@@ -1005,6 +1036,13 @@ impl Render for ThreadView {
             }))
             .on_action(cx.listener(|this, _: &ThreadEditTags, _, cx| {
                 this.edit_tags_on_focused_message(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ThreadSender, _, cx| {
+                if let Some(slot) = this.messages.get(this.focused_index) {
+                    if let Some(q) = from_sender_query(&slot.meta.from) {
+                        cx.emit(ThreadViewEvent::OpenSearchNewTab(q));
+                    }
+                }
             }))
             .on_action(cx.listener(|_this, _: &ThreadNextThread, _, cx| {
                 cx.emit(ThreadViewEvent::StepThread(1));

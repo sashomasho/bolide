@@ -300,6 +300,39 @@ pub fn load_thread_messages(thread_id: &str) -> Result<ThreadDetail> {
     })
 }
 
+/// Build a notmuch `"from:\"<addr>\""` query from a `From:` header value
+/// (extracting the angle-bracketed address when present, matching `notmuch-tauri`).
+pub fn from_sender_query(from: &str) -> Option<String> {
+    let extracted = match (from.find('<'), from.rfind('>')) {
+        (Some(start), Some(end)) if end > start + 1 => &from[start + 1..end],
+        _ => from,
+    };
+    let clean: String = extracted.trim().chars().filter(|&c| c != '"').collect();
+    if clean.is_empty() {
+        None
+    } else {
+        Some(format!("from:\"{clean}\""))
+    }
+}
+
+/// Look up the `from:"..."` query for the first message of `thread_id`.
+pub fn first_sender_query(thread_id: &str) -> Result<Option<String>> {
+    let db = open_ro()?;
+    let q = db
+        .create_query(&format!("thread:{thread_id}"))
+        .map_err(|e| anyhow!("failed to query thread {thread_id}: {e}"))?;
+    q.set_sort(Sort::OldestFirst);
+    let Some(msg) = q
+        .search_messages()
+        .map_err(|e| anyhow!("failed to search thread {thread_id}: {e}"))?
+        .next()
+    else {
+        return Ok(None);
+    };
+    let from = msg.header("From").ok().flatten().unwrap_or_default();
+    Ok(from_sender_query(&from))
+}
+
 fn collect_message_tree(
     msg: &notmuch::Message,
     depth: usize,
@@ -649,5 +682,18 @@ mod tests {
             combine_thread_query("abc", "tag:inbox or tag:todo"),
             "(tag:inbox or tag:todo) and (thread:abc)"
         );
+    }
+
+    #[test]
+    fn builds_sender_query_from_header() {
+        assert_eq!(
+            from_sender_query(r#""Jane Doe (@jdoe)" <gitlab@git.example.com>"#).as_deref(),
+            Some(r#"from:"gitlab@git.example.com""#)
+        );
+        assert_eq!(
+            from_sender_query("alerts@example.com").as_deref(),
+            Some(r#"from:"alerts@example.com""#)
+        );
+        assert_eq!(from_sender_query("   "), None);
     }
 }
