@@ -542,7 +542,7 @@ impl ThreadListView {
             &row.tags,
             cfg,
             theme.muted_foreground,
-            true,
+            false,
         );
 
         let visible_tags: Vec<&String> = row
@@ -575,6 +575,21 @@ impl ThreadListView {
                 );
             }
             Some(strip)
+        };
+
+        let meta_strip = if status_icons.is_some() || tag_strip.is_some() {
+            Some(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1p5()
+                    .flex_shrink_0()
+                    .when_some(status_icons, |el, icons| el.child(icons))
+                    .when_some(tag_strip, |el, tags| el.child(tags)),
+            )
+        } else {
+            None
         };
 
         let date_cell = div()
@@ -645,8 +660,7 @@ impl ThreadListView {
                     )
                     .when_some(count_badge, |el, badge| el.child(badge.flex_shrink_0())),
             )
-            .when_some(status_icons, |el, icons| el.child(icons))
-            .when_some(tag_strip, |el, tags| el.child(tags))
+            .when_some(meta_strip, |el, meta| el.child(meta))
             .child(
                 div()
                     .flex_1()
