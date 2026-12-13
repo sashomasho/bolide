@@ -391,6 +391,10 @@ mod tests {
             "bookmark-plus",
             "chevron-up",
             "chevron-down",
+            "chevrons-up-down",
+            "chevrons-down-up",
+            "arrow-left",
+            "image",
             "x",
         ] {
             assert_eq!(

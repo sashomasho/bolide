@@ -18,7 +18,7 @@ use crate::keymap::{
     ThreadPageDown, ThreadPageUp, ThreadPrevMessage, ThreadPrevThread, ThreadPrevUnread,
     ThreadRemoteImages, ThreadScrollDown, ThreadScrollUp, ThreadSender, ThreadSpam,
     ThreadToggleAll, ThreadToggleFlag, ThreadToggleHtml, ThreadToggleMessage, ThreadToggleUnread,
-    ThreadTop, ZoomReset,
+    ThreadTop, UndoTag, ZoomReset,
 };
 use crate::mail::load_email;
 use crate::notmuch_db::{TagUpdate, ThreadDetail, ThreadMessageMeta, from_sender_query};
@@ -26,7 +26,7 @@ use crate::thread_list::{render_status_icons, tag_colors};
 use crate::zoom::AppZoom;
 use gpui_kit::component::{
     ActiveTheme, Sizable,
-    button::{Button, ButtonVariants},
+    button::Button,
     input::{Input, InputEvent, InputState},
     scroll::Scrollbar,
     text::{TextView, TextViewState},
@@ -911,6 +911,14 @@ impl ThreadView {
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let border = theme.border;
+        let bg = theme.secondary;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let hover_bg = theme.list_hover;
+        let active_bg = theme.list_active;
+        let active_fg = theme.list_active_border;
+
         let total = self.messages.len();
         let expanded_count = self.messages.iter().filter(|m| m.expanded).count();
         let all_expanded = total > 0 && expanded_count == total;
@@ -920,82 +928,265 @@ impl ThreadView {
                 .and_then(|r| r.as_ref().ok())
                 .is_some_and(|l| l.blitz.is_some())
         });
-
-        let mut actions_row = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .flex_shrink_0();
-
-        if has_any_html {
-            let label = if self.allow_remote_images {
-                "Remote Images: On"
-            } else {
-                "Load Remote Images"
-            };
-            let btn = Button::new("thread-remote-images").small().label(label);
-            let btn = if self.allow_remote_images {
-                btn.primary()
-            } else {
-                btn.outline()
-            };
-            actions_row = actions_row.child(btn.on_click(cx.listener(|this, _, _, cx| {
-                this.toggle_remote_images(cx);
-            })));
-        }
-
-        if total > 1 {
-            actions_row = actions_row.child(
-                Button::new("thread-expand-all")
-                    .small()
-                    .outline()
-                    .label(if all_expanded {
-                        "Collapse All"
-                    } else {
-                        "Expand All"
-                    })
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.toggle_expand_all(window, cx);
-                    })),
-            );
-        }
-
+        let thread_has = |tag: &str| {
+            self.messages
+                .iter()
+                .any(|m| m.meta.tags.iter().any(|t| t == tag))
+        };
+        let focused_msg = self.messages.get(self.focused_index);
+        let has_msg = focused_msg.is_some();
+        let in_inbox = thread_has("inbox");
+        let is_spam = thread_has("spam");
+        let is_deleted = thread_has("deleted");
+        let msg_unread = focused_msg.is_some_and(|m| m.meta.unread);
+        let msg_flagged =
+            focused_msg.is_some_and(|m| m.meta.tags.iter().any(|t| t == "flagged"));
         let find_active = self.find_open || !self.find_query.is_empty();
-        let hover_bg = theme.list_hover;
-        let active_bg = theme.list_active;
-        let active_fg = theme.list_active_border;
-        let fg = theme.foreground;
-        let muted_fg = theme.muted_foreground;
-        actions_row = actions_row.child(
+
+        let tool_btn = |id: &'static str,
+                        icon: &'static str,
+                        tip: &'static str,
+                        active: bool,
+                        enabled: bool| {
+            let icon_color = if active { active_fg } else { muted_fg };
             div()
-                .id("thread-find-btn")
+                .id(id)
                 .w_7()
                 .h_7()
                 .rounded_md()
                 .flex()
                 .items_center()
                 .justify_center()
-                .cursor_pointer()
-                .bg(if find_active {
+                .flex_shrink_0()
+                .bg(if active {
                     active_bg
                 } else {
                     transparent_black()
                 })
-                .hover(move |s| {
-                    s.bg(if find_active { active_bg } else { hover_bg })
-                        .text_color(if find_active { active_fg } else { fg })
+                .when(!enabled, |el| el.opacity(0.35))
+                .when(enabled, |el| {
+                    el.cursor_pointer()
+                        .hover(move |s| {
+                            s.bg(if active { active_bg } else { hover_bg })
+                                .text_color(if active { active_fg } else { fg })
+                        })
+                        .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
                 })
-                .tooltip(|window, cx| Tooltip::new("Find in thread (/ or Ctrl+f)").build(window, cx))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.open_find(window, cx);
-                }))
-                .child(
-                    lucide_icon("search")
-                        .size_4()
-                        .text_color(if find_active { active_fg } else { muted_fg }),
-                ),
+                .child(lucide_icon(icon).size_4().text_color(icon_color))
+        };
+
+        let sep = || div().w(px(1.0)).h_4().mx_1().bg(border).flex_shrink_0();
+
+        let mut toolbar = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_0p5()
+            .flex_shrink_0()
+            .child(
+                tool_btn(
+                    "tv-archive",
+                    if in_inbox { "archive" } else { "inbox" },
+                    if in_inbox {
+                        "Archive thread (a)"
+                    } else {
+                        "Move thread to inbox (a)"
+                    },
+                    false,
+                    true,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.toggle_archive_thread(cx);
+                })),
+            )
+            .child(
+                tool_btn(
+                    "tv-spam",
+                    "octagon-alert",
+                    if is_spam {
+                        "Not spam (S)"
+                    } else {
+                        "Mark thread spam (S)"
+                    },
+                    is_spam,
+                    true,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.toggle_exclude_tag_thread(
+                        "spam",
+                        "Marked thread spam",
+                        "Removed spam",
+                        cx,
+                    );
+                })),
+            )
+            .child(
+                tool_btn(
+                    "tv-delete",
+                    "trash",
+                    if is_deleted {
+                        "Undelete thread (D)"
+                    } else {
+                        "Delete thread (D)"
+                    },
+                    is_deleted,
+                    true,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.toggle_exclude_tag_thread(
+                        "deleted",
+                        "Marked thread deleted",
+                        "Undeleted thread",
+                        cx,
+                    );
+                })),
+            )
+            .child(sep())
+            .child(
+                tool_btn(
+                    "tv-unread",
+                    if msg_unread { "mail-open" } else { "mail" },
+                    if msg_unread {
+                        "Mark message read (N)"
+                    } else {
+                        "Mark message unread (N)"
+                    },
+                    msg_unread,
+                    has_msg,
+                )
+                .when(has_msg, |el| {
+                    el.on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_tag_on_focused_message(
+                            "unread",
+                            "Marked unread",
+                            "Marked read",
+                            cx,
+                        );
+                    }))
+                }),
+            )
+            .child(
+                tool_btn(
+                    "tv-flag",
+                    "star",
+                    if msg_flagged {
+                        "Unflag message (*)"
+                    } else {
+                        "Flag message (*)"
+                    },
+                    msg_flagged,
+                    has_msg,
+                )
+                .when(has_msg, |el| {
+                    el.on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_tag_on_focused_message("flagged", "Flagged", "Unflagged", cx);
+                    }))
+                }),
+            )
+            .child(
+                tool_btn(
+                    "tv-tags",
+                    "tag",
+                    "Edit message tags (l)",
+                    false,
+                    has_msg,
+                )
+                .when(has_msg, |el| {
+                    el.on_click(cx.listener(|this, _, _, cx| {
+                        this.edit_tags_on_focused_message(cx);
+                    }))
+                }),
+            )
+            .child(sep());
+
+        if has_any_html {
+            toolbar = toolbar.child(
+                tool_btn(
+                    "tv-remote-images",
+                    "image",
+                    if self.allow_remote_images {
+                        "Remote images: On (i)"
+                    } else {
+                        "Load remote images (i)"
+                    },
+                    self.allow_remote_images,
+                    true,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.toggle_remote_images(cx);
+                })),
+            );
+        }
+
+        toolbar = toolbar.child(
+            tool_btn(
+                "tv-find",
+                "search",
+                "Find in thread (/ or Ctrl+f)",
+                find_active,
+                true,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.open_find(window, cx);
+            })),
         );
+
+        if total > 1 {
+            toolbar = toolbar.child(
+                tool_btn(
+                    "tv-expand-all",
+                    if all_expanded {
+                        "chevrons-down-up"
+                    } else {
+                        "chevrons-up-down"
+                    },
+                    if all_expanded {
+                        "Collapse all messages (O)"
+                    } else {
+                        "Expand all messages (O)"
+                    },
+                    false,
+                    true,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.toggle_expand_all(window, cx);
+                })),
+            );
+        }
+
+        toolbar = toolbar.child(
+            tool_btn("tv-undo", "undo-2", "Undo last tag change (u)", false, true).on_click(
+                |_, window, cx| {
+                    window.dispatch_action(Box::new(UndoTag), cx);
+                },
+            ),
+        );
+
+        let nav_group = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_0p5()
+            .flex_shrink_0()
+            .child(
+                tool_btn("tv-back", "arrow-left", "Back to list (q / Esc)", false, true).on_click(
+                    cx.listener(|_this, _, _, cx| {
+                        cx.emit(ThreadViewEvent::Close);
+                    }),
+                ),
+            )
+            .child(
+                tool_btn("tv-prev-thread", "chevron-up", "Previous thread (K)", false, true)
+                    .on_click(cx.listener(|_this, _, _, cx| {
+                        cx.emit(ThreadViewEvent::StepThread(-1));
+                    })),
+            )
+            .child(
+                tool_btn("tv-next-thread", "chevron-down", "Next thread (J)", false, true)
+                    .on_click(cx.listener(|_this, _, _, cx| {
+                        cx.emit(ThreadViewEvent::StepThread(1));
+                    })),
+            );
 
         let pos_badge = if total > 0 {
             let cur = self.focused_index.min(total - 1) + 1;
@@ -1031,20 +1222,12 @@ impl ThreadView {
             .items_center()
             .justify_between()
             .gap_3()
-            .px_4()
-            .py_2()
-            .bg(theme.secondary)
+            .px_3()
+            .py_1p5()
+            .bg(bg)
             .border_b_1()
-            .border_color(theme.border)
-            .child(
-                Button::new("thread-back")
-                    .small()
-                    .outline()
-                    .label("← Back")
-                    .on_click(cx.listener(|_this, _, _, cx| {
-                        cx.emit(ThreadViewEvent::Close);
-                    })),
-            )
+            .border_color(border)
+            .child(nav_group)
             .child(
                 div()
                     .flex()
@@ -1063,7 +1246,7 @@ impl ThreadView {
                     )
                     .when_some(pos_badge, |el, badge| el.child(badge)),
             )
-            .child(actions_row)
+            .child(toolbar)
     }
 
     fn render_message_card(
