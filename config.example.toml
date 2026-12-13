@@ -198,6 +198,7 @@
 # flag           = ["*"]
 # tags           = ["l"]
 # sender         = ["shift-f"]
+# find           = ["/", "ctrl-f", "cmd-f"]
 # next-thread    = ["shift-j"]
 # prev-thread    = ["shift-k"]
 # close          = ["q", "escape"]

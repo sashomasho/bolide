@@ -18,6 +18,9 @@ pub struct ParsedEmail {
     /// Genuine `text/plain` body formatted as semantic HTML (`<p>`, `<br>`,
     /// `<blockquote>`, auto-linked `<a>`), rendered natively by GPUI `TextView`.
     pub text_html: Option<String>,
+    /// Plain-text body (from `text/plain` or converted from HTML via `html2text`),
+    /// used for in-thread find and highlighted plain-text rendering.
+    pub plain_text: String,
 }
 
 /// Load an email from either a single Maildir message file or a Maildir folder.
@@ -143,23 +146,33 @@ pub fn parse_rfc822(raw: &[u8], source_label: String) -> Result<ParsedEmail> {
         None
     };
 
-    let text_html = if !real_text_parts.is_empty() {
-        Some(plain_text_to_rich_html(&real_text_parts.join("\n\n")))
+    let (text_html, plain_text) = if !real_text_parts.is_empty() {
+        let joined = real_text_parts.join("\n\n");
+        let rich = plain_text_to_rich_html(&joined);
+        (Some(rich), joined)
     } else if !real_html_parts.is_empty() {
         // HTML-only email (no text/plain part): convert HTML to clean plain text
         // with preserved links so `TextView` / `H` always has a readable plain view.
-        let converted: Vec<String> = real_html_parts
-            .iter()
-            .map(|part| converted_to_rich_html(&html2text::convert(part)))
-            .filter(|s| !s.is_empty())
-            .collect();
-        if converted.is_empty() {
+        let mut rich_parts = Vec::new();
+        let mut plain_parts = Vec::new();
+        for part in &real_html_parts {
+            let conv = html2text::convert(part);
+            let rich = converted_to_rich_html(&conv);
+            if !rich.is_empty() {
+                rich_parts.push(rich);
+            }
+            if !conv.text.is_empty() {
+                plain_parts.push(conv.text);
+            }
+        }
+        let text_html = if rich_parts.is_empty() {
             None
         } else {
-            Some(converted.join("\n"))
-        }
+            Some(rich_parts.join("\n"))
+        };
+        (text_html, plain_parts.join("\n\n"))
     } else {
-        None
+        (None, String::new())
     };
 
     Ok(ParsedEmail {
@@ -170,6 +183,7 @@ pub fn parse_rfc822(raw: &[u8], source_label: String) -> Result<ParsedEmail> {
         date,
         html,
         text_html,
+        plain_text,
     })
 }
 
@@ -471,19 +485,19 @@ fn find_url_start(s: &str) -> Option<usize> {
 }
 
 pub fn sample_email() -> ParsedEmail {
+    let sample_plain = "Hi Alex,\n\n\
+        This is the plain-text alternative of the built-in sample email.\n\n\
+        > Press H in a thread (or use the toolbar buttons) to switch between\n\
+        > the HTML part (Blitz) and the plain-text part (native GPUI TextView).\n\n\
+        Explore GPUI: https://gpui.rs\n";
     ParsedEmail {
         source_label: "Built-in sample (--sample)".to_string(),
         subject: "Weekly Release Digest — Comparing TextView vs Blitz".to_string(),
         from: "GPUI Mail Bot <bot@example.com>".to_string(),
         to: "Alex <alex@example.com>".to_string(),
         date: "2026-12-11T01:00:00Z".to_string(),
-        text_html: Some(plain_text_to_rich_html(
-            "Hi Alex,\n\n\
-             This is the plain-text alternative of the built-in sample email.\n\n\
-             > Press H in a thread (or use the toolbar buttons) to switch between\n\
-             > the HTML part (Blitz) and the plain-text part (native GPUI TextView).\n\n\
-             Explore GPUI: https://gpui.rs\n",
-        )),
+        text_html: Some(plain_text_to_rich_html(sample_plain)),
+        plain_text: sample_plain.to_string(),
         html: Some(
             r#"<!doctype html>
 <html>

@@ -119,6 +119,8 @@ actions!(
         ThreadToggleFlag,
         ThreadEditTags,
         ThreadSender,
+        ThreadFind,
+        FindEscape,
         ThreadNextThread,
         ThreadPrevThread,
         ThreadClose,
@@ -177,6 +179,7 @@ pub const HELP_SECTIONS: &[HelpSection] = &[
             HelpEntry { keys: "*", description: "Toggle flagged on focused message" },
             HelpEntry { keys: "l", description: "Edit tags on focused message (+add -remove)" },
             HelpEntry { keys: "F", description: "More from focused sender (new search tab)" },
+            HelpEntry { keys: "/  or  Ctrl+f", description: "Find in thread (n/p step matches, Esc clears)" },
             HelpEntry { keys: "u", description: "Undo last tag change" },
             HelpEntry { keys: "J / K", description: "Open next / previous thread in list" },
             HelpEntry { keys: "q / Esc", description: "Close thread and return to list" },
@@ -417,6 +420,7 @@ fn configurable_specs() -> Vec<BindSpec> {
         spec!("thread", "flag", THREAD, &["*"], ThreadToggleFlag),
         spec!("thread", "tags", THREAD, &["l"], ThreadEditTags),
         spec!("thread", "sender", THREAD, &["shift-f"], ThreadSender),
+        spec!("thread", "find", THREAD, &["/", "ctrl-f", "cmd-f"], ThreadFind),
         spec!("thread", "next-thread", THREAD, &["shift-j"], ThreadNextThread),
         spec!("thread", "prev-thread", THREAD, &["shift-k"], ThreadPrevThread),
         spec!("thread", "close", THREAD, &["q", "escape"], ThreadClose),
@@ -524,6 +528,9 @@ pub fn bind_keys_with_config(cx: &mut App, config: &AppConfig) -> Vec<String> {
         KeyBinding::new("escape", QueryEscape, Some("QueryBar")),
         KeyBinding::new("ctrl-l", ListSearch, Some("QueryBar")),
         KeyBinding::new("cmd-l", ListSearch, Some("QueryBar")),
+        KeyBinding::new("escape", FindEscape, Some("FindBar")),
+        KeyBinding::new("ctrl-f", ThreadFind, Some("FindBar")),
+        KeyBinding::new("cmd-f", ThreadFind, Some("FindBar")),
     ]);
 
     cx.bind_keys(bindings);

@@ -1,5 +1,6 @@
 mod blitz_view;
 mod config;
+mod find;
 mod html2text;
 mod icons;
 mod keymap;

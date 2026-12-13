@@ -1,4 +1,5 @@
 use crate::config::AppConfig;
+use crate::find::highlight_html_matches;
 use crate::zoom::AppZoom;
 use anyrender::ImageRenderer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
@@ -135,6 +136,9 @@ pub struct BlitzMailView {
     rt: Arc<tokio::runtime::Runtime>,
     font_ctx: FontContext,
     html: String,
+    find_query: String,
+    find_active_match: Option<usize>,
+    find_match_count: usize,
     allow_remote_images: bool,
     net_version: Arc<AtomicU64>,
     last_net_version: u64,
@@ -231,6 +235,9 @@ impl BlitzMailView {
             rt,
             font_ctx,
             html,
+            find_query: String::new(),
+            find_active_match: None,
+            find_match_count: 0,
             allow_remote_images,
             net_version,
             last_net_version: 0,
@@ -295,6 +302,53 @@ impl BlitzMailView {
             return;
         }
         self.allow_remote_images = allow;
+        self.rebuild_document_with_highlights(cx);
+    }
+
+    /// Highlight in-thread find matches inside this HTML document and return
+    /// how many visible text matches were found. No-op if unchanged.
+    pub fn set_find_highlight(
+        &mut self,
+        query: &str,
+        active_match: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        if self.find_query == query && self.find_active_match == active_match {
+            return self.find_match_count;
+        }
+        self.find_query.clear();
+        self.find_query.push_str(query);
+        self.find_active_match = active_match;
+        self.rebuild_document_with_highlights(cx);
+        self.find_match_count
+    }
+
+    /// Logical Y coordinate (within this Blitz pane) of the active highlighted
+    /// find match, resolving layout first if the document was just rebuilt.
+    pub fn active_match_y_logical(&mut self) -> Option<f32> {
+        if self.rendered_size == (0, 0) {
+            let now = self.now_timestamp();
+            let _guard = self.rt.enter();
+            self.doc.resolve_frame(now);
+            if rescue_blitz_table_layout(&mut self.doc) {
+                self.doc.set_incremental_layout(false);
+                self.doc.resolve_frame(now);
+                self.doc.set_incremental_layout(true);
+            }
+        }
+        let mut cur_id = self.doc.query_selector("mark.gpui-find-cur").ok()??;
+        let mut y_css = 0.0f32;
+        while let Some(node) = self.doc.get_node(cur_id) {
+            y_css += node.final_layout().location.y;
+            match node.parent {
+                Some(parent_id) => cur_id = parent_id,
+                None => break,
+            }
+        }
+        Some(y_css * self.zoom.max(0.1))
+    }
+
+    fn rebuild_document_with_highlights(&mut self, cx: &mut Context<Self>) {
         let zoom = effective_html_zoom(cx);
         self.zoom = zoom;
         let phys_w = ((self.layout_size.0 as f32) * self.scale_factor)
@@ -308,11 +362,14 @@ impl BlitzMailView {
                 .round()
                 .max(1.0) as u32,
         };
+        let (doc_html, count) =
+            highlight_html_matches(&self.html, &self.find_query, self.find_active_match);
+        self.find_match_count = count;
         self.doc = Self::build_document(
             &self.rt,
             &self.font_ctx,
-            &self.html,
-            allow,
+            &doc_html,
+            self.allow_remote_images,
             self.net_version.clone(),
             self.pending_nav.clone(),
             (phys_w, phys_h),
@@ -658,6 +715,16 @@ fn email_ua_stylesheets() -> Vec<UserAgentStylesheet> {
                 table[align="right" i] { float: right; }
                 img[align="left" i]    { float: left; }
                 img[align="right" i]   { float: right; }
+                mark.gpui-find {
+                    background-color: #fde047 !important;
+                    color: #111827 !important;
+                    border-radius: 2px;
+                    padding: 0 1px;
+                }
+                mark.gpui-find-cur {
+                    background-color: #f97316 !important;
+                    color: #ffffff !important;
+                }
                 "#,
             )
         });

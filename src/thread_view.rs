@@ -10,12 +10,15 @@
 
 use crate::blitz_view::{BlitzMailView, BlitzSizing, BlitzViewEvent};
 use crate::config::AppConfig;
+use crate::find::{count_matches_in_text, find_matches_in_text, highlight_html_matches};
+use crate::icons::lucide_icon;
 use crate::keymap::{
-    ThreadArchive, ThreadBottom, ThreadClose, ThreadDelete, ThreadEditTags, ThreadHalfPageDown,
-    ThreadHalfPageUp, ThreadNextMessage, ThreadNextThread, ThreadNextUnread, ThreadPageDown,
-    ThreadPageUp, ThreadPrevMessage, ThreadPrevThread, ThreadPrevUnread, ThreadRemoteImages,
-    ThreadScrollDown, ThreadScrollUp, ThreadSender, ThreadSpam, ThreadToggleAll, ThreadToggleFlag,
-    ThreadToggleHtml, ThreadToggleMessage, ThreadToggleUnread, ThreadTop, ZoomReset,
+    FindEscape, ThreadArchive, ThreadBottom, ThreadClose, ThreadDelete, ThreadEditTags, ThreadFind,
+    ThreadHalfPageDown, ThreadHalfPageUp, ThreadNextMessage, ThreadNextThread, ThreadNextUnread,
+    ThreadPageDown, ThreadPageUp, ThreadPrevMessage, ThreadPrevThread, ThreadPrevUnread,
+    ThreadRemoteImages, ThreadScrollDown, ThreadScrollUp, ThreadSender, ThreadSpam,
+    ThreadToggleAll, ThreadToggleFlag, ThreadToggleHtml, ThreadToggleMessage, ThreadToggleUnread,
+    ThreadTop, ZoomReset,
 };
 use crate::mail::load_email;
 use crate::notmuch_db::{TagUpdate, ThreadDetail, ThreadMessageMeta, from_sender_query};
@@ -24,6 +27,7 @@ use crate::zoom::AppZoom;
 use gpui_kit::component::{
     ActiveTheme, Sizable,
     button::{Button, ButtonVariants},
+    input::{Input, InputEvent, InputState},
     scroll::Scrollbar,
     text::{TextView, TextViewState},
     tooltip::Tooltip,
@@ -31,6 +35,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::cell::Cell;
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 /// Events emitted from `ThreadView` to `AppView`.
@@ -63,8 +69,11 @@ pub enum ThreadViewEvent {
 
 struct LoadedMessage {
     /// Persistent `TextViewState` entity built strictly from the email's genuine
-    /// `text/plain` part (never from raw HTML).
+    /// `text/plain` part (or `html2text` conversion for HTML-only emails).
     text_state: Option<Entity<TextViewState>>,
+    /// Plain-text body string used for smart-case in-thread find and
+    /// `StyledText` match highlighting when find is active.
+    plain_text: String,
     /// Built strictly from the email's genuine `text/html` part, rendered by Blitz.
     blitz: Option<Entity<BlitzMailView>>,
     /// When a message has both HTML and plain-text parts, toggles between them (`H`).
@@ -76,6 +85,10 @@ struct LoadedMessage {
 impl LoadedMessage {
     fn can_toggle(&self) -> bool {
         self.blitz.is_some() && self.text_state.is_some()
+    }
+
+    fn uses_blitz(&self) -> bool {
+        !self.show_text && self.blitz.is_some() || (self.text_state.is_none() && self.blitz.is_some())
     }
 }
 
@@ -94,6 +107,17 @@ pub struct ThreadView {
     focused_index: usize,
     allow_remote_images: bool,
     default_use_textview: bool,
+    find_open: bool,
+    find_input: Entity<InputState>,
+    _find_sub: Subscription,
+    find_query: String,
+    /// `(message_ix, local_match_ix)` pairs across all messages in thread order.
+    find_matches: Vec<(usize, usize)>,
+    find_cursor: usize,
+    find_generation: u64,
+    /// Match counts found in collapsed (unloaded) messages via background scan.
+    collapsed_match_counts: HashMap<usize, usize>,
+    scanning_collapsed: usize,
 }
 
 impl EventEmitter<ThreadViewEvent> for ThreadView {}
@@ -153,6 +177,33 @@ impl ThreadView {
             list_state.scroll_to_reveal_item(first_expanded);
         }
 
+        let find_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Find in thread (smart case · Enter keeps · Esc clears)")
+        });
+        let find_sub = cx.subscribe_in(
+            &find_input,
+            window,
+            |this, input, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    let q = input.read(cx).value().to_string();
+                    this.on_find_query_changed(q, window, cx);
+                }
+                InputEvent::PressEnter { shift, .. } => {
+                    if *shift {
+                        this.step_find_match(-1, window, cx);
+                    } else if this.find_query.is_empty() {
+                        this.clear_find(window, cx);
+                    } else {
+                        // Keep highlights active and return focus to ThreadView so n/p step matches.
+                        window.focus(&this.focus_handle, cx);
+                        cx.notify();
+                    }
+                }
+                _ => {}
+            },
+        );
+
         Self {
             focus_handle,
             list_state,
@@ -162,6 +213,15 @@ impl ThreadView {
             focused_index: first_expanded,
             allow_remote_images,
             default_use_textview,
+            find_open: false,
+            find_input,
+            _find_sub: find_sub,
+            find_query: String::new(),
+            find_matches: Vec::new(),
+            find_cursor: 0,
+            find_generation: 0,
+            collapsed_match_counts: HashMap::new(),
+            scanning_collapsed: 0,
         }
     }
 
@@ -219,6 +279,7 @@ impl ThreadView {
                     blitz.is_none() || (text_state.is_some() && default_use_textview);
                 LoadedMessage {
                     text_state,
+                    plain_text: email.plain_text,
                     blitz,
                     show_text,
                     _subscriptions: subscriptions,
@@ -253,6 +314,9 @@ impl ThreadView {
             }
         }
         self.list_state.remeasure_items(index..index + 1);
+        if !self.find_query.is_empty() {
+            self.rebuild_find_matches(cx);
+        }
         cx.notify();
     }
 
@@ -280,6 +344,9 @@ impl ThreadView {
         if !self.messages.is_empty() {
             self.list_state.remeasure_items(0..self.messages.len());
         }
+        if !self.find_query.is_empty() {
+            self.rebuild_find_matches(cx);
+        }
         cx.notify();
     }
 
@@ -299,13 +366,334 @@ impl ThreadView {
     }
 
     fn toggle_message_renderer(&mut self, index: usize, cx: &mut Context<Self>) {
+        let mut toggled = false;
         if let Some(slot) = self.messages.get_mut(index) {
             if let Some(Ok(loaded)) = &mut slot.loaded {
                 if loaded.can_toggle() {
                     loaded.show_text = !loaded.show_text;
-                    self.list_state.remeasure_items(index..index + 1);
-                    cx.notify();
+                    toggled = true;
                 }
+            }
+        }
+        if toggled {
+            self.list_state.remeasure_items(index..index + 1);
+            if !self.find_query.is_empty() {
+                self.rebuild_find_matches(cx);
+            }
+            cx.notify();
+        }
+    }
+
+    fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find_open = true;
+        let input_focus = self.find_input.read(cx).focus_handle(cx);
+        window.focus(&input_focus, cx);
+        self.find_input.update(cx, |input, cx| {
+            input.select_all(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn clear_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find_open = false;
+        self.find_generation = self.find_generation.wrapping_add(1);
+        self.scanning_collapsed = 0;
+        self.collapsed_match_counts.clear();
+        let had_query = !self.find_query.is_empty();
+        self.find_query.clear();
+        self.find_matches.clear();
+        self.find_cursor = 0;
+        if !self.find_input.read(cx).value().is_empty() {
+            self.find_input.update(cx, |input, cx| {
+                input.set_value(String::new(), window, cx);
+            });
+        }
+        if had_query {
+            self.sync_find_highlights(cx);
+            if !self.messages.is_empty() {
+                self.list_state.remeasure_items(0..self.messages.len());
+            }
+        }
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn on_find_query_changed(
+        &mut self,
+        query: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.find_query == query {
+            return;
+        }
+        self.find_query = query;
+        self.find_cursor = 0;
+        self.collapsed_match_counts.clear();
+        self.find_generation = self.find_generation.wrapping_add(1);
+
+        if self.find_query.is_empty() {
+            self.find_matches.clear();
+            self.scanning_collapsed = 0;
+            self.sync_find_highlights(cx);
+            if !self.messages.is_empty() {
+                self.list_state.remeasure_items(0..self.messages.len());
+            }
+            cx.notify();
+            return;
+        }
+
+        self.rebuild_find_matches(cx);
+        self.scan_collapsed_for_find(cx);
+        if !self.find_matches.is_empty() {
+            self.jump_to_current_find_match(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn scan_collapsed_for_find(&mut self, cx: &mut Context<Self>) {
+        let collapsed: Vec<(usize, PathBuf)> = self
+            .messages
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, slot)| {
+                slot.loaded
+                    .is_none()
+                    .then(|| (ix, slot.meta.path.clone()))
+            })
+            .collect();
+        self.scanning_collapsed = collapsed.len();
+        if collapsed.is_empty() {
+            return;
+        }
+        let generation = self.find_generation;
+        let query = self.find_query.clone();
+        let default_use_text = self.default_use_textview;
+        cx.spawn(async move |this, cx| {
+            let results: Vec<(usize, usize)> = cx
+                .background_executor()
+                .spawn(async move {
+                    collapsed
+                        .into_iter()
+                        .filter_map(|(ix, path)| {
+                            let email = load_email(&path).ok()?;
+                            let use_blitz =
+                                email.html.is_some() && !(email.text_html.is_some() && default_use_text);
+                            let count = if use_blitz {
+                                let html = email.html.as_deref().unwrap_or("");
+                                highlight_html_matches(html, &query, None).1
+                            } else {
+                                count_matches_in_text(&email.plain_text, &query)
+                            };
+                            (count > 0).then_some((ix, count))
+                        })
+                        .collect()
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.find_generation != generation {
+                    return;
+                }
+                this.scanning_collapsed = 0;
+                for (ix, count) in results {
+                    if this.messages.get(ix).is_some_and(|s| s.loaded.is_none()) {
+                        this.collapsed_match_counts.insert(ix, count);
+                    }
+                }
+                this.rebuild_find_matches(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Recompute the ordered `(message_ix, local_match_ix)` table across all
+    /// messages and push highlights into every expanded Blitz view.
+    fn rebuild_find_matches(&mut self, cx: &mut Context<Self>) {
+        let prev_target = self.find_matches.get(self.find_cursor).copied();
+        let query = self.find_query.clone();
+        let mut counts: Vec<usize> = Vec::with_capacity(self.messages.len());
+
+        if query.is_empty() {
+            self.find_matches.clear();
+            self.find_cursor = 0;
+            self.sync_find_highlights(cx);
+            return;
+        }
+
+        for (ix, slot) in self.messages.iter().enumerate() {
+            let count = match &slot.loaded {
+                Some(Ok(loaded)) => {
+                    if loaded.uses_blitz() {
+                        if let Some(blitz) = &loaded.blitz {
+                            blitz.update(cx, |b, cx| b.set_find_highlight(&query, None, cx))
+                        } else {
+                            0
+                        }
+                    } else {
+                        count_matches_in_text(&loaded.plain_text, &query)
+                    }
+                }
+                Some(Err(_)) => 0,
+                None => self.collapsed_match_counts.get(&ix).copied().unwrap_or(0),
+            };
+            counts.push(count);
+        }
+
+        self.find_matches.clear();
+        for (msg_ix, count) in counts.into_iter().enumerate() {
+            for local_ix in 0..count {
+                self.find_matches.push((msg_ix, local_ix));
+            }
+        }
+
+        if self.find_matches.is_empty() {
+            self.find_cursor = 0;
+        } else if let Some(prev) = prev_target {
+            self.find_cursor = self
+                .find_matches
+                .iter()
+                .position(|&m| m == prev)
+                .unwrap_or_else(|| self.find_cursor.min(self.find_matches.len() - 1));
+        } else {
+            // Start at the first match in or after the currently focused message.
+            let focused = self.focused_index;
+            self.find_cursor = self
+                .find_matches
+                .iter()
+                .position(|&(m, _)| m >= focused)
+                .unwrap_or(0);
+        }
+
+        self.sync_find_highlights(cx);
+        if !self.messages.is_empty() {
+            self.list_state.remeasure_items(0..self.messages.len());
+        }
+    }
+
+    fn active_match_in_message(&self, msg_ix: usize) -> Option<usize> {
+        if self.find_query.is_empty() {
+            return None;
+        }
+        self.find_matches
+            .get(self.find_cursor)
+            .and_then(|&(m, local)| (m == msg_ix).then_some(local))
+    }
+
+    fn sync_find_highlights(&mut self, cx: &mut Context<Self>) {
+        let query = self.find_query.clone();
+        for (ix, slot) in self.messages.iter().enumerate() {
+            if let Some(Ok(loaded)) = &slot.loaded {
+                if let Some(blitz) = &loaded.blitz {
+                    let active = if loaded.uses_blitz() {
+                        self.active_match_in_message(ix)
+                    } else {
+                        None
+                    };
+                    let q = if loaded.uses_blitz() {
+                        query.as_str()
+                    } else {
+                        ""
+                    };
+                    blitz.update(cx, |b, cx| {
+                        b.set_find_highlight(q, active, cx);
+                    });
+                }
+            }
+        }
+    }
+
+    fn step_find_match(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let len = self.find_matches.len();
+        if len == 0 {
+            return;
+        }
+        self.find_cursor = ((self.find_cursor as isize + delta).rem_euclid(len as isize)) as usize;
+        self.jump_to_current_find_match(window, cx);
+        cx.notify();
+    }
+
+    fn jump_to_current_find_match(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(&(msg_ix, local_ix)) = self.find_matches.get(self.find_cursor) else {
+            return;
+        };
+        self.focused_index = msg_ix;
+
+        // Auto-expand collapsed message containing the match.
+        let needs_expand = self.messages.get(msg_ix).is_some_and(|s| !s.expanded);
+        if needs_expand {
+            if let Some(slot) = self.messages.get_mut(msg_ix) {
+                slot.expanded = true;
+                let allow = self.allow_remote_images;
+                let use_tv = self.default_use_textview;
+                Self::load_slot(msg_ix, slot, allow, use_tv, cx);
+                if let Some(Ok(loaded)) = &slot.loaded {
+                    if let Some(blitz) = &loaded.blitz {
+                        blitz.update(cx, |b, cx| b.set_allow_remote_images(allow, cx));
+                    }
+                }
+            }
+            self.collapsed_match_counts.remove(&msg_ix);
+            self.rebuild_find_matches(cx);
+        } else {
+            self.sync_find_highlights(cx);
+        }
+
+        let vb = self.list_state.viewport_bounds().size;
+        let vh = f32::from(vb.height);
+        let vw = f32::from(vb.width);
+        let rem_px: f32 = window.rem_size().into();
+
+        // Determine the Y offset of the active match within card `msg_ix` so we
+        // scroll straight to the match instead of jumping back to the top of a tall email.
+        let match_target = self
+            .messages
+            .get(msg_ix)
+            .and_then(|s| s.loaded.as_ref())
+            .and_then(|r| r.as_ref().ok())
+            .map(|loaded| {
+                if loaded.uses_blitz() {
+                    (loaded.blitz.clone(), None)
+                } else {
+                    let y = find_matches_in_text(&loaded.plain_text, &self.find_query)
+                        .get(local_ix)
+                        .map(|range| {
+                            estimate_plain_text_match_y(
+                                &loaded.plain_text,
+                                range.start,
+                                vw,
+                                rem_px,
+                            )
+                        });
+                    (None, y)
+                }
+            });
+
+        match match_target {
+            Some((Some(blitz), _)) => {
+                // Header height + top padding (~4rem) plus Blitz's laid-out match Y.
+                let match_y = blitz
+                    .update(cx, |b, _| b.active_match_y_logical())
+                    .map(|y| y + 4.0 * rem_px);
+                if let Some(y) = match_y {
+                    let target_offset = (y - (vh * 0.35).max(80.0)).max(0.0);
+                    self.list_state.scroll_to(ListOffset {
+                        item_ix: msg_ix,
+                        offset_in_item: px(target_offset),
+                    });
+                } else {
+                    self.list_state.scroll_to_reveal_item(msg_ix);
+                }
+            }
+            Some((None, Some(match_y))) => {
+                let target_offset = (match_y - (vh * 0.35).max(80.0)).max(0.0);
+                self.list_state.scroll_to(ListOffset {
+                    item_ix: msg_ix,
+                    offset_in_item: px(target_offset),
+                });
+            }
+            _ => {
+                self.list_state.scroll_to_reveal_item(msg_ix);
             }
         }
     }
@@ -541,6 +929,42 @@ impl ThreadView {
                     })),
             );
         }
+
+        let find_active = self.find_open || !self.find_query.is_empty();
+        let hover_bg = theme.list_hover;
+        let active_bg = theme.list_active;
+        let active_fg = theme.list_active_border;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        actions_row = actions_row.child(
+            div()
+                .id("thread-find-btn")
+                .w_7()
+                .h_7()
+                .rounded_md()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .bg(if find_active {
+                    active_bg
+                } else {
+                    transparent_black()
+                })
+                .hover(move |s| {
+                    s.bg(if find_active { active_bg } else { hover_bg })
+                        .text_color(if find_active { active_fg } else { fg })
+                })
+                .tooltip(|window, cx| Tooltip::new("Find in thread (/ or Ctrl+f)").build(window, cx))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.open_find(window, cx);
+                }))
+                .child(
+                    lucide_icon("search")
+                        .size_4()
+                        .text_color(if find_active { active_fg } else { muted_fg }),
+                ),
+        );
 
         let pos_badge = if total > 0 {
             let cur = self.focused_index.min(total - 1) + 1;
@@ -811,12 +1235,24 @@ impl ThreadView {
                                 .child(blitz.clone())
                                 .into_any_element()
                         } else if let Some(text_state) = &loaded.text_state {
-                            Self::render_textview_body(text_state, theme.border)
+                            self.render_plain_body(
+                                ix,
+                                loaded,
+                                text_state,
+                                theme.border,
+                                theme.foreground,
+                            )
                         } else {
                             Self::render_empty_body(theme.border, theme.muted_foreground)
                         }
                     } else if let Some(text_state) = &loaded.text_state {
-                        Self::render_textview_body(text_state, theme.border)
+                        self.render_plain_body(
+                            ix,
+                            loaded,
+                            text_state,
+                            theme.border,
+                            theme.foreground,
+                        )
                     } else if let Some(blitz) = &loaded.blitz {
                         div()
                             .w_full()
@@ -851,6 +1287,175 @@ impl ThreadView {
             .pl(rems(indent_rems))
             .child(card)
             .into_any_element()
+    }
+
+    fn render_plain_body(
+        &self,
+        msg_ix: usize,
+        loaded: &LoadedMessage,
+        text_state: &Entity<TextViewState>,
+        border: Hsla,
+        fg: Hsla,
+    ) -> AnyElement {
+        if !self.find_query.is_empty() {
+            let matches = find_matches_in_text(&loaded.plain_text, &self.find_query);
+            if !matches.is_empty() {
+                let active_local = self.active_match_in_message(msg_ix);
+                let highlights: Vec<(std::ops::Range<usize>, HighlightStyle)> = matches
+                    .into_iter()
+                    .enumerate()
+                    .map(|(local_ix, range)| {
+                        let is_cur = active_local == Some(local_ix);
+                        let style = if is_cur {
+                            HighlightStyle {
+                                background_color: Some(rgba(0xf97316ff).into()),
+                                color: Some(rgba(0xffffffff).into()),
+                                ..Default::default()
+                            }
+                        } else {
+                            HighlightStyle {
+                                background_color: Some(rgba(0xfde047ff).into()),
+                                color: Some(rgba(0x111827ff).into()),
+                                ..Default::default()
+                            }
+                        };
+                        (range, style)
+                    })
+                    .collect();
+                return div()
+                    .w_full()
+                    .p_4()
+                    .border_t_1()
+                    .border_color(border)
+                    .text_sm()
+                    .text_color(fg)
+                    .child(StyledText::new(loaded.plain_text.clone()).with_highlights(highlights))
+                    .into_any_element();
+            }
+        }
+        Self::render_textview_body(text_state, border)
+    }
+
+    fn render_find_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let border = theme.border;
+        let bg = theme.secondary;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let hover_bg = theme.list_hover;
+        let danger = theme.danger;
+
+        let total = self.find_matches.len();
+        let has_query = !self.find_query.is_empty();
+        let (counter_text, no_matches) = if !has_query {
+            (String::new(), false)
+        } else if total > 0 {
+            let cur = self.find_cursor.min(total - 1) + 1;
+            let suffix = if self.scanning_collapsed > 0 {
+                format!(" (+{} collapsed…)", self.scanning_collapsed)
+            } else {
+                String::new()
+            };
+            (format!("{cur}/{total}{suffix}"), false)
+        } else if self.scanning_collapsed > 0 {
+            (format!("Searching {} collapsed…", self.scanning_collapsed), false)
+        } else {
+            ("No matches".to_string(), true)
+        };
+
+        let nav_btn = |id: &'static str, icon: &'static str, tip: &'static str, enabled: bool| {
+            div()
+                .id(id)
+                .w_6()
+                .h_6()
+                .rounded_sm()
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .text_color(muted_fg)
+                .when(!enabled, |el| el.opacity(0.35))
+                .when(enabled, |el| {
+                    el.cursor_pointer()
+                        .hover(move |s| s.bg(hover_bg).text_color(fg))
+                        .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                })
+                .child(lucide_icon(icon).size_3p5())
+        };
+
+        div()
+            .id("thread-find-bar")
+            .key_context("FindBar")
+            .on_action(cx.listener(|this, _: &FindEscape, window, cx| {
+                this.clear_find(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ThreadFind, window, cx| {
+                this.open_find(window, cx);
+            }))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .px_4()
+            .py_1p5()
+            .bg(bg)
+            .border_b_1()
+            .border_color(border)
+            .child(lucide_icon("search").size_4().flex_shrink_0().text_color(muted_fg))
+            .child(
+                div()
+                    .w(rems(22.0))
+                    .max_w_full()
+                    .child(Input::new(&self.find_input).small().cleanable(true)),
+            )
+            .when(!counter_text.is_empty(), |el| {
+                el.child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(if no_matches { danger } else { muted_fg })
+                        .child(counter_text),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_0p5()
+                    .child(
+                        nav_btn("find-prev", "chevron-up", "Previous match (p)", total > 0)
+                            .when(total > 0, |el| {
+                                el.on_click(cx.listener(|this, _, window, cx| {
+                                    this.step_find_match(-1, window, cx);
+                                }))
+                            }),
+                    )
+                    .child(
+                        nav_btn("find-next", "chevron-down", "Next match (n)", total > 0)
+                            .when(total > 0, |el| {
+                                el.on_click(cx.listener(|this, _, window, cx| {
+                                    this.step_find_match(1, window, cx);
+                                }))
+                            }),
+                    )
+                    .child(
+                        nav_btn("find-close", "x", "Clear find (Esc)", true).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.clear_find(window, cx);
+                            }),
+                        ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .text_right()
+                    .text_xs()
+                    .text_color(muted_fg)
+                    .truncate()
+                    .child("smart case · Enter keeps · n/p step · Esc clears"),
+            )
     }
 
     fn render_empty_body(border: Hsla, muted_fg: Hsla) -> AnyElement {
@@ -929,7 +1534,7 @@ impl ThreadView {
                                 .child(format!("{zoom_pct}%")),
                         )
                     })
-                    .child("j/k scroll · n/p msg · o/O toggle · a archive · D del · N unread · * flag · l tags · u undo · q back · ? help"),
+                    .child("j/k scroll · / find · n/p msg · o/O toggle · a archive · D del · N unread · * flag · l tags · u undo · q back · ? help"),
             )
     }
 }
@@ -941,36 +1546,18 @@ impl Render for ThreadView {
         let view = cx.entity();
 
         let stack = div()
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .child(
-                list(self.list_state.clone(), move |ix, window, cx| {
-                    let card = view.read(cx).render_message_card(ix, &view, window, cx);
-                    div()
-                        .w_full()
-                        .px_4()
-                        .pt(if ix == 0 { px(16.0) } else { px(0.0) })
-                        .pb_3()
-                        .child(card)
-                        .into_any_element()
-                })
-                .size_full(),
-            )
-            .child(
-                div().absolute().inset_0().child(
-                    Scrollbar::vertical(&self.list_state)
-                        .id("thread-messages-scrollbar")
-                        .viewport_from_layout(),
-                ),
-            );
-
-        div()
+            .id("thread-view-focus-scope")
             .track_focus(&self.focus_handle)
             .key_context("ThreadView")
-            .on_action(cx.listener(|_this, _: &ThreadClose, _, cx| {
-                cx.emit(ThreadViewEvent::Close);
+            .on_action(cx.listener(|this, _: &ThreadClose, window, cx| {
+                if this.find_open || !this.find_query.is_empty() {
+                    this.clear_find(window, cx);
+                } else {
+                    cx.emit(ThreadViewEvent::Close);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ThreadFind, window, cx| {
+                this.open_find(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ThreadScrollDown, _, cx| {
                 this.scroll_by_px(72.0, cx);
@@ -996,11 +1583,19 @@ impl Render for ThreadView {
             .on_action(cx.listener(|this, _: &ThreadBottom, _, cx| {
                 this.scroll_to_bottom(cx);
             }))
-            .on_action(cx.listener(|this, _: &ThreadNextMessage, _, cx| {
-                this.move_focus(1, cx);
+            .on_action(cx.listener(|this, _: &ThreadNextMessage, window, cx| {
+                if !this.find_query.is_empty() {
+                    this.step_find_match(1, window, cx);
+                } else {
+                    this.move_focus(1, cx);
+                }
             }))
-            .on_action(cx.listener(|this, _: &ThreadPrevMessage, _, cx| {
-                this.move_focus(-1, cx);
+            .on_action(cx.listener(|this, _: &ThreadPrevMessage, window, cx| {
+                if !this.find_query.is_empty() {
+                    this.step_find_match(-1, window, cx);
+                } else {
+                    this.move_focus(-1, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ThreadNextUnread, _, cx| {
                 this.jump_unread(true, cx);
@@ -1060,13 +1655,76 @@ impl Render for ThreadView {
             .on_action(cx.listener(|_this, _: &ThreadPrevThread, _, cx| {
                 cx.emit(ThreadViewEvent::StepThread(-1));
             }))
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(
+                list(self.list_state.clone(), move |ix, window, cx| {
+                    let card = view.read(cx).render_message_card(ix, &view, window, cx);
+                    div()
+                        .w_full()
+                        .px_4()
+                        .pt(if ix == 0 { px(16.0) } else { px(0.0) })
+                        .pb_3()
+                        .child(card)
+                        .into_any_element()
+                })
+                .size_full(),
+            )
+            .child(
+                div().absolute().inset_0().child(
+                    Scrollbar::vertical(&self.list_state)
+                        .id("thread-messages-scrollbar")
+                        .viewport_from_layout(),
+                ),
+            );
+
+        div()
             .flex()
             .flex_col()
             .size_full()
             .bg(bg)
             .text_color(fg)
             .child(self.render_header(cx))
+            .when(self.find_open || !self.find_query.is_empty(), |el| {
+                el.child(self.render_find_bar(cx))
+            })
             .child(stack)
             .child(self.render_status_bar(cx))
     }
+}
+
+/// Estimate the vertical offset (in logical GPUI pixels from the top of the
+/// message card) of byte offset `match_start` inside a `text_sm()` plain-text
+/// body, accounting for hard newlines and soft line wrapping.
+fn estimate_plain_text_match_y(
+    text: &str,
+    match_start: usize,
+    viewport_w_px: f32,
+    rem_px: f32,
+) -> f32 {
+    let rem = rem_px.max(8.0);
+    // Card header (~3rem) + body top padding (1rem).
+    let header_and_pad = 4.0 * rem;
+    // GPUI `text_sm()` uses `1.25rem` line-height and ~`0.52rem` average glyph advance.
+    let line_h = 1.25 * rem;
+    let usable_w = (viewport_w_px - 5.0 * rem).max(200.0);
+    let chars_per_line = (usable_w / (0.52 * rem)).max(24.0);
+
+    let prefix = &text[..match_start.min(text.len())];
+    let mut lines = prefix.split('\n').peekable();
+    let mut visual_lines = 0usize;
+    while let Some(line) = lines.next() {
+        let char_count = line.chars().count();
+        if lines.peek().is_some() {
+            // Complete line before a newline.
+            visual_lines += ((char_count as f32 / chars_per_line).ceil() as usize).max(1);
+        } else {
+            // Partial line up to the match itself.
+            visual_lines += (char_count as f32 / chars_per_line).floor() as usize;
+        }
+    }
+
+    header_and_pad + (visual_lines as f32) * line_h
 }

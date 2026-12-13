@@ -389,6 +389,9 @@ mod tests {
             "refresh-cw",
             "undo-2",
             "bookmark-plus",
+            "chevron-up",
+            "chevron-down",
+            "x",
         ] {
             assert_eq!(
                 resolve_icon_name(toolbar_icon),
