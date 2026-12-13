@@ -908,7 +908,7 @@ impl ThreadListView {
         let row_bg = if selected {
             theme.list_active
         } else if marked {
-            theme.primary.opacity(0.14)
+            theme.primary.opacity(0.16)
         } else if ix % 2 == 1 {
             theme.list_even
         } else {
@@ -917,7 +917,7 @@ impl ThreadListView {
         let hover_bg = if selected {
             theme.list_active
         } else if marked {
-            theme.primary.opacity(0.22)
+            theme.primary.opacity(0.24)
         } else {
             theme.list_hover
         };
@@ -1172,13 +1172,6 @@ impl ThreadListView {
             .bg(row_bg)
             .when(row_separators, |el| {
                 el.border_b_1().border_color(theme.border.opacity(0.45))
-            })
-            .when(selected || marked, |el| {
-                el.border_l_2().border_color(if selected {
-                    theme.list_active_border
-                } else {
-                    theme.primary
-                })
             })
             .hover(move |s| s.bg(hover_bg))
             .cursor_pointer()

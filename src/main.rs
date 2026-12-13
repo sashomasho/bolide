@@ -12,7 +12,9 @@ mod thread_list;
 mod thread_view;
 mod zoom;
 
-use attachments::{AttachmentOp, OpenOutcome};
+use attachments::{
+    AttachmentMeta, AttachmentOp, OpenOutcome, attachment_icon, attachment_kind, format_size,
+};
 use blitz_view::{BlitzMailView, BlitzSizing};
 use clap::{Parser, ValueEnum};
 use config::{AppConfig, BodyPref, DEFAULT_SIDEBAR_WIDTH_PX, SavedSearch, ThemePref, load_config};
@@ -27,10 +29,13 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use icons::{effective_search_icon, lucide_icon, search_icons, total_icon_count};
 use keymap::{
-    CloseTab, ConfirmOverlay, DismissOverlay, FocusSidebar, HELP_SECTIONS, MenuDown, MenuSelect,
-    MenuUp, NewSearchTab, NextTab, PrevTab, Quit, SaveCurrentSearch, SelectTab1, SelectTab2,
-    SelectTab3, SelectTab4, SelectTab5, SelectTab6, SelectTab7, SelectTab8, SelectTab9, ToggleHelp,
-    ToggleSidebar, UndoTag, ZoomIn, ZoomOut, ZoomReset,
+    AttachClose, AttachDown, AttachOpen, AttachSave, AttachSaveAll, AttachSaveAs, AttachSelect1,
+    AttachSelect2, AttachSelect3, AttachSelect4, AttachSelect5, AttachSelect6, AttachSelect7,
+    AttachSelect8, AttachSelect9, AttachUp, CloseTab, ConfirmOverlay, DismissOverlay, FocusSidebar,
+    HELP_SECTIONS, MenuDown, MenuSelect, MenuUp, NewSearchTab, NextTab, PrevTab, Quit,
+    SaveCurrentSearch, SelectTab1, SelectTab2, SelectTab3, SelectTab4, SelectTab5, SelectTab6,
+    SelectTab7, SelectTab8, SelectTab9, ToggleHelp, ToggleSidebar, UndoTag, ZoomIn, ZoomOut,
+    ZoomReset,
 };
 use mail::{ParsedEmail, load_email, sample_email};
 use notmuch_db::{BatchTagUpdate, TagChange, TagUpdate, parse_tag_ops};
@@ -516,6 +521,15 @@ struct AttachmentConfirmState {
     reason: String,
 }
 
+struct AttachmentModalState {
+    message_path: PathBuf,
+    from: String,
+    items: Vec<AttachmentMeta>,
+    cursor: usize,
+    error: Option<String>,
+    focus_handle: FocusHandle,
+}
+
 struct TagPromptState {
     target: TagTarget,
     input: Entity<InputState>,
@@ -641,6 +655,7 @@ struct AppView {
     bulk_confirm_focus: FocusHandle,
     attachment_confirm: Option<AttachmentConfirmState>,
     attachment_confirm_focus: FocusHandle,
+    attachment_modal: Option<AttachmentModalState>,
     context_menu: Option<ContextMenuState>,
     tag_prompt: Option<TagPromptState>,
     search_editor: Option<SearchEditorState>,
@@ -725,6 +740,7 @@ impl AppView {
             bulk_confirm_focus: cx.focus_handle(),
             attachment_confirm: None,
             attachment_confirm_focus: cx.focus_handle(),
+            attachment_modal: None,
             context_menu: None,
             tag_prompt: None,
             search_editor: None,
@@ -778,7 +794,11 @@ impl AppView {
     }
 
     fn restore_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        self.focus_active_tab(window, cx);
+        if let Some(modal) = &self.attachment_modal {
+            window.focus(&modal.focus_handle, cx);
+        } else {
+            self.focus_active_tab(window, cx);
+        }
     }
 
     fn default_new_tab_query(&self, cx: &App) -> String {
@@ -1204,6 +1224,7 @@ impl AppView {
         self.context_menu = None;
         self.delete_confirm_target = None;
         self.attachment_confirm = None;
+        self.attachment_modal = None;
         self.bulk_confirm = Some(state);
         window.focus(&self.bulk_confirm_focus, cx);
         cx.notify();
@@ -1243,6 +1264,7 @@ impl AppView {
         self.delete_confirm_target = None;
         self.bulk_confirm = None;
         self.attachment_confirm = None;
+        self.attachment_modal = None;
         self.undo_confirm_open = true;
         window.focus(&self.undo_confirm_focus, cx);
         cx.notify();
@@ -1289,6 +1311,7 @@ impl AppView {
         self.delete_confirm_target = None;
         self.bulk_confirm = None;
         self.attachment_confirm = None;
+        self.attachment_modal = None;
         let input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("+add -remove (Enter to apply, Esc to cancel)")
         });
@@ -1524,6 +1547,21 @@ impl AppView {
                         cx,
                     );
                 }
+                ThreadViewEvent::OpenAttachments {
+                    message_path,
+                    from,
+                    items,
+                    error,
+                } => {
+                    this.open_attachment_modal(
+                        message_path.clone(),
+                        from.clone(),
+                        items.clone(),
+                        error.clone(),
+                        window,
+                        cx,
+                    );
+                }
             },
         );
         Ok(TabKind::Thread {
@@ -1616,6 +1654,7 @@ impl AppView {
         self.delete_confirm_target = None;
         self.bulk_confirm = None;
         self.attachment_confirm = None;
+        self.attachment_modal = None;
         self.help_open = true;
         window.focus(&self.help_focus, cx);
         cx.notify();
@@ -1662,6 +1701,7 @@ impl AppView {
         self.delete_confirm_target = None;
         self.bulk_confirm = None;
         self.attachment_confirm = None;
+        self.attachment_modal = None;
 
         let name_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -1911,6 +1951,7 @@ impl AppView {
         self.context_menu = None;
         self.bulk_confirm = None;
         self.attachment_confirm = None;
+        self.attachment_modal = None;
         self.delete_confirm_target = Some(name);
         window.focus(&self.delete_confirm_focus, cx);
         cx.notify();
@@ -1946,6 +1987,7 @@ impl AppView {
         self.delete_confirm_target = None;
         self.bulk_confirm = None;
         self.attachment_confirm = None;
+        self.attachment_modal = None;
 
         let sidebar_toggle_item = ContextMenuEntry::Item {
             icon: if collapsed {
@@ -2415,6 +2457,111 @@ impl AppView {
             });
         })
         .detach();
+    }
+
+    fn open_attachment_modal(
+        &mut self,
+        message_path: PathBuf,
+        from: String,
+        items: Vec<AttachmentMeta>,
+        error: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.help_open = false;
+        self.undo_confirm_open = false;
+        self.tag_prompt = None;
+        self.search_editor = None;
+        self.context_menu = None;
+        self.delete_confirm_target = None;
+        self.bulk_confirm = None;
+        self.attachment_confirm = None;
+
+        let focus_handle = cx.focus_handle();
+        window.focus(&focus_handle, cx);
+        self.attachment_modal = Some(AttachmentModalState {
+            message_path,
+            from,
+            items,
+            cursor: 0,
+            error,
+            focus_handle,
+        });
+        cx.notify();
+    }
+
+    fn close_attachment_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.attachment_modal.take().is_some() {
+            self.focus_active_tab(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn step_attachment_modal(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(modal) = &mut self.attachment_modal else {
+            return;
+        };
+        if modal.items.is_empty() {
+            return;
+        }
+        let max = (modal.items.len() - 1) as isize;
+        let next = (modal.cursor as isize + delta).clamp(0, max) as usize;
+        if next != modal.cursor {
+            modal.cursor = next;
+            cx.notify();
+        }
+    }
+
+    fn select_attachment_modal(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(modal) = &mut self.attachment_modal else {
+            return;
+        };
+        if index < modal.items.len() {
+            modal.cursor = index;
+            cx.notify();
+        }
+    }
+
+    fn trigger_attachment_modal_op(
+        &mut self,
+        index: usize,
+        op: AttachmentOp,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = self.attachment_modal.as_ref().and_then(|m| {
+            m.items
+                .get(index)
+                .map(|att| (m.message_path.clone(), att.index, att.name.clone()))
+        });
+        if let Some((path, att_index, name)) = target {
+            self.handle_attachment_op(path, att_index, name, op, window, cx);
+        }
+    }
+
+    fn trigger_attachment_modal_save_all(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let path = self.attachment_modal.as_ref().and_then(|m| {
+            if m.items.is_empty() {
+                None
+            } else {
+                Some(m.message_path.clone())
+            }
+        });
+        if let Some(message_path) = path {
+            self.close_attachment_modal(window, cx);
+            self.handle_attachment_op(
+                message_path,
+                0,
+                String::new(),
+                AttachmentOp::SaveAll,
+                window,
+                cx,
+            );
+        }
     }
 
     fn open_attachment_confirm(
@@ -3244,7 +3391,6 @@ impl AppView {
                         } else {
                             transparent_black()
                         })
-                        .when(is_selected, |el| el.border_1().border_color(accent))
                         .hover(move |s| s.bg(if is_selected { active_bg } else { hover_bg }))
                         .tooltip(move |window, cx| {
                             Tooltip::new(tip_label.clone()).build(window, cx)
@@ -3880,6 +4026,436 @@ impl AppView {
             )
     }
 
+    fn render_attachment_modal_overlay(
+        &self,
+        modal: &AttachmentModalState,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let border = theme.border;
+        let bg = theme.background;
+        let sec_bg = theme.secondary;
+        let muted_bg = theme.muted;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let hover_bg = theme.list_hover;
+        let active_bg = theme.list_active;
+        let danger = theme.danger;
+
+        let total = modal.items.len();
+        let total_bytes: usize = modal.items.iter().map(|a| a.size).sum();
+        let summary = if total > 0 {
+            Some(format!(
+                "{total} file{} · {}",
+                if total == 1 { "" } else { "s" },
+                format_size(total_bytes)
+            ))
+        } else {
+            None
+        };
+
+        let mut list_box = div()
+            .id("attach-modal-rows")
+            .max_h(rems(22.0))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col();
+
+        if let Some(err) = &modal.error {
+            list_box = list_box.child(
+                div()
+                    .p_4()
+                    .text_sm()
+                    .text_color(danger)
+                    .child(format!("Error reading attachments: {err}")),
+            );
+        } else if total == 0 {
+            list_box = list_box.child(
+                div()
+                    .p_4()
+                    .text_sm()
+                    .text_color(muted_fg)
+                    .child("No attachments on this message."),
+            );
+        } else {
+            for (ix, att) in modal.items.iter().enumerate() {
+                let selected = ix == modal.cursor;
+                let icon_name = attachment_icon(&att.name, &att.mime);
+                let kind = attachment_kind(&att.name, &att.mime);
+                let size_label = format_size(att.size);
+                let num_label = if ix < 9 {
+                    format!("{}", ix + 1)
+                } else {
+                    String::new()
+                };
+                let mime_tip = att.mime.clone();
+                let name_menu = att.name.clone();
+                let path_menu = modal.message_path.clone();
+                let att_index = att.index;
+
+                let row_action_btn = |id: (&'static str, usize),
+                                      icon: &'static str,
+                                      tip: &'static str,
+                                      op: AttachmentOp| {
+                    div()
+                        .id(id)
+                        .w_7()
+                        .h_7()
+                        .rounded_md()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .flex_shrink_0()
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(muted_bg).text_color(fg))
+                        .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.select_attachment_modal(ix, cx);
+                                this.trigger_attachment_modal_op(ix, op, window, cx);
+                            }),
+                        )
+                        .child(lucide_icon(icon).size_3p5().text_color(muted_fg))
+                };
+
+                list_box = list_box.child(
+                    div()
+                        .id(("attach-modal-row", ix))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2p5()
+                        .px_3()
+                        .py_2()
+                        .bg(if selected {
+                            active_bg
+                        } else {
+                            transparent_black()
+                        })
+                        .when(ix == 0, |el| el.rounded_t(px(5.0)))
+                        .when(ix + 1 == total, |el| el.rounded_b(px(5.0)))
+                        .when(ix + 1 < total, |el| {
+                            el.border_b_1().border_color(border.opacity(0.55))
+                        })
+                        .hover(move |s| s.bg(if selected { active_bg } else { hover_bg }))
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                this.select_attachment_modal(ix, cx);
+                                let op = if event.modifiers.shift {
+                                    AttachmentOp::Save
+                                } else {
+                                    AttachmentOp::Open
+                                };
+                                this.trigger_attachment_modal_op(ix, op, window, cx);
+                            }),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.select_attachment_modal(ix, cx);
+                                this.open_attachment_context_menu(
+                                    path_menu.clone(),
+                                    att_index,
+                                    name_menu.clone(),
+                                    total,
+                                    event.position,
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        )
+                        .when(!num_label.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .w_5()
+                                    .h_5()
+                                    .rounded_sm()
+                                    .bg(muted_bg)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .flex_shrink_0()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(muted_fg)
+                                    .child(num_label),
+                            )
+                        })
+                        .child(
+                            div()
+                                .w_7()
+                                .h_7()
+                                .rounded_md()
+                                .bg(muted_bg)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .flex_shrink_0()
+                                .child(
+                                    lucide_icon(icon_name)
+                                        .size_4()
+                                        .text_color(if selected { fg } else { muted_fg }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap_0p5()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(if selected {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::MEDIUM
+                                        })
+                                        .text_color(fg)
+                                        .truncate()
+                                        .child(att.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .id(("attach-modal-meta", ix))
+                                        .text_xs()
+                                        .text_color(muted_fg)
+                                        .truncate()
+                                        .tooltip(move |window, cx| {
+                                            Tooltip::new(mime_tip.clone()).build(window, cx)
+                                        })
+                                        .child(format!("{kind} · {size_label}")),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_0p5()
+                                .flex_shrink_0()
+                                .child(row_action_btn(
+                                    ("attach-modal-open", ix),
+                                    "external-link",
+                                    "Open (Enter)",
+                                    AttachmentOp::Open,
+                                ))
+                                .child(row_action_btn(
+                                    ("attach-modal-save", ix),
+                                    "download",
+                                    "Save (s)",
+                                    AttachmentOp::Save,
+                                ))
+                                .child(row_action_btn(
+                                    ("attach-modal-save-as", ix),
+                                    "save",
+                                    "Save as… (a)",
+                                    AttachmentOp::SaveAs,
+                                )),
+                        ),
+                );
+            }
+        }
+
+        div()
+            .id("attachment-modal-backdrop")
+            .track_focus(&modal.focus_handle)
+            .key_context("AttachmentBar")
+            .on_action(cx.listener(|this, _: &AttachDown, _, cx| {
+                this.step_attachment_modal(1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &AttachUp, _, cx| {
+                this.step_attachment_modal(-1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &AttachOpen, window, cx| {
+                if let Some(ix) = this.attachment_modal.as_ref().map(|m| m.cursor) {
+                    this.trigger_attachment_modal_op(ix, AttachmentOp::Open, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &AttachSave, window, cx| {
+                if let Some(ix) = this.attachment_modal.as_ref().map(|m| m.cursor) {
+                    this.trigger_attachment_modal_op(ix, AttachmentOp::Save, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &AttachSaveAs, window, cx| {
+                if let Some(ix) = this.attachment_modal.as_ref().map(|m| m.cursor) {
+                    this.trigger_attachment_modal_op(ix, AttachmentOp::SaveAs, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &AttachSaveAll, window, cx| {
+                this.trigger_attachment_modal_save_all(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &AttachClose, window, cx| {
+                this.close_attachment_modal(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &AttachSelect1, _, cx| {
+                this.select_attachment_modal(0, cx);
+            }))
+            .on_action(cx.listener(|this, _: &AttachSelect2, _, cx| {
+                this.select_attachment_modal(1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &AttachSelect3, _, cx| {
+                this.select_attachment_modal(2, cx);
+            }))
+            .on_action(cx.listener(|this, _: &AttachSelect4, _, cx| {
+                this.select_attachment_modal(3, cx);
+            }))
+            .on_action(cx.listener(|this, _: &AttachSelect5, _, cx| {
+                this.select_attachment_modal(4, cx);
+            }))
+            .on_action(cx.listener(|this, _: &AttachSelect6, _, cx| {
+                this.select_attachment_modal(5, cx);
+            }))
+            .on_action(cx.listener(|this, _: &AttachSelect7, _, cx| {
+                this.select_attachment_modal(6, cx);
+            }))
+            .on_action(cx.listener(|this, _: &AttachSelect8, _, cx| {
+                this.select_attachment_modal(7, cx);
+            }))
+            .on_action(cx.listener(|this, _: &AttachSelect9, _, cx| {
+                this.select_attachment_modal(8, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.close_attachment_modal(window, cx);
+                }),
+            )
+            .absolute()
+            .inset_0()
+            .bg(rgba(0x00000088))
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_6()
+            .child(
+                div()
+                    .id("attachment-modal-card")
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .w(rems(36.0))
+                    .max_w_full()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .p_5()
+                    .rounded_lg()
+                    .bg(bg)
+                    .border_1()
+                    .border_color(border)
+                    .shadow_lg()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_start()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                lucide_icon("paperclip")
+                                                    .size_4()
+                                                    .flex_shrink_0()
+                                                    .text_color(muted_fg),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_base()
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .child("Attachments"),
+                                            )
+                                            .when_some(summary, |el, s| {
+                                                el.child(
+                                                    div()
+                                                        .px_1p5()
+                                                        .py_0p5()
+                                                        .rounded_sm()
+                                                        .bg(muted_bg)
+                                                        .text_xs()
+                                                        .text_color(muted_fg)
+                                                        .child(s),
+                                                )
+                                            }),
+                                    )
+                                    .when(!modal.from.is_empty(), |el| {
+                                        el.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(muted_fg)
+                                                .truncate()
+                                                .child(modal.from.clone()),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                Button::new("attach-modal-close")
+                                    .xsmall()
+                                    .outline()
+                                    .label("Esc")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.close_attachment_modal(window, cx);
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(border)
+                            .bg(sec_bg)
+                            .overflow_hidden()
+                            .child(list_box),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .text_xs()
+                                    .text_color(muted_fg)
+                                    .truncate()
+                                    .child(
+                                        "j/k · 1-9 · Enter open · s save · a save as · S save all",
+                                    ),
+                            )
+                            .when(total > 1, |el| {
+                                el.child(
+                                    Button::new("attach-modal-save-all")
+                                        .small()
+                                        .primary()
+                                        .label(format!("Save all ({total})"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.trigger_attachment_modal_save_all(window, cx);
+                                        })),
+                                )
+                            }),
+                    ),
+            )
+    }
+
     fn render_attachment_confirm_overlay(
         &self,
         confirm: &AttachmentConfirmState,
@@ -4174,6 +4750,10 @@ impl Render for AppView {
                     .font_weight(FontWeight::MEDIUM)
                     .child(msg.clone()),
             );
+        }
+
+        if let Some(modal) = &self.attachment_modal {
+            container = container.child(self.render_attachment_modal_overlay(modal, cx));
         }
 
         if let Some(menu) = &self.context_menu {

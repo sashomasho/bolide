@@ -821,9 +821,7 @@ impl Render for SidebarView {
                     .is_some();
                     let group_id: SharedString = format!("sidebar-row-{ix}").into();
 
-                    let row_bg = if is_cursor {
-                        hover_bg
-                    } else if is_active {
+                    let row_bg = if is_cursor || is_active {
                         active_bg
                     } else {
                         transparent_black()
@@ -843,10 +841,7 @@ impl Render for SidebarView {
                             .gap_2()
                             .cursor_pointer()
                             .bg(row_bg)
-                            .when(is_cursor, |el| {
-                                el.border_l_2().border_color(focus_border)
-                            })
-                            .hover(move |s| s.bg(if is_active { active_bg } else { hover_bg }))
+                            .hover(move |s| s.bg(if is_cursor || is_active { active_bg } else { hover_bg }))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _, _, cx| {
