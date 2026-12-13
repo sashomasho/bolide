@@ -427,6 +427,14 @@ pub fn parse_tag_ops(input: &str) -> (Vec<String>, Vec<String>) {
     (add.into_iter().collect(), remove.into_iter().collect())
 }
 
+/// Result of a multi-thread batch mutation or batch undo, containing per-thread
+/// live UI updates plus the combined list of message-level `TagChange`s for undo.
+#[derive(Clone, Debug)]
+pub struct BatchTagUpdate {
+    pub updates: Vec<TagUpdate>,
+    pub changes: Vec<TagChange>,
+}
+
 /// Add and/or remove tags on every message of `thread_id`, and check whether
 /// the thread still matches each query in `queries`.
 pub fn tag_thread(
@@ -451,32 +459,64 @@ pub fn tag_thread(
     read_back_thread_tags(&db, thread_id, changes, queries)
 }
 
-/// Add and/or remove tags on a single message `message_id` inside `thread_id`,
-/// and check whether the thread still matches each query in `queries`.
-pub fn tag_message(
+/// Add and/or remove tags across multiple threads in a single atomic notmuch
+/// transaction, returning updated tags & query matches for every thread.
+pub fn tag_threads(
+    thread_ids: &[String],
+    add: &[String],
+    remove: &[String],
+    queries: &[String],
+) -> Result<BatchTagUpdate> {
+    let db = open_rw()?;
+    let mut ops: Vec<TagOp<'_>> = Vec::new();
+    for tid in thread_ids {
+        let q = db
+            .create_query(&format!("thread:{tid}"))
+            .map_err(|e| anyhow!("invalid thread query {tid}: {e}"))?;
+        for msg in q
+            .search_messages()
+            .map_err(|e| anyhow!("failed to search thread {tid}: {e}"))?
+        {
+            ops.push(TagOp { msg, add, remove });
+        }
+    }
+    let changes = apply_tag_ops(&db, &ops)?;
+    let mut updates = Vec::with_capacity(thread_ids.len());
+    for tid in thread_ids {
+        updates.push(read_back_thread_tags(&db, tid, Vec::new(), queries)?);
+    }
+    Ok(BatchTagUpdate { updates, changes })
+}
+
+/// Add and/or remove tags on one or more messages inside `thread_id` in a
+/// single atomic notmuch transaction, and re-check `queries`.
+pub fn tag_messages(
     thread_id: &str,
-    message_id: &str,
+    message_ids: &[String],
     add: &[String],
     remove: &[String],
     queries: &[String],
 ) -> Result<TagUpdate> {
     let db = open_rw()?;
-    let msg = db
-        .find_message(message_id)
-        .map_err(|e| anyhow!("failed to find message {message_id}: {e}"))?
-        .with_context(|| format!("message not found: {message_id}"))?;
-    let ops = [TagOp { msg, add, remove }];
+    let mut ops = Vec::with_capacity(message_ids.len());
+    for message_id in message_ids {
+        let msg = db
+            .find_message(message_id)
+            .map_err(|e| anyhow!("failed to find message {message_id}: {e}"))?
+            .with_context(|| format!("message not found: {message_id}"))?;
+        ops.push(TagOp { msg, add, remove });
+    }
     let changes = apply_tag_ops(&db, &ops)?;
     read_back_thread_tags(&db, thread_id, changes, queries)
 }
 
-/// Revert an earlier set of `TagChange`s (removes what was added, re-adds what
-/// was removed) inside a single atomic section, and re-check `queries`.
-pub fn undo_tags(
-    thread_id: &str,
+/// Revert an earlier set of `TagChange`s across one or more threads inside a
+/// single atomic section, and re-check `queries` for every affected thread.
+pub fn undo_batch(
+    thread_ids: &[String],
     changes: &[TagChange],
     queries: &[String],
-) -> Result<TagUpdate> {
+) -> Result<BatchTagUpdate> {
     let db = open_rw()?;
     let mut ops = Vec::with_capacity(changes.len());
     for change in changes {
@@ -491,7 +531,14 @@ pub fn undo_tags(
         });
     }
     let undone = apply_tag_ops(&db, &ops)?;
-    read_back_thread_tags(&db, thread_id, undone, queries)
+    let mut updates = Vec::with_capacity(thread_ids.len());
+    for tid in thread_ids {
+        updates.push(read_back_thread_tags(&db, tid, Vec::new(), queries)?);
+    }
+    Ok(BatchTagUpdate {
+        updates,
+        changes: undone,
+    })
 }
 
 /// Return every tag in the notmuch database, sorted (for tag prompt suggestions).

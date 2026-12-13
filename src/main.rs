@@ -31,7 +31,7 @@ use keymap::{
     ToggleSidebar, UndoTag, ZoomIn, ZoomOut, ZoomReset,
 };
 use mail::{ParsedEmail, load_email, sample_email};
-use notmuch_db::{TagChange, TagUpdate, parse_tag_ops};
+use notmuch_db::{BatchTagUpdate, TagChange, TagUpdate, parse_tag_ops};
 use sidebar::{SidebarEvent, SidebarMenuTarget, SidebarView};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -455,47 +455,56 @@ const MAX_UNDO_HISTORY: usize = 50;
 #[derive(Clone, Debug)]
 struct UndoEntry {
     label: String,
-    thread_id: String,
+    thread_ids: Vec<String>,
     changes: Vec<TagChange>,
 }
 
 #[derive(Clone, Debug)]
 enum TagTarget {
-    Thread {
-        thread_id: String,
-        subject: String,
+    Threads {
+        thread_ids: Vec<String>,
+        title: String,
+        subtitle: String,
         current_tags: Vec<String>,
     },
-    Message {
+    Messages {
         thread_id: String,
-        message_id: String,
-        from: String,
+        message_ids: Vec<String>,
+        title: String,
+        subtitle: String,
         current_tags: Vec<String>,
     },
 }
 
 impl TagTarget {
-    fn title(&self) -> &'static str {
+    fn title(&self) -> &str {
         match self {
-            TagTarget::Thread { .. } => "Edit Thread Tags",
-            TagTarget::Message { .. } => "Edit Message Tags",
+            TagTarget::Threads { title, .. } | TagTarget::Messages { title, .. } => title,
         }
     }
 
     fn subtitle(&self) -> &str {
         match self {
-            TagTarget::Thread { subject, .. } => subject,
-            TagTarget::Message { from, .. } => from,
+            TagTarget::Threads { subtitle, .. } | TagTarget::Messages { subtitle, .. } => subtitle,
         }
     }
 
     fn current_tags(&self) -> &[String] {
         match self {
-            TagTarget::Thread { current_tags, .. } | TagTarget::Message { current_tags, .. } => {
+            TagTarget::Threads { current_tags, .. } | TagTarget::Messages { current_tags, .. } => {
                 current_tags
             }
         }
     }
+}
+
+struct BulkConfirmState {
+    thread_ids: Vec<String>,
+    add: Vec<String>,
+    remove: Vec<String>,
+    label: String,
+    prompt: String,
+    is_danger: bool,
 }
 
 struct TagPromptState {
@@ -613,6 +622,8 @@ struct AppView {
     undo_confirm_focus: FocusHandle,
     delete_confirm_target: Option<String>,
     delete_confirm_focus: FocusHandle,
+    bulk_confirm: Option<BulkConfirmState>,
+    bulk_confirm_focus: FocusHandle,
     context_menu: Option<ContextMenuState>,
     tag_prompt: Option<TagPromptState>,
     search_editor: Option<SearchEditorState>,
@@ -693,6 +704,8 @@ impl AppView {
             undo_confirm_focus: cx.focus_handle(),
             delete_confirm_target: None,
             delete_confirm_focus: cx.focus_handle(),
+            bulk_confirm: None,
+            bulk_confirm_focus: cx.focus_handle(),
             context_menu: None,
             tag_prompt: None,
             search_editor: None,
@@ -791,29 +804,47 @@ impl AppView {
                     this.sidebar.update(cx, |s, cx| s.refresh_counts(cx));
                     cx.notify();
                 }
-                ThreadListEvent::MutateThreadTags {
-                    thread_id,
+                ThreadListEvent::MutateThreadsTags {
+                    thread_ids,
                     add,
                     remove,
                     label,
+                    confirm,
                 } => {
-                    this.run_thread_tag_mutation(
-                        thread_id.clone(),
-                        add.clone(),
-                        remove.clone(),
-                        label.clone(),
-                        cx,
-                    );
+                    if let Some((prompt, is_danger)) = confirm {
+                        this.open_bulk_confirm(
+                            BulkConfirmState {
+                                thread_ids: thread_ids.clone(),
+                                add: add.clone(),
+                                remove: remove.clone(),
+                                label: label.clone(),
+                                prompt: prompt.clone(),
+                                is_danger: *is_danger,
+                            },
+                            window,
+                            cx,
+                        );
+                    } else {
+                        this.run_threads_tag_mutation(
+                            thread_ids.clone(),
+                            add.clone(),
+                            remove.clone(),
+                            label.clone(),
+                            cx,
+                        );
+                    }
                 }
-                ThreadListEvent::PromptThreadTags {
-                    thread_id,
-                    subject,
+                ThreadListEvent::PromptThreadsTags {
+                    thread_ids,
+                    title,
+                    subtitle,
                     current_tags,
                 } => {
                     this.open_tag_prompt(
-                        TagTarget::Thread {
-                            thread_id: thread_id.clone(),
-                            subject: subject.clone(),
+                        TagTarget::Threads {
+                            thread_ids: thread_ids.clone(),
+                            title: title.clone(),
+                            subtitle: subtitle.clone(),
                             current_tags: current_tags.clone(),
                         },
                         window,
@@ -962,16 +993,35 @@ impl AppView {
         feedback: TagFeedback,
         cx: &mut Context<Self>,
     ) {
+        let batch = result.map(|update| {
+            let changes = update.changes.clone();
+            BatchTagUpdate {
+                updates: vec![update],
+                changes,
+            }
+        });
+        self.apply_batch_tag_update_result(batch, label, feedback, cx);
+    }
+
+    fn apply_batch_tag_update_result(
+        &mut self,
+        result: anyhow::Result<BatchTagUpdate>,
+        label: String,
+        feedback: TagFeedback,
+        cx: &mut Context<Self>,
+    ) {
         match result {
-            Ok(update) => {
+            Ok(batch) => {
                 // Propagate live tag updates to EVERY open search tab and matching thread tab.
-                for tab in &self.tabs {
-                    match &tab.kind {
-                        TabKind::Search { view, .. } => {
-                            view.update(cx, |list, cx| list.apply_tag_update(&update, cx));
-                        }
-                        TabKind::Thread { view, .. } => {
-                            view.update(cx, |t, cx| t.apply_tag_update(&update, cx));
+                for update in &batch.updates {
+                    for tab in &self.tabs {
+                        match &tab.kind {
+                            TabKind::Search { view, .. } => {
+                                view.update(cx, |list, cx| list.apply_tag_update(update, cx));
+                            }
+                            TabKind::Thread { view, .. } => {
+                                view.update(cx, |t, cx| t.apply_tag_update(update, cx));
+                            }
                         }
                     }
                 }
@@ -979,13 +1029,15 @@ impl AppView {
                 match feedback {
                     TagFeedback::Silent => {}
                     TagFeedback::RecordUndo => {
-                        if update.changes.is_empty() {
+                        if batch.changes.is_empty() {
                             self.show_toast(format!("{label} (no change)"), false, cx);
                         } else {
+                            let thread_ids =
+                                batch.updates.into_iter().map(|u| u.thread_id).collect();
                             self.undo_stack.push(UndoEntry {
                                 label: label.clone(),
-                                thread_id: update.thread_id,
-                                changes: update.changes,
+                                thread_ids,
+                                changes: batch.changes,
                             });
                             if self.undo_stack.len() > MAX_UNDO_HISTORY {
                                 self.undo_stack.remove(0);
@@ -994,7 +1046,7 @@ impl AppView {
                         }
                     }
                     TagFeedback::Undone => {
-                        if update.changes.is_empty() {
+                        if batch.changes.is_empty() {
                             self.show_toast(format!("{label} (no change)"), false, cx);
                         } else {
                             self.show_toast(format!("Undone: {label}"), false, cx);
@@ -1066,14 +1118,52 @@ impl AppView {
         label: String,
         cx: &mut Context<Self>,
     ) {
-        if add.is_empty() && remove.is_empty() {
+        self.run_threads_tag_mutation(vec![thread_id], add, remove, label, cx);
+    }
+
+    fn run_threads_tag_mutation(
+        &mut self,
+        thread_ids: Vec<String>,
+        add: Vec<String>,
+        remove: Vec<String>,
+        label: String,
+        cx: &mut Context<Self>,
+    ) {
+        if thread_ids.is_empty() || (add.is_empty() && remove.is_empty()) {
             return;
         }
         let queries = self.active_search_queries();
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move { notmuch_db::tag_thread(&thread_id, &add, &remove, &queries) })
+                .spawn(async move { notmuch_db::tag_threads(&thread_ids, &add, &remove, &queries) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.apply_batch_tag_update_result(res, label, TagFeedback::RecordUndo, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn run_messages_tag_mutation(
+        &mut self,
+        thread_id: String,
+        message_ids: Vec<String>,
+        add: Vec<String>,
+        remove: Vec<String>,
+        label: String,
+        cx: &mut Context<Self>,
+    ) {
+        if message_ids.is_empty() || (add.is_empty() && remove.is_empty()) {
+            return;
+        }
+        let queries = self.active_search_queries();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    notmuch_db::tag_messages(&thread_id, &message_ids, &add, &remove, &queries)
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.apply_tag_update_result(res, label, TagFeedback::RecordUndo, cx);
@@ -1082,31 +1172,43 @@ impl AppView {
         .detach();
     }
 
-    fn run_message_tag_mutation(
+    fn open_bulk_confirm(
         &mut self,
-        thread_id: String,
-        message_id: String,
-        add: Vec<String>,
-        remove: Vec<String>,
-        label: String,
+        state: BulkConfirmState,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if add.is_empty() && remove.is_empty() {
-            return;
+        self.help_open = false;
+        self.undo_confirm_open = false;
+        self.tag_prompt = None;
+        self.search_editor = None;
+        self.context_menu = None;
+        self.delete_confirm_target = None;
+        self.bulk_confirm = Some(state);
+        window.focus(&self.bulk_confirm_focus, cx);
+        cx.notify();
+    }
+
+    fn close_bulk_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.bulk_confirm.take().is_some() {
+            self.restore_focus(window, cx);
+            cx.notify();
         }
-        let queries = self.active_search_queries();
-        cx.spawn(async move |this, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move {
-                    notmuch_db::tag_message(&thread_id, &message_id, &add, &remove, &queries)
-                })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.apply_tag_update_result(res, label, TagFeedback::RecordUndo, cx);
-            });
-        })
-        .detach();
+    }
+
+    fn confirm_bulk_mutation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.bulk_confirm.take() else {
+            return;
+        };
+        self.restore_focus(window, cx);
+        self.run_threads_tag_mutation(
+            state.thread_ids,
+            state.add,
+            state.remove,
+            state.label,
+            cx,
+        );
+        cx.notify();
     }
 
     fn request_undo_last_tag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1119,6 +1221,7 @@ impl AppView {
         self.search_editor = None;
         self.context_menu = None;
         self.delete_confirm_target = None;
+        self.bulk_confirm = None;
         self.undo_confirm_open = true;
         window.focus(&self.undo_confirm_focus, cx);
         cx.notify();
@@ -1141,16 +1244,16 @@ impl AppView {
             return;
         };
         let label = entry.label;
-        let thread_id = entry.thread_id;
+        let thread_ids = entry.thread_ids;
         let changes = entry.changes;
         let queries = self.active_search_queries();
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move { notmuch_db::undo_tags(&thread_id, &changes, &queries) })
+                .spawn(async move { notmuch_db::undo_batch(&thread_ids, &changes, &queries) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.apply_tag_update_result(res, label, TagFeedback::Undone, cx);
+                this.apply_batch_tag_update_result(res, label, TagFeedback::Undone, cx);
             });
         })
         .detach();
@@ -1163,6 +1266,7 @@ impl AppView {
         self.search_editor = None;
         self.context_menu = None;
         self.delete_confirm_target = None;
+        self.bulk_confirm = None;
         let input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("+add -remove (Enter to apply, Esc to cancel)")
         });
@@ -1244,17 +1348,46 @@ impl AppView {
             cx.notify();
             return;
         }
-        let label = format_tag_label(&add, &remove);
+        let base_label = format_tag_label(&add, &remove);
         match prompt.target {
-            TagTarget::Thread { thread_id, .. } => {
-                self.run_thread_tag_mutation(thread_id, add, remove, label, cx);
+            TagTarget::Threads { thread_ids, .. } => {
+                let n = thread_ids.len();
+                let label = if n > 1 {
+                    format!("{base_label} ({n} threads)")
+                } else {
+                    base_label.clone()
+                };
+                let adds_destructive =
+                    add.iter().any(|t| t == "deleted" || t == "spam");
+                if n >= 500 || (n > 1 && adds_destructive) {
+                    self.open_bulk_confirm(
+                        BulkConfirmState {
+                            thread_ids,
+                            add,
+                            remove,
+                            label,
+                            prompt: format!("Apply `{base_label}` to {n} threads?"),
+                            is_danger: adds_destructive,
+                        },
+                        window,
+                        cx,
+                    );
+                } else {
+                    self.run_threads_tag_mutation(thread_ids, add, remove, label, cx);
+                }
             }
-            TagTarget::Message {
+            TagTarget::Messages {
                 thread_id,
-                message_id,
+                message_ids,
                 ..
             } => {
-                self.run_message_tag_mutation(thread_id, message_id, add, remove, label, cx);
+                let n = message_ids.len();
+                let label = if n > 1 {
+                    format!("{base_label} ({n} messages)")
+                } else {
+                    base_label
+                };
+                self.run_messages_tag_mutation(thread_id, message_ids, add, remove, label, cx);
             }
         }
         cx.notify();
@@ -1299,33 +1432,35 @@ impl AppView {
                         cx,
                     );
                 }
-                ThreadViewEvent::MutateMessageTags {
+                ThreadViewEvent::MutateMessagesTags {
                     thread_id,
-                    message_id,
+                    message_ids,
                     add,
                     remove,
                     label,
                 } => {
-                    this.run_message_tag_mutation(
+                    this.run_messages_tag_mutation(
                         thread_id.clone(),
-                        message_id.clone(),
+                        message_ids.clone(),
                         add.clone(),
                         remove.clone(),
                         label.clone(),
                         cx,
                     );
                 }
-                ThreadViewEvent::PromptMessageTags {
+                ThreadViewEvent::PromptMessagesTags {
                     thread_id,
-                    message_id,
-                    from,
+                    message_ids,
+                    title,
+                    subtitle,
                     current_tags,
                 } => {
                     this.open_tag_prompt(
-                        TagTarget::Message {
+                        TagTarget::Messages {
                             thread_id: thread_id.clone(),
-                            message_id: message_id.clone(),
-                            from: from.clone(),
+                            message_ids: message_ids.clone(),
+                            title: title.clone(),
+                            subtitle: subtitle.clone(),
                             current_tags: current_tags.clone(),
                         },
                         window,
@@ -1425,6 +1560,7 @@ impl AppView {
         self.search_editor = None;
         self.context_menu = None;
         self.delete_confirm_target = None;
+        self.bulk_confirm = None;
         self.help_open = true;
         window.focus(&self.help_focus, cx);
         cx.notify();
@@ -1469,6 +1605,7 @@ impl AppView {
         self.tag_prompt = None;
         self.context_menu = None;
         self.delete_confirm_target = None;
+        self.bulk_confirm = None;
 
         let name_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -1716,6 +1853,7 @@ impl AppView {
         self.tag_prompt = None;
         self.search_editor = None;
         self.context_menu = None;
+        self.bulk_confirm = None;
         self.delete_confirm_target = Some(name);
         window.focus(&self.delete_confirm_focus, cx);
         cx.notify();
@@ -1749,6 +1887,7 @@ impl AppView {
         self.tag_prompt = None;
         self.search_editor = None;
         self.delete_confirm_target = None;
+        self.bulk_confirm = None;
 
         let sidebar_toggle_item = ContextMenuEntry::Item {
             icon: if collapsed {
@@ -2608,7 +2747,7 @@ impl AppView {
                                 div()
                                     .text_base()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(prompt.target.title()),
+                                    .child(prompt.target.title().to_string()),
                             )
                             .child(
                                 div()
@@ -3255,6 +3394,133 @@ impl AppView {
                     ),
             )
     }
+    fn render_bulk_confirm_overlay(
+        &self,
+        confirm: &BulkConfirmState,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let diff_summary = format_tag_label(&confirm.add, &confirm.remove);
+        let icon_name = if confirm.add.iter().any(|t| t == "deleted") {
+            "trash"
+        } else if confirm.add.iter().any(|t| t == "spam") {
+            "octagon-alert"
+        } else {
+            "tag"
+        };
+        let icon_color = if confirm.is_danger {
+            theme.danger
+        } else {
+            theme.primary
+        };
+        let confirm_btn = {
+            let btn = Button::new("bulk-confirm-ok")
+                .small()
+                .label("Apply (Enter / y)");
+            let btn = if confirm.is_danger {
+                btn.danger()
+            } else {
+                btn.primary()
+            };
+            btn.on_click(cx.listener(|this, _, window, cx| {
+                this.confirm_bulk_mutation(window, cx);
+            }))
+        };
+
+        div()
+            .id("bulk-confirm-backdrop")
+            .track_focus(&self.bulk_confirm_focus)
+            .key_context("ConfirmBulk")
+            .on_action(cx.listener(|this, _: &ConfirmOverlay, window, cx| {
+                this.confirm_bulk_mutation(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &DismissOverlay, window, cx| {
+                this.close_bulk_confirm(window, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.close_bulk_confirm(window, cx);
+                }),
+            )
+            .absolute()
+            .inset_0()
+            .bg(rgba(0x00000088))
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_6()
+            .child(
+                div()
+                    .id("bulk-confirm-card")
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .w(rems(26.0))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .p_5()
+                    .rounded_lg()
+                    .bg(theme.background)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(lucide_icon(icon_name).size_4().text_color(icon_color))
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(FontWeight::BOLD)
+                                    .child("Confirm bulk action"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .p_3()
+                            .rounded_md()
+                            .bg(theme.secondary)
+                            .text_xs()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.foreground)
+                                    .child(confirm.prompt.clone()),
+                            )
+                            .when(!diff_summary.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .text_color(theme.muted_foreground)
+                                        .child(format!("Tag changes: {diff_summary} (u to undo)")),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                Button::new("bulk-confirm-cancel")
+                                    .small()
+                                    .outline()
+                                    .label("Cancel (Esc / n)")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.close_bulk_confirm(window, cx);
+                                    })),
+                            )
+                            .child(confirm_btn),
+                    ),
+            )
+    }
 }
 
 fn format_tag_label(add: &[String], remove: &[String]) -> String {
@@ -3439,6 +3705,8 @@ impl Render for AppView {
 
         if let Some(menu) = &self.context_menu {
             container = container.child(self.render_context_menu_overlay(menu, window, cx));
+        } else if let Some(confirm) = &self.bulk_confirm {
+            container = container.child(self.render_bulk_confirm_overlay(confirm, cx));
         } else if let Some(name) = &self.delete_confirm_target {
             container = container.child(self.render_delete_confirm_overlay(name, cx));
         } else if self.undo_confirm_open {

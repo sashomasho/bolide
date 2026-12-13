@@ -14,10 +14,11 @@ use crate::config::{
 };
 use crate::icons::{lucide_icon, tag_icon_tooltip};
 use crate::keymap::{
-    ListArchive, ListBottom, ListDelete, ListDown, ListEditTags, ListHalfPageDown, ListHalfPageUp,
-    ListNextUnread, ListOpen, ListPageDown, ListPageUp, ListPrevUnread, ListRefresh, ListSearch,
-    ListSender, ListSpam, ListToggleFlag, ListToggleUnread, ListTop, ListUp, QueryEscape,
-    SaveCurrentSearch, UndoTag, ZoomReset,
+    ListArchive, ListBottom, ListClearMarks, ListDelete, ListDown, ListEditTags, ListHalfPageDown,
+    ListHalfPageUp, ListMarkAll, ListNextUnread, ListOpen, ListPageDown, ListPageUp,
+    ListPrevUnread, ListRefresh, ListSearch, ListSender, ListSpam, ListToggleFlag, ListToggleMark,
+    ListToggleUnread, ListTop, ListUp, ListVisual, QueryEscape, SaveCurrentSearch, UndoTag,
+    ZoomReset,
 };
 use crate::notmuch_db::{SearchEvent, TagUpdate, ThreadRow, spawn_search};
 use crate::zoom::AppZoom;
@@ -34,6 +35,9 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 
+/// Minimum batch size that always prompts for confirmation before mutating.
+const BULK_CONFIRM_THRESHOLD: usize = 500;
+
 /// Events emitted from `ThreadListView` to `AppView`.
 #[derive(Clone, Debug)]
 pub enum ThreadListEvent {
@@ -43,15 +47,18 @@ pub enum ThreadListEvent {
     QueryChanged {
         query: String,
     },
-    MutateThreadTags {
-        thread_id: String,
+    MutateThreadsTags {
+        thread_ids: Vec<String>,
         add: Vec<String>,
         remove: Vec<String>,
         label: String,
+        /// Optional `(prompt, is_danger)` confirmation dialog before running.
+        confirm: Option<(String, bool)>,
     },
-    PromptThreadTags {
-        thread_id: String,
-        subject: String,
+    PromptThreadsTags {
+        thread_ids: Vec<String>,
+        title: String,
+        subtitle: String,
         current_tags: Vec<String>,
     },
     SearchSender {
@@ -129,6 +136,10 @@ pub struct ThreadListView {
     /// Thread IDs that no longer match `active_query` after a tag mutation;
     /// kept visible (dimmed) until the next search or refresh (`$` / `r`).
     stale_threads: HashSet<String>,
+    /// Thread IDs explicitly marked for bulk actions (`t`, `T`, `v`, Ctrl/Shift+Click).
+    marked: HashSet<String>,
+    /// Active visual range selection `(anchor_index, base_marked_before_visual)`.
+    visual: Option<(usize, HashSet<String>)>,
     selected_index: usize,
     scroll_handle: UniformListScrollHandle,
     search_generation: Arc<AtomicU64>,
@@ -174,6 +185,8 @@ impl ThreadListView {
             active_query: initial_query.clone(),
             threads: Vec::new(),
             stale_threads: HashSet::new(),
+            marked: HashSet::new(),
+            visual: None,
             selected_index: 0,
             scroll_handle: UniformListScrollHandle::new(),
             search_generation: Arc::new(AtomicU64::new(0)),
@@ -205,6 +218,8 @@ impl ThreadListView {
         });
         self.threads.clear();
         self.stale_threads.clear();
+        self.marked.clear();
+        self.visual = None;
         self.selected_index = 0;
         self.status = SearchStatus::Searching { loaded: 0 };
         self.scroll_handle.scroll_to_item(0, ScrollStrategy::Top);
@@ -309,9 +324,103 @@ impl ThreadListView {
         }
         let clamped = index.min(self.threads.len() - 1);
         self.selected_index = clamped;
+        if let Some((anchor, base)) = self.visual.clone() {
+            self.mark_range(anchor, clamped, &base);
+        }
         self.scroll_handle
             .scroll_to_item(clamped, ScrollStrategy::Nearest);
         cx.notify();
+    }
+
+    fn clear_marks(&mut self, cx: &mut Context<Self>) {
+        if !self.marked.is_empty() || self.visual.is_some() {
+            self.marked.clear();
+            self.visual = None;
+            cx.notify();
+        }
+    }
+
+    fn escape_marks(&mut self, cx: &mut Context<Self>) {
+        if self.visual.take().is_some() {
+            cx.notify();
+        } else if !self.marked.is_empty() {
+            self.marked.clear();
+            cx.notify();
+        }
+    }
+
+    fn mark_range(&mut self, a: usize, b: usize, base: &HashSet<String>) {
+        if self.threads.is_empty() {
+            return;
+        }
+        let mut next = base.clone();
+        let lo = a.min(b).min(self.threads.len() - 1);
+        let hi = a.max(b).min(self.threads.len() - 1);
+        for row in &self.threads[lo..=hi] {
+            next.insert(row.id.clone());
+        }
+        self.marked = next;
+    }
+
+    fn toggle_mark_at(&mut self, index: usize, advance: bool, cx: &mut Context<Self>) {
+        let Some(row) = self.threads.get(index) else {
+            return;
+        };
+        self.visual = None;
+        let id = row.id.clone();
+        if !self.marked.remove(&id) {
+            self.marked.insert(id);
+        }
+        if advance && index + 1 < self.threads.len() {
+            self.select_index(index + 1, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn toggle_mark_all(&mut self, cx: &mut Context<Self>) {
+        self.visual = None;
+        if self.threads.is_empty() {
+            return;
+        }
+        let all_marked = self.threads.iter().all(|r| self.marked.contains(&r.id));
+        if all_marked {
+            self.marked.clear();
+        } else {
+            self.marked = self.threads.iter().map(|r| r.id.clone()).collect();
+        }
+        cx.notify();
+    }
+
+    fn toggle_visual(&mut self, cx: &mut Context<Self>) {
+        if self.threads.is_empty() {
+            return;
+        }
+        if self.visual.take().is_some() {
+            cx.notify();
+            return;
+        }
+        let base = self.marked.clone();
+        let anchor = self.selected_index.min(self.threads.len() - 1);
+        self.mark_range(anchor, anchor, &base);
+        self.visual = Some((anchor, base));
+        cx.notify();
+    }
+
+    /// Active targets for tag actions: all marked threads in list order when
+    /// any are marked, otherwise the currently focused thread.
+    fn target_rows(&self) -> Vec<&ThreadRow> {
+        if !self.marked.is_empty() {
+            let rows: Vec<&ThreadRow> = self
+                .threads
+                .iter()
+                .filter(|r| self.marked.contains(&r.id))
+                .collect();
+            if !rows.is_empty() {
+                return rows;
+            }
+        }
+        self.threads.get(self.selected_index).into_iter().collect()
     }
 
     fn move_by(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -353,69 +462,130 @@ impl ThreadListView {
         }
     }
 
-    fn toggle_tag_on_selected(
+    fn toggle_tag_on_targets(
         &mut self,
         tag: &str,
         add_label: &str,
         remove_label: &str,
+        advance_on_remove: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(row) = self.threads.get(self.selected_index) else {
+        let targets = self.target_rows();
+        if targets.is_empty() {
             return;
-        };
-        let has_tag = row.tags.iter().any(|t| t == tag);
-        let (add, remove, label) = if has_tag {
-            (Vec::new(), vec![tag.to_string()], remove_label.to_string())
+        }
+        let bulk = !self.marked.is_empty();
+        let n = targets.len();
+        let any_has = targets.iter().any(|r| r.tags.iter().any(|t| t == tag));
+        let thread_ids: Vec<String> = targets.iter().map(|r| r.id.clone()).collect();
+        let (add, remove, base_label) = if any_has {
+            (Vec::new(), vec![tag.to_string()], remove_label)
         } else {
-            (vec![tag.to_string()], Vec::new(), add_label.to_string())
+            (vec![tag.to_string()], Vec::new(), add_label)
         };
-        cx.emit(ThreadListEvent::MutateThreadTags {
-            thread_id: row.id.clone(),
+        let label = if n > 1 {
+            format!("{base_label} ({n} threads)")
+        } else {
+            base_label.to_string()
+        };
+        let confirm = (n >= BULK_CONFIRM_THRESHOLD)
+            .then(|| (format!("{base_label} {n} threads?"), false));
+        let ended_visual = self.visual.take().is_some();
+        cx.emit(ThreadListEvent::MutateThreadsTags {
+            thread_ids,
             add,
             remove,
             label,
+            confirm,
         });
-    }
-
-    fn toggle_exclude_tag_on_selected(
-        &mut self,
-        tag: &str,
-        add_label: &str,
-        remove_label: &str,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(row) = self.threads.get(self.selected_index) else {
-            return;
-        };
-        let has_tag = row.tags.iter().any(|t| t == tag);
-        let (add, remove, label) = if has_tag {
-            (Vec::new(), vec![tag.to_string()], remove_label.to_string())
-        } else {
-            (
-                vec![tag.to_string()],
-                vec!["inbox".to_string()],
-                add_label.to_string(),
-            )
-        };
-        cx.emit(ThreadListEvent::MutateThreadTags {
-            thread_id: row.id.clone(),
-            add,
-            remove,
-            label,
-        });
-        if !has_tag {
+        if !bulk && any_has && advance_on_remove {
             self.move_by(1, cx);
+        } else if ended_visual {
+            cx.notify();
         }
     }
 
-    fn edit_tags_on_selected(&mut self, cx: &mut Context<Self>) {
-        let Some(row) = self.threads.get(self.selected_index) else {
+    fn toggle_exclude_tag_on_targets(
+        &mut self,
+        tag: &str,
+        add_label: &str,
+        remove_label: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let targets = self.target_rows();
+        if targets.is_empty() {
             return;
+        }
+        let bulk = !self.marked.is_empty();
+        let n = targets.len();
+        let all_have = targets.iter().all(|r| r.tags.iter().any(|t| t == tag));
+        let thread_ids: Vec<String> = targets.iter().map(|r| r.id.clone()).collect();
+        let (add, remove, base_label) = if all_have {
+            (Vec::new(), vec![tag.to_string()], remove_label)
+        } else {
+            (vec![tag.to_string()], vec!["inbox".to_string()], add_label)
         };
-        cx.emit(ThreadListEvent::PromptThreadTags {
-            thread_id: row.id.clone(),
-            subject: row.subject.clone(),
-            current_tags: row.tags.clone(),
+        let label = if n > 1 {
+            format!("{base_label} ({n} threads)")
+        } else {
+            base_label.to_string()
+        };
+        let confirm = if n > 1 {
+            let prompt = if all_have {
+                format!("{remove_label} on {n} threads?")
+            } else {
+                format!("{add_label} on {n} threads?")
+            };
+            Some((prompt, !all_have))
+        } else {
+            None
+        };
+        let ended_visual = self.visual.take().is_some();
+        cx.emit(ThreadListEvent::MutateThreadsTags {
+            thread_ids,
+            add,
+            remove,
+            label,
+            confirm,
+        });
+        if !bulk && !all_have {
+            self.move_by(1, cx);
+        } else if ended_visual {
+            cx.notify();
+        }
+    }
+
+    fn edit_tags_on_targets(&mut self, cx: &mut Context<Self>) {
+        let targets = self.target_rows();
+        if targets.is_empty() {
+            return;
+        }
+        let n = targets.len();
+        let thread_ids: Vec<String> = targets.iter().map(|r| r.id.clone()).collect();
+        let mut tag_set: HashSet<String> = HashSet::new();
+        for row in &targets {
+            for t in &row.tags {
+                tag_set.insert(t.clone());
+            }
+        }
+        let mut current_tags: Vec<String> = tag_set.into_iter().collect();
+        current_tags.sort();
+        let (title, subtitle) = if n == 1 {
+            ("Edit thread tags".to_string(), targets[0].subject.clone())
+        } else {
+            (
+                format!("Edit tags ({n} threads)"),
+                format!("{n} marked threads"),
+            )
+        };
+        if self.visual.take().is_some() {
+            cx.notify();
+        }
+        cx.emit(ThreadListEvent::PromptThreadsTags {
+            thread_ids,
+            title,
+            subtitle,
+            current_tags,
         });
     }
 
@@ -437,26 +607,29 @@ impl ThreadListView {
         let active_bg = theme.list_active;
         let active_fg = theme.list_active_border;
 
-        let selected = self.threads.get(self.selected_index);
-        let has_sel = selected.is_some();
-        let in_inbox = selected.is_some_and(|r| r.tags.iter().any(|t| t == "inbox"));
-        let is_spam = selected.is_some_and(|r| r.tags.iter().any(|t| t == "spam"));
-        let is_deleted = selected.is_some_and(|r| r.tags.iter().any(|t| t == "deleted"));
-        let is_unread = selected.is_some_and(|r| r.unread);
-        let is_flagged = selected.is_some_and(|r| r.tags.iter().any(|t| t == "flagged"));
+        let primary = theme.primary;
+        let primary_fg = theme.primary_foreground;
+
+        let targets = self.target_rows();
+        let has_sel = !targets.is_empty();
+        let mark_count = self.marked.len();
+        let target_suffix = if mark_count > 1 {
+            format!(" ({mark_count} threads)")
+        } else {
+            String::new()
+        };
+        let in_inbox = targets.iter().any(|r| r.tags.iter().any(|t| t == "inbox"));
+        let is_spam = has_sel && targets.iter().all(|r| r.tags.iter().any(|t| t == "spam"));
+        let is_deleted = has_sel && targets.iter().all(|r| r.tags.iter().any(|t| t == "deleted"));
+        let is_unread = targets.iter().any(|r| r.unread);
+        let is_flagged = targets.iter().any(|r| r.tags.iter().any(|t| t == "flagged"));
 
         let tool_btn = |id: &'static str,
                         icon: &'static str,
-                        tip: &'static str,
+                        tip: String,
                         active: bool,
                         enabled: bool| {
-            let icon_color = if active {
-                active_fg
-            } else if enabled {
-                muted_fg
-            } else {
-                muted_fg
-            };
+            let icon_color = if active { active_fg } else { muted_fg };
             div()
                 .id(id)
                 .w_7()
@@ -478,7 +651,7 @@ impl ThreadListView {
                             s.bg(if active { active_bg } else { hover_bg })
                                 .text_color(if active { active_fg } else { fg })
                         })
-                        .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 })
                 .child(lucide_icon(icon).size_4().text_color(icon_color))
         };
@@ -491,21 +664,52 @@ impl ThreadListView {
             .items_center()
             .gap_0p5()
             .flex_shrink_0()
+            .when(mark_count > 0, |el| {
+                let clear_tip = format!(
+                    "Clear {mark_count} marked thread{} (Esc)",
+                    if mark_count == 1 { "" } else { "s" }
+                );
+                el.child(
+                    div()
+                        .id("tb-clear-marks")
+                        .h_6()
+                        .px_2()
+                        .rounded_full()
+                        .bg(primary)
+                        .text_color(primary_fg)
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .cursor_pointer()
+                        .hover(move |s| s.opacity(0.85))
+                        .tooltip(move |window, cx| Tooltip::new(clear_tip.clone()).build(window, cx))
+                        .on_click(cx.listener(|this, _, _, cx| this.clear_marks(cx)))
+                        .child(format!("{mark_count}"))
+                        .child(lucide_icon("x").size_3().text_color(primary_fg)),
+                )
+                .child(sep())
+            })
             .child(
                 tool_btn(
                     "tb-archive",
                     if in_inbox { "archive" } else { "inbox" },
-                    if in_inbox {
-                        "Archive thread (a)"
-                    } else {
-                        "Move to inbox (a)"
-                    },
+                    format!(
+                        "{}{target_suffix}",
+                        if in_inbox {
+                            "Archive (a)"
+                        } else {
+                            "Move to inbox (a)"
+                        }
+                    ),
                     false,
                     has_sel,
                 )
                 .when(has_sel, |el| {
                     el.on_click(cx.listener(|this, _, _, cx| {
-                        this.toggle_tag_on_selected("inbox", "Moved to inbox", "Archived", cx);
+                        this.toggle_tag_on_targets("inbox", "Moved to inbox", "Archived", true, cx);
                     }))
                 }),
             )
@@ -513,17 +717,20 @@ impl ThreadListView {
                 tool_btn(
                     "tb-spam",
                     "octagon-alert",
-                    if is_spam {
-                        "Not spam (S)"
-                    } else {
-                        "Mark spam (S)"
-                    },
+                    format!(
+                        "{}{target_suffix}",
+                        if is_spam {
+                            "Not spam (S)"
+                        } else {
+                            "Mark spam (S)"
+                        }
+                    ),
                     is_spam,
                     has_sel,
                 )
                 .when(has_sel, |el| {
                     el.on_click(cx.listener(|this, _, _, cx| {
-                        this.toggle_exclude_tag_on_selected(
+                        this.toggle_exclude_tag_on_targets(
                             "spam",
                             "Marked spam",
                             "Removed spam",
@@ -536,17 +743,20 @@ impl ThreadListView {
                 tool_btn(
                     "tb-delete",
                     "trash",
-                    if is_deleted {
-                        "Undelete (D)"
-                    } else {
-                        "Delete (D)"
-                    },
+                    format!(
+                        "{}{target_suffix}",
+                        if is_deleted {
+                            "Undelete (D)"
+                        } else {
+                            "Delete (D)"
+                        }
+                    ),
                     is_deleted,
                     has_sel,
                 )
                 .when(has_sel, |el| {
                     el.on_click(cx.listener(|this, _, _, cx| {
-                        this.toggle_exclude_tag_on_selected(
+                        this.toggle_exclude_tag_on_targets(
                             "deleted",
                             "Marked deleted",
                             "Undeleted",
@@ -560,17 +770,26 @@ impl ThreadListView {
                 tool_btn(
                     "tb-unread",
                     if is_unread { "mail-open" } else { "mail" },
-                    if is_unread {
-                        "Mark read (N)"
-                    } else {
-                        "Mark unread (N)"
-                    },
+                    format!(
+                        "{}{target_suffix}",
+                        if is_unread {
+                            "Mark read (N)"
+                        } else {
+                            "Mark unread (N)"
+                        }
+                    ),
                     is_unread,
                     has_sel,
                 )
                 .when(has_sel, |el| {
                     el.on_click(cx.listener(|this, _, _, cx| {
-                        this.toggle_tag_on_selected("unread", "Marked unread", "Marked read", cx);
+                        this.toggle_tag_on_targets(
+                            "unread",
+                            "Marked unread",
+                            "Marked read",
+                            false,
+                            cx,
+                        );
                     }))
                 }),
             )
@@ -578,48 +797,68 @@ impl ThreadListView {
                 tool_btn(
                     "tb-flag",
                     "star",
-                    if is_flagged {
-                        "Unflag (*)"
-                    } else {
-                        "Flag (*)"
-                    },
+                    format!(
+                        "{}{target_suffix}",
+                        if is_flagged {
+                            "Unflag (*)"
+                        } else {
+                            "Flag (*)"
+                        }
+                    ),
                     is_flagged,
                     has_sel,
                 )
                 .when(has_sel, |el| {
                     el.on_click(cx.listener(|this, _, _, cx| {
-                        this.toggle_tag_on_selected("flagged", "Flagged", "Unflagged", cx);
+                        this.toggle_tag_on_targets("flagged", "Flagged", "Unflagged", false, cx);
                     }))
                 }),
             )
             .child(
-                tool_btn("tb-tags", "tag", "Edit tags (l)", false, has_sel).when(has_sel, |el| {
+                tool_btn(
+                    "tb-tags",
+                    "tag",
+                    format!("Edit tags (l){target_suffix}"),
+                    false,
+                    has_sel,
+                )
+                .when(has_sel, |el| {
                     el.on_click(cx.listener(|this, _, _, cx| {
-                        this.edit_tags_on_selected(cx);
+                        this.edit_tags_on_targets(cx);
                     }))
                 }),
             )
             .child(sep())
             .child(
-                tool_btn("tb-refresh", "refresh-cw", "Refresh ($ / r)", false, true).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        let q = this.active_query.clone();
-                        this.start_search(q, cx);
-                    }),
-                ),
+                tool_btn(
+                    "tb-refresh",
+                    "refresh-cw",
+                    "Refresh ($ / r)".to_string(),
+                    false,
+                    true,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let q = this.active_query.clone();
+                    this.start_search(q, cx);
+                })),
             )
             .child(
-                tool_btn("tb-undo", "undo-2", "Undo last tag change (u)", false, true).on_click(
-                    |_, window, cx| {
-                        window.dispatch_action(Box::new(UndoTag), cx);
-                    },
-                ),
+                tool_btn(
+                    "tb-undo",
+                    "undo-2",
+                    "Undo last tag change (u)".to_string(),
+                    false,
+                    true,
+                )
+                .on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(UndoTag), cx);
+                }),
             )
             .child(
                 tool_btn(
                     "tb-save-search",
                     "bookmark-plus",
-                    "Save current search (W)",
+                    "Save current search (W)".to_string(),
                     false,
                     true,
                 )
@@ -659,6 +898,8 @@ impl ThreadListView {
         row: &ThreadRow,
         ix: usize,
         selected: bool,
+        marked: bool,
+        any_marked: bool,
         stale: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -666,6 +907,8 @@ impl ThreadListView {
         let gone = row.tags.iter().any(|t| t == "deleted" || t == "spam");
         let row_bg = if selected {
             theme.list_active
+        } else if marked {
+            theme.primary.opacity(0.14)
         } else if ix % 2 == 1 {
             theme.list_even
         } else {
@@ -673,6 +916,8 @@ impl ThreadListView {
         };
         let hover_bg = if selected {
             theme.list_active
+        } else if marked {
+            theme.primary.opacity(0.22)
         } else {
             theme.list_hover
         };
@@ -825,6 +1070,40 @@ impl ThreadListView {
             None
         };
 
+        let mark_box = any_marked.then(|| {
+            div()
+                .id(("row-mark-box", ix))
+                .w_4()
+                .h_4()
+                .flex_shrink_0()
+                .rounded_sm()
+                .border_1()
+                .border_color(if marked { theme.primary } else { theme.border })
+                .bg(if marked {
+                    theme.primary
+                } else {
+                    transparent_black()
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        window.focus(&this.focus_handle, cx);
+                        this.toggle_mark_at(ix, false, cx);
+                    }),
+                )
+                .when(marked, |el| {
+                    el.child(
+                        lucide_icon("check")
+                            .size_3()
+                            .text_color(theme.primary_foreground),
+                    )
+                })
+        });
+
         // Dim the row's contents (keeping the selection highlight/left bar crisp)
         // when the thread no longer matches the active query.
         let content = div()
@@ -836,6 +1115,7 @@ impl ThreadListView {
             .gap_3()
             .font_weight(weight)
             .when(stale || gone, |el| el.opacity(if gone { 0.45 } else { 0.4 }))
+            .when_some(mark_box, |el, box_el| el.child(box_el))
             .child(date_cell)
             .child(
                 div()
@@ -893,8 +1173,12 @@ impl ThreadListView {
             .when(row_separators, |el| {
                 el.border_b_1().border_color(theme.border.opacity(0.45))
             })
-            .when(selected, |el| {
-                el.border_l_2().border_color(theme.list_active_border)
+            .when(selected || marked, |el| {
+                el.border_l_2().border_color(if selected {
+                    theme.list_active_border
+                } else {
+                    theme.primary
+                })
             })
             .hover(move |s| s.bg(hover_bg))
             .cursor_pointer()
@@ -903,9 +1187,21 @@ impl ThreadListView {
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     window.focus(&this.focus_handle, cx);
-                    this.select_index(ix, cx);
-                    if event.click_count >= 2 {
-                        this.open_thread_at(ix, cx);
+                    if event.modifiers.control || event.modifiers.platform {
+                        this.visual = None;
+                        this.toggle_mark_at(ix, false, cx);
+                        this.select_index(ix, cx);
+                    } else if event.modifiers.shift {
+                        let anchor = this.selected_index;
+                        let base = this.marked.clone();
+                        this.visual = None;
+                        this.mark_range(anchor, ix, &base);
+                        this.select_index(ix, cx);
+                    } else {
+                        this.select_index(ix, cx);
+                        if event.click_count >= 2 {
+                            this.open_thread_at(ix, cx);
+                        }
                     }
                 }),
             )
@@ -1053,6 +1349,17 @@ impl ThreadListView {
             SearchStatus::Error(msg) => (format!("Error: {msg}"), true),
         };
 
+        let mark_count = self.marked.len();
+        let mark_badge = if self.visual.is_some() {
+            Some(format!(
+                "-- VISUAL -- {mark_count} marked (Esc ends range)"
+            ))
+        } else if mark_count > 0 {
+            Some(format!("{mark_count} marked (Esc clears)"))
+        } else {
+            None
+        };
+
         div()
             .flex()
             .flex_row()
@@ -1069,13 +1376,33 @@ impl ThreadListView {
                 div()
                     .min_w_0()
                     .flex_1()
-                    .truncate()
-                    .text_color(if is_error {
-                        theme.danger
-                    } else {
-                        theme.muted_foreground
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .overflow_hidden()
+                    .when_some(mark_badge, |el, badge| {
+                        el.child(
+                            div()
+                                .flex_shrink_0()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.primary)
+                                .child(badge),
+                        )
+                        .child(div().flex_shrink_0().text_color(theme.muted_foreground).child("·"))
                     })
-                    .child(status_text),
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .truncate()
+                            .text_color(if is_error {
+                                theme.danger
+                            } else {
+                                theme.muted_foreground
+                            })
+                            .child(status_text),
+                    ),
             )
             .child(
                 div()
@@ -1102,7 +1429,7 @@ impl ThreadListView {
                     .child(
                         div()
                             .text_color(theme.muted_foreground)
-                            .child("/ query · j/k move · a archive · D del · N unread · * flag · l tags · u undo · ? help"),
+                            .child("/ query · t/v mark · a archive · D del · N unread · * flag · l tags · u undo · ? help"),
                     ),
             )
     }
@@ -1117,9 +1444,10 @@ impl Render for ThreadListView {
         let cfg = AppConfig::global(cx);
         let date_rem = cfg.date_width_px as f32 / 16.0;
         let authors_rem = cfg.authors_width_px as f32 / 16.0;
+        let mark_offset_rem = if self.marked.is_empty() { 0.0 } else { 1.75 };
         // Centered in each `gap_3()` (0.75rem) between columns after `.px_3()` (0.75rem).
-        let date_handle_rem = 0.75 + date_rem + 0.375;
-        let authors_handle_rem = 0.75 + date_rem + 0.75 + authors_rem + 0.375;
+        let date_handle_rem = 0.75 + mark_offset_rem + date_rem + 0.375;
+        let authors_handle_rem = 0.75 + mark_offset_rem + date_rem + 0.75 + authors_rem + 0.375;
         let show_handles = count > 0;
 
         let body: AnyElement = if count == 0 {
@@ -1146,11 +1474,13 @@ impl Render for ThreadListView {
                 count,
                 cx.processor(|this, range: std::ops::Range<usize>, _window, cx| {
                     let selected = this.selected_index;
+                    let any_marked = !this.marked.is_empty();
                     range
                         .filter_map(|ix| {
                             this.threads.get(ix).cloned().map(|row| {
+                                let marked = this.marked.contains(&row.id);
                                 let stale = this.stale_threads.contains(&row.id);
-                                Self::render_row(&row, ix, ix == selected, stale, cx)
+                                Self::render_row(&row, ix, ix == selected, marked, any_marked, stale, cx)
                             })
                         })
                         .collect()
@@ -1232,11 +1562,23 @@ impl Render for ThreadListView {
                         let q = this.active_query.clone();
                         this.start_search(q, cx);
                     }))
+                    .on_action(cx.listener(|this, _: &ListToggleMark, _, cx| {
+                        this.toggle_mark_at(this.selected_index, true, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &ListMarkAll, _, cx| {
+                        this.toggle_mark_all(cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &ListVisual, _, cx| {
+                        this.toggle_visual(cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &ListClearMarks, _, cx| {
+                        this.escape_marks(cx);
+                    }))
                     .on_action(cx.listener(|this, _: &ListArchive, _, cx| {
-                        this.toggle_tag_on_selected("inbox", "Moved to inbox", "Archived", cx);
+                        this.toggle_tag_on_targets("inbox", "Moved to inbox", "Archived", true, cx);
                     }))
                     .on_action(cx.listener(|this, _: &ListSpam, _, cx| {
-                        this.toggle_exclude_tag_on_selected(
+                        this.toggle_exclude_tag_on_targets(
                             "spam",
                             "Marked spam",
                             "Removed spam",
@@ -1244,7 +1586,7 @@ impl Render for ThreadListView {
                         );
                     }))
                     .on_action(cx.listener(|this, _: &ListDelete, _, cx| {
-                        this.toggle_exclude_tag_on_selected(
+                        this.toggle_exclude_tag_on_targets(
                             "deleted",
                             "Marked deleted",
                             "Undeleted",
@@ -1252,13 +1594,19 @@ impl Render for ThreadListView {
                         );
                     }))
                     .on_action(cx.listener(|this, _: &ListToggleUnread, _, cx| {
-                        this.toggle_tag_on_selected("unread", "Marked unread", "Marked read", cx);
+                        this.toggle_tag_on_targets(
+                            "unread",
+                            "Marked unread",
+                            "Marked read",
+                            false,
+                            cx,
+                        );
                     }))
                     .on_action(cx.listener(|this, _: &ListToggleFlag, _, cx| {
-                        this.toggle_tag_on_selected("flagged", "Flagged", "Unflagged", cx);
+                        this.toggle_tag_on_targets("flagged", "Flagged", "Unflagged", false, cx);
                     }))
                     .on_action(cx.listener(|this, _: &ListEditTags, _, cx| {
-                        this.edit_tags_on_selected(cx);
+                        this.edit_tags_on_targets(cx);
                     }))
                     .on_action(cx.listener(|this, _: &ListSender, _, cx| {
                         if let Some(row) = this.threads.get(this.selected_index) {

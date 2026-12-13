@@ -395,6 +395,7 @@ mod tests {
             "chevrons-down-up",
             "arrow-left",
             "image",
+            "check",
             "x",
         ] {
             assert_eq!(

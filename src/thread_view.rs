@@ -14,11 +14,11 @@ use crate::find::{count_matches_in_text, find_matches_in_text, highlight_html_ma
 use crate::icons::lucide_icon;
 use crate::keymap::{
     FindEscape, ThreadArchive, ThreadBottom, ThreadClose, ThreadDelete, ThreadEditTags, ThreadFind,
-    ThreadHalfPageDown, ThreadHalfPageUp, ThreadNextMessage, ThreadNextThread, ThreadNextUnread,
-    ThreadPageDown, ThreadPageUp, ThreadPrevMessage, ThreadPrevThread, ThreadPrevUnread,
-    ThreadRemoteImages, ThreadScrollDown, ThreadScrollUp, ThreadSender, ThreadSpam,
-    ThreadToggleAll, ThreadToggleFlag, ThreadToggleHtml, ThreadToggleMessage, ThreadToggleUnread,
-    ThreadTop, UndoTag, ZoomReset,
+    ThreadHalfPageDown, ThreadHalfPageUp, ThreadMarkAll, ThreadNextMessage, ThreadNextThread,
+    ThreadNextUnread, ThreadPageDown, ThreadPageUp, ThreadPrevMessage, ThreadPrevThread,
+    ThreadPrevUnread, ThreadRemoteImages, ThreadScrollDown, ThreadScrollUp, ThreadSender,
+    ThreadSpam, ThreadToggleAll, ThreadToggleFlag, ThreadToggleHtml, ThreadToggleMark,
+    ThreadToggleMessage, ThreadToggleUnread, ThreadTop, ThreadVisual, UndoTag, ZoomReset,
 };
 use crate::mail::load_email;
 use crate::notmuch_db::{TagUpdate, ThreadDetail, ThreadMessageMeta, from_sender_query};
@@ -35,7 +35,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -51,17 +51,18 @@ pub enum ThreadViewEvent {
         remove: Vec<String>,
         label: String,
     },
-    MutateMessageTags {
+    MutateMessagesTags {
         thread_id: String,
-        message_id: String,
+        message_ids: Vec<String>,
         add: Vec<String>,
         remove: Vec<String>,
         label: String,
     },
-    PromptMessageTags {
+    PromptMessagesTags {
         thread_id: String,
-        message_id: String,
-        from: String,
+        message_ids: Vec<String>,
+        title: String,
+        subtitle: String,
         current_tags: Vec<String>,
     },
     /// Open a new search tab for a query (e.g. `F` — more from this sender).
@@ -106,6 +107,10 @@ pub struct ThreadView {
     subject: String,
     messages: Vec<MessageSlot>,
     focused_index: usize,
+    /// Message IDs explicitly marked for bulk message-level actions (`t`, `T`, `v`).
+    marked: HashSet<String>,
+    /// Active visual range selection `(anchor_index, base_marked_before_visual)`.
+    visual: Option<(usize, HashSet<String>)>,
     allow_remote_images: bool,
     default_use_textview: bool,
     find_open: bool,
@@ -218,6 +223,8 @@ impl ThreadView {
             subject: detail.subject,
             messages,
             focused_index: first_expanded,
+            marked: HashSet::new(),
+            visual: None,
             allow_remote_images,
             default_use_textview,
             find_open: false,
@@ -801,40 +808,175 @@ impl ThreadView {
         });
     }
 
-    fn toggle_tag_on_focused_message(
+    fn clear_marks(&mut self, cx: &mut Context<Self>) {
+        if !self.marked.is_empty() || self.visual.is_some() {
+            self.marked.clear();
+            self.visual = None;
+            cx.notify();
+        }
+    }
+
+    fn mark_range(&mut self, a: usize, b: usize, base: &HashSet<String>) {
+        if self.messages.is_empty() {
+            return;
+        }
+        let mut next = base.clone();
+        let lo = a.min(b).min(self.messages.len() - 1);
+        let hi = a.max(b).min(self.messages.len() - 1);
+        for slot in &self.messages[lo..=hi] {
+            next.insert(slot.meta.id.clone());
+        }
+        self.marked = next;
+    }
+
+    fn set_focus(&mut self, index: usize, reveal: bool, cx: &mut Context<Self>) {
+        if self.messages.is_empty() {
+            self.focused_index = 0;
+            return;
+        }
+        let clamped = index.min(self.messages.len() - 1);
+        self.focused_index = clamped;
+        if let Some((anchor, base)) = self.visual.clone() {
+            self.mark_range(anchor, clamped, &base);
+        }
+        if reveal {
+            self.list_state.scroll_to_reveal_item(clamped);
+        }
+        cx.notify();
+    }
+
+    fn toggle_mark_at(&mut self, index: usize, advance: bool, cx: &mut Context<Self>) {
+        let Some(slot) = self.messages.get(index) else {
+            return;
+        };
+        self.visual = None;
+        let id = slot.meta.id.clone();
+        if !self.marked.remove(&id) {
+            self.marked.insert(id);
+        }
+        if advance && index + 1 < self.messages.len() {
+            self.set_focus(index + 1, true, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn toggle_mark_all(&mut self, cx: &mut Context<Self>) {
+        self.visual = None;
+        if self.messages.is_empty() {
+            return;
+        }
+        let all_marked = self
+            .messages
+            .iter()
+            .all(|s| self.marked.contains(&s.meta.id));
+        if all_marked {
+            self.marked.clear();
+        } else {
+            self.marked = self.messages.iter().map(|s| s.meta.id.clone()).collect();
+        }
+        cx.notify();
+    }
+
+    fn toggle_visual(&mut self, cx: &mut Context<Self>) {
+        if self.messages.is_empty() {
+            return;
+        }
+        if self.visual.take().is_some() {
+            cx.notify();
+            return;
+        }
+        let base = self.marked.clone();
+        let anchor = self.focused_index.min(self.messages.len() - 1);
+        self.mark_range(anchor, anchor, &base);
+        self.visual = Some((anchor, base));
+        cx.notify();
+    }
+
+    fn target_messages(&self) -> Vec<&MessageSlot> {
+        if !self.marked.is_empty() {
+            let slots: Vec<&MessageSlot> = self
+                .messages
+                .iter()
+                .filter(|s| self.marked.contains(&s.meta.id))
+                .collect();
+            if !slots.is_empty() {
+                return slots;
+            }
+        }
+        self.messages.get(self.focused_index).into_iter().collect()
+    }
+
+    fn toggle_tag_on_target_messages(
         &mut self,
         tag: &str,
         add_label: &str,
         remove_label: &str,
         cx: &mut Context<Self>,
     ) {
-        let Some(slot) = self.messages.get(self.focused_index) else {
+        let targets = self.target_messages();
+        if targets.is_empty() {
             return;
-        };
-        let has_tag = slot.meta.tags.iter().any(|t| t == tag);
-        let (add, remove, label) = if has_tag {
-            (Vec::new(), vec![tag.to_string()], remove_label.to_string())
+        }
+        let n = targets.len();
+        let any_has = targets
+            .iter()
+            .any(|s| s.meta.tags.iter().any(|t| t == tag));
+        let message_ids: Vec<String> = targets.iter().map(|s| s.meta.id.clone()).collect();
+        let (add, remove, base_label) = if any_has {
+            (Vec::new(), vec![tag.to_string()], remove_label)
         } else {
-            (vec![tag.to_string()], Vec::new(), add_label.to_string())
+            (vec![tag.to_string()], Vec::new(), add_label)
         };
-        cx.emit(ThreadViewEvent::MutateMessageTags {
+        let label = if n > 1 {
+            format!("{base_label} ({n} messages)")
+        } else {
+            base_label.to_string()
+        };
+        if self.visual.take().is_some() {
+            cx.notify();
+        }
+        cx.emit(ThreadViewEvent::MutateMessagesTags {
             thread_id: self.thread_id.clone(),
-            message_id: slot.meta.id.clone(),
+            message_ids,
             add,
             remove,
             label,
         });
     }
 
-    fn edit_tags_on_focused_message(&mut self, cx: &mut Context<Self>) {
-        let Some(slot) = self.messages.get(self.focused_index) else {
+    fn edit_tags_on_target_messages(&mut self, cx: &mut Context<Self>) {
+        let targets = self.target_messages();
+        if targets.is_empty() {
             return;
+        }
+        let n = targets.len();
+        let message_ids: Vec<String> = targets.iter().map(|s| s.meta.id.clone()).collect();
+        let mut tag_set: HashSet<String> = HashSet::new();
+        for slot in &targets {
+            for t in &slot.meta.tags {
+                tag_set.insert(t.clone());
+            }
+        }
+        let mut current_tags: Vec<String> = tag_set.into_iter().collect();
+        current_tags.sort();
+        let (title, subtitle) = if n == 1 {
+            ("Edit message tags".to_string(), targets[0].meta.from.clone())
+        } else {
+            (
+                format!("Edit tags ({n} messages)"),
+                format!("{n} marked messages"),
+            )
         };
-        cx.emit(ThreadViewEvent::PromptMessageTags {
+        if self.visual.take().is_some() {
+            cx.notify();
+        }
+        cx.emit(ThreadViewEvent::PromptMessagesTags {
             thread_id: self.thread_id.clone(),
-            message_id: slot.meta.id.clone(),
-            from: slot.meta.from.clone(),
-            current_tags: slot.meta.tags.clone(),
+            message_ids,
+            title,
+            subtitle,
+            current_tags,
         });
     }
 
@@ -869,14 +1011,13 @@ impl ThreadView {
             item_ix: 0,
             offset_in_item: px(0.0),
         });
-        self.focused_index = 0;
-        cx.notify();
+        self.set_focus(0, false, cx);
     }
 
     fn scroll_to_bottom(&mut self, cx: &mut Context<Self>) {
         self.list_state.scroll_to_end();
-        self.focused_index = self.messages.len().saturating_sub(1);
-        cx.notify();
+        let last = self.messages.len().saturating_sub(1);
+        self.set_focus(last, false, cx);
     }
 
     fn jump_unread(&mut self, forward: bool, cx: &mut Context<Self>) {
@@ -891,9 +1032,7 @@ impl ThreadView {
                 (self.focused_index + len - step) % len
             };
             if self.messages[ix].meta.unread {
-                self.focused_index = ix;
-                self.list_state.scroll_to_reveal_item(ix);
-                cx.notify();
+                self.set_focus(ix, true, cx);
                 return;
             }
         }
@@ -904,9 +1043,8 @@ impl ThreadView {
             return;
         }
         let max = (self.messages.len() - 1) as isize;
-        self.focused_index = (self.focused_index as isize + delta).clamp(0, max) as usize;
-        self.list_state.scroll_to_reveal_item(self.focused_index);
-        cx.notify();
+        let next = (self.focused_index as isize + delta).clamp(0, max) as usize;
+        self.set_focus(next, true, cx);
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -918,6 +1056,8 @@ impl ThreadView {
         let hover_bg = theme.list_hover;
         let active_bg = theme.list_active;
         let active_fg = theme.list_active_border;
+        let primary = theme.primary;
+        let primary_fg = theme.primary_foreground;
 
         let total = self.messages.len();
         let expanded_count = self.messages.iter().filter(|m| m.expanded).count();
@@ -933,19 +1073,26 @@ impl ThreadView {
                 .iter()
                 .any(|m| m.meta.tags.iter().any(|t| t == tag))
         };
-        let focused_msg = self.messages.get(self.focused_index);
-        let has_msg = focused_msg.is_some();
+        let target_msgs = self.target_messages();
+        let has_msg = !target_msgs.is_empty();
+        let mark_count = self.marked.len();
+        let msg_suffix = if mark_count > 1 {
+            format!(" ({mark_count} messages)")
+        } else {
+            String::new()
+        };
         let in_inbox = thread_has("inbox");
         let is_spam = thread_has("spam");
         let is_deleted = thread_has("deleted");
-        let msg_unread = focused_msg.is_some_and(|m| m.meta.unread);
-        let msg_flagged =
-            focused_msg.is_some_and(|m| m.meta.tags.iter().any(|t| t == "flagged"));
+        let msg_unread = target_msgs.iter().any(|m| m.meta.unread);
+        let msg_flagged = target_msgs
+            .iter()
+            .any(|m| m.meta.tags.iter().any(|t| t == "flagged"));
         let find_active = self.find_open || !self.find_query.is_empty();
 
         let tool_btn = |id: &'static str,
                         icon: &'static str,
-                        tip: &'static str,
+                        tip: String,
                         active: bool,
                         enabled: bool| {
             let icon_color = if active { active_fg } else { muted_fg };
@@ -970,7 +1117,7 @@ impl ThreadView {
                             s.bg(if active { active_bg } else { hover_bg })
                                 .text_color(if active { active_fg } else { fg })
                         })
-                        .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 })
                 .child(lucide_icon(icon).size_4().text_color(icon_color))
         };
@@ -988,9 +1135,9 @@ impl ThreadView {
                     "tv-archive",
                     if in_inbox { "archive" } else { "inbox" },
                     if in_inbox {
-                        "Archive thread (a)"
+                        "Archive thread (a)".to_string()
                     } else {
-                        "Move thread to inbox (a)"
+                        "Move thread to inbox (a)".to_string()
                     },
                     false,
                     true,
@@ -1004,9 +1151,9 @@ impl ThreadView {
                     "tv-spam",
                     "octagon-alert",
                     if is_spam {
-                        "Not spam (S)"
+                        "Not spam (S)".to_string()
                     } else {
-                        "Mark thread spam (S)"
+                        "Mark thread spam (S)".to_string()
                     },
                     is_spam,
                     true,
@@ -1025,9 +1172,9 @@ impl ThreadView {
                     "tv-delete",
                     "trash",
                     if is_deleted {
-                        "Undelete thread (D)"
+                        "Undelete thread (D)".to_string()
                     } else {
-                        "Delete thread (D)"
+                        "Delete thread (D)".to_string()
                     },
                     is_deleted,
                     true,
@@ -1042,21 +1189,52 @@ impl ThreadView {
                 })),
             )
             .child(sep())
+            .when(mark_count > 0, |el| {
+                let clear_tip = format!(
+                    "Clear {mark_count} marked message{} (Esc)",
+                    if mark_count == 1 { "" } else { "s" }
+                );
+                el.child(
+                    div()
+                        .id("tv-clear-marks")
+                        .h_6()
+                        .px_2()
+                        .mr_1()
+                        .rounded_full()
+                        .bg(primary)
+                        .text_color(primary_fg)
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .cursor_pointer()
+                        .hover(move |s| s.opacity(0.85))
+                        .tooltip(move |window, cx| Tooltip::new(clear_tip.clone()).build(window, cx))
+                        .on_click(cx.listener(|this, _, _, cx| this.clear_marks(cx)))
+                        .child(format!("{mark_count}"))
+                        .child(lucide_icon("x").size_3().text_color(primary_fg)),
+                )
+            })
             .child(
                 tool_btn(
                     "tv-unread",
                     if msg_unread { "mail-open" } else { "mail" },
-                    if msg_unread {
-                        "Mark message read (N)"
-                    } else {
-                        "Mark message unread (N)"
-                    },
+                    format!(
+                        "{}{msg_suffix}",
+                        if msg_unread {
+                            "Mark read (N)"
+                        } else {
+                            "Mark unread (N)"
+                        }
+                    ),
                     msg_unread,
                     has_msg,
                 )
                 .when(has_msg, |el| {
                     el.on_click(cx.listener(|this, _, _, cx| {
-                        this.toggle_tag_on_focused_message(
+                        this.toggle_tag_on_target_messages(
                             "unread",
                             "Marked unread",
                             "Marked read",
@@ -1069,17 +1247,20 @@ impl ThreadView {
                 tool_btn(
                     "tv-flag",
                     "star",
-                    if msg_flagged {
-                        "Unflag message (*)"
-                    } else {
-                        "Flag message (*)"
-                    },
+                    format!(
+                        "{}{msg_suffix}",
+                        if msg_flagged {
+                            "Unflag (*)"
+                        } else {
+                            "Flag (*)"
+                        }
+                    ),
                     msg_flagged,
                     has_msg,
                 )
                 .when(has_msg, |el| {
                     el.on_click(cx.listener(|this, _, _, cx| {
-                        this.toggle_tag_on_focused_message("flagged", "Flagged", "Unflagged", cx);
+                        this.toggle_tag_on_target_messages("flagged", "Flagged", "Unflagged", cx);
                     }))
                 }),
             )
@@ -1087,13 +1268,13 @@ impl ThreadView {
                 tool_btn(
                     "tv-tags",
                     "tag",
-                    "Edit message tags (l)",
+                    format!("Edit tags (l){msg_suffix}"),
                     false,
                     has_msg,
                 )
                 .when(has_msg, |el| {
                     el.on_click(cx.listener(|this, _, _, cx| {
-                        this.edit_tags_on_focused_message(cx);
+                        this.edit_tags_on_target_messages(cx);
                     }))
                 }),
             )
@@ -1105,9 +1286,9 @@ impl ThreadView {
                     "tv-remote-images",
                     "image",
                     if self.allow_remote_images {
-                        "Remote images: On (i)"
+                        "Remote images: On (i)".to_string()
                     } else {
-                        "Load remote images (i)"
+                        "Load remote images (i)".to_string()
                     },
                     self.allow_remote_images,
                     true,
@@ -1122,7 +1303,7 @@ impl ThreadView {
             tool_btn(
                 "tv-find",
                 "search",
-                "Find in thread (/ or Ctrl+f)",
+                "Find in thread (/ or Ctrl+f)".to_string(),
                 find_active,
                 true,
             )
@@ -1141,9 +1322,9 @@ impl ThreadView {
                         "chevrons-up-down"
                     },
                     if all_expanded {
-                        "Collapse all messages (O)"
+                        "Collapse all messages (O)".to_string()
                     } else {
-                        "Expand all messages (O)"
+                        "Expand all messages (O)".to_string()
                     },
                     false,
                     true,
@@ -1155,11 +1336,16 @@ impl ThreadView {
         }
 
         toolbar = toolbar.child(
-            tool_btn("tv-undo", "undo-2", "Undo last tag change (u)", false, true).on_click(
-                |_, window, cx| {
-                    window.dispatch_action(Box::new(UndoTag), cx);
-                },
-            ),
+            tool_btn(
+                "tv-undo",
+                "undo-2",
+                "Undo last tag change (u)".to_string(),
+                false,
+                true,
+            )
+            .on_click(|_, window, cx| {
+                window.dispatch_action(Box::new(UndoTag), cx);
+            }),
         );
 
         let nav_group = div()
@@ -1169,23 +1355,40 @@ impl ThreadView {
             .gap_0p5()
             .flex_shrink_0()
             .child(
-                tool_btn("tv-back", "arrow-left", "Back to list (q / Esc)", false, true).on_click(
-                    cx.listener(|_this, _, _, cx| {
-                        cx.emit(ThreadViewEvent::Close);
-                    }),
-                ),
+                tool_btn(
+                    "tv-back",
+                    "arrow-left",
+                    "Back to list (q / Esc)".to_string(),
+                    false,
+                    true,
+                )
+                .on_click(cx.listener(|_this, _, _, cx| {
+                    cx.emit(ThreadViewEvent::Close);
+                })),
             )
             .child(
-                tool_btn("tv-prev-thread", "chevron-up", "Previous thread (K)", false, true)
-                    .on_click(cx.listener(|_this, _, _, cx| {
-                        cx.emit(ThreadViewEvent::StepThread(-1));
-                    })),
+                tool_btn(
+                    "tv-prev-thread",
+                    "chevron-up",
+                    "Previous thread (K)".to_string(),
+                    false,
+                    true,
+                )
+                .on_click(cx.listener(|_this, _, _, cx| {
+                    cx.emit(ThreadViewEvent::StepThread(-1));
+                })),
             )
             .child(
-                tool_btn("tv-next-thread", "chevron-down", "Next thread (J)", false, true)
-                    .on_click(cx.listener(|_this, _, _, cx| {
-                        cx.emit(ThreadViewEvent::StepThread(1));
-                    })),
+                tool_btn(
+                    "tv-next-thread",
+                    "chevron-down",
+                    "Next thread (J)".to_string(),
+                    false,
+                    true,
+                )
+                .on_click(cx.listener(|_this, _, _, cx| {
+                    cx.emit(ThreadViewEvent::StepThread(1));
+                })),
             );
 
         let pos_badge = if total > 0 {
@@ -1259,6 +1462,8 @@ impl ThreadView {
         let slot = &self.messages[ix];
         let theme = cx.theme();
         let focused = ix == self.focused_index;
+        let marked = self.marked.contains(&slot.meta.id);
+        let any_marked = !self.marked.is_empty();
         let indent_rems = (slot.meta.depth.min(5) as f32) * 1.0;
 
         let chevron = if slot.expanded { "▾" } else { "▸" };
@@ -1335,6 +1540,48 @@ impl ThreadView {
             None
         };
 
+        let mark_box = any_marked.then(|| {
+            div()
+                .id(("msg-mark-box", ix))
+                .w_4()
+                .h_4()
+                .flex_shrink_0()
+                .rounded_sm()
+                .border_1()
+                .border_color(if marked { theme.primary } else { theme.border })
+                .bg(if marked {
+                    theme.primary
+                } else {
+                    transparent_black()
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    window.listener_for(view, move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        window.focus(&this.focus_handle, cx);
+                        this.toggle_mark_at(ix, false, cx);
+                    }),
+                )
+                .when(marked, |el| {
+                    el.child(
+                        lucide_icon("check")
+                            .size_3()
+                            .text_color(theme.primary_foreground),
+                    )
+                })
+        });
+
+        let header_bg = if marked {
+            theme.primary.opacity(0.16)
+        } else if slot.expanded {
+            theme.muted
+        } else {
+            theme.secondary
+        };
+
         let header = div()
             .id(("msg-header", ix))
             .flex()
@@ -1344,18 +1591,32 @@ impl ThreadView {
             .gap_3()
             .px_3()
             .py_2()
-            .bg(if slot.expanded {
-                theme.muted
-            } else {
-                theme.secondary
+            .bg(header_bg)
+            .hover(|s| {
+                s.bg(if marked {
+                    theme.primary.opacity(0.24)
+                } else {
+                    theme.list_hover
+                })
             })
-            .hover(|s| s.bg(theme.list_hover))
             .cursor_pointer()
             .on_mouse_down(
                 MouseButton::Left,
-                window.listener_for(view, move |this, _, window, cx| {
+                window.listener_for(view, move |this, event: &MouseDownEvent, window, cx| {
                     window.focus(&this.focus_handle, cx);
-                    this.toggle_message(ix, window, cx);
+                    if event.modifiers.control || event.modifiers.platform {
+                        this.visual = None;
+                        this.toggle_mark_at(ix, false, cx);
+                        this.set_focus(ix, false, cx);
+                    } else if event.modifiers.shift {
+                        let anchor = this.focused_index;
+                        let base = this.marked.clone();
+                        this.visual = None;
+                        this.mark_range(anchor, ix, &base);
+                        this.set_focus(ix, false, cx);
+                    } else {
+                        this.toggle_message(ix, window, cx);
+                    }
                 }),
             )
             .child(
@@ -1366,6 +1627,7 @@ impl ThreadView {
                     .gap_2()
                     .min_w_0()
                     .flex_1()
+                    .when_some(mark_box, |el, box_el| el.child(box_el))
                     .child(
                         div()
                             .w(rems(0.9))
@@ -1431,6 +1693,8 @@ impl ThreadView {
             .border_1()
             .border_color(if focused {
                 theme.list_active_border
+            } else if marked {
+                theme.primary
             } else {
                 theme.border
             })
@@ -1710,6 +1974,16 @@ impl ThreadView {
     fn render_status_bar(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let zoom_pct = AppZoom::percent(cx);
+        let mark_count = self.marked.len();
+        let mark_badge = if self.visual.is_some() {
+            Some(format!(
+                "-- VISUAL -- {mark_count} marked (Esc ends range)"
+            ))
+        } else if mark_count > 0 {
+            Some(format!("{mark_count} marked (Esc clears)"))
+        } else {
+            None
+        };
         div()
             .flex()
             .flex_row()
@@ -1722,11 +1996,26 @@ impl ThreadView {
             .border_color(theme.border)
             .text_xs()
             .text_color(theme.muted_foreground)
-            .child(format!(
-                "Message {}/{}",
-                self.focused_index + 1,
-                self.messages.len().max(1)
-            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(format!(
+                        "Message {}/{}",
+                        self.focused_index + 1,
+                        self.messages.len().max(1)
+                    ))
+                    .when_some(mark_badge, |el, badge| {
+                        el.child("·").child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.primary)
+                                .child(badge),
+                        )
+                    }),
+            )
             .child(
                 div()
                     .flex()
@@ -1748,7 +2037,7 @@ impl ThreadView {
                                 .child(format!("{zoom_pct}%")),
                         )
                     })
-                    .child("j/k scroll · / find · n/p msg · o/O toggle · a archive · D del · N unread · * flag · l tags · u undo · q back · ? help"),
+                    .child("j/k scroll · / find · n/p msg · t/v mark · o/O toggle · a archive · N unread · * flag · l tags · u undo · q back"),
             )
     }
 }
@@ -1766,9 +2055,24 @@ impl Render for ThreadView {
             .on_action(cx.listener(|this, _: &ThreadClose, window, cx| {
                 if this.find_open || !this.find_query.is_empty() {
                     this.clear_find(window, cx);
+                } else if this.visual.take().is_some() {
+                    cx.notify();
+                } else if !this.marked.is_empty() {
+                    this.marked.clear();
+                    cx.notify();
                 } else {
                     cx.emit(ThreadViewEvent::Close);
                 }
+            }))
+            .on_action(cx.listener(|this, _: &ThreadToggleMark, _, cx| {
+                let ix = this.focused_index;
+                this.toggle_mark_at(ix, true, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ThreadMarkAll, _, cx| {
+                this.toggle_mark_all(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ThreadVisual, _, cx| {
+                this.toggle_visual(cx);
             }))
             .on_action(cx.listener(|this, _: &ThreadFind, window, cx| {
                 this.open_find(window, cx);
@@ -1848,13 +2152,13 @@ impl Render for ThreadView {
                 );
             }))
             .on_action(cx.listener(|this, _: &ThreadToggleUnread, _, cx| {
-                this.toggle_tag_on_focused_message("unread", "Marked unread", "Marked read", cx);
+                this.toggle_tag_on_target_messages("unread", "Marked unread", "Marked read", cx);
             }))
             .on_action(cx.listener(|this, _: &ThreadToggleFlag, _, cx| {
-                this.toggle_tag_on_focused_message("flagged", "Flagged", "Unflagged", cx);
+                this.toggle_tag_on_target_messages("flagged", "Flagged", "Unflagged", cx);
             }))
             .on_action(cx.listener(|this, _: &ThreadEditTags, _, cx| {
-                this.edit_tags_on_focused_message(cx);
+                this.edit_tags_on_target_messages(cx);
             }))
             .on_action(cx.listener(|this, _: &ThreadSender, _, cx| {
                 if let Some(slot) = this.messages.get(this.focused_index) {
