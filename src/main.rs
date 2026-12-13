@@ -1,3 +1,4 @@
+mod attachments;
 mod blitz_view;
 mod config;
 mod find;
@@ -11,6 +12,7 @@ mod thread_list;
 mod thread_view;
 mod zoom;
 
+use attachments::{AttachmentOp, OpenOutcome};
 use blitz_view::{BlitzMailView, BlitzSizing};
 use clap::{Parser, ValueEnum};
 use config::{AppConfig, BodyPref, DEFAULT_SIDEBAR_WIDTH_PX, SavedSearch, ThemePref, load_config};
@@ -507,6 +509,13 @@ struct BulkConfirmState {
     is_danger: bool,
 }
 
+struct AttachmentConfirmState {
+    message_path: PathBuf,
+    index: usize,
+    name: String,
+    reason: String,
+}
+
 struct TagPromptState {
     target: TagTarget,
     input: Entity<InputState>,
@@ -585,6 +594,12 @@ enum ContextMenuAction {
     MoveGroup { name: String, delta: isize },
     NewSearch { group: Option<String> },
     ToggleSidebar,
+    Attachment {
+        message_path: PathBuf,
+        index: usize,
+        name: String,
+        op: AttachmentOp,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -624,6 +639,8 @@ struct AppView {
     delete_confirm_focus: FocusHandle,
     bulk_confirm: Option<BulkConfirmState>,
     bulk_confirm_focus: FocusHandle,
+    attachment_confirm: Option<AttachmentConfirmState>,
+    attachment_confirm_focus: FocusHandle,
     context_menu: Option<ContextMenuState>,
     tag_prompt: Option<TagPromptState>,
     search_editor: Option<SearchEditorState>,
@@ -706,6 +723,8 @@ impl AppView {
             delete_confirm_focus: cx.focus_handle(),
             bulk_confirm: None,
             bulk_confirm_focus: cx.focus_handle(),
+            attachment_confirm: None,
+            attachment_confirm_focus: cx.focus_handle(),
             context_menu: None,
             tag_prompt: None,
             search_editor: None,
@@ -1184,6 +1203,7 @@ impl AppView {
         self.search_editor = None;
         self.context_menu = None;
         self.delete_confirm_target = None;
+        self.attachment_confirm = None;
         self.bulk_confirm = Some(state);
         window.focus(&self.bulk_confirm_focus, cx);
         cx.notify();
@@ -1222,6 +1242,7 @@ impl AppView {
         self.context_menu = None;
         self.delete_confirm_target = None;
         self.bulk_confirm = None;
+        self.attachment_confirm = None;
         self.undo_confirm_open = true;
         window.focus(&self.undo_confirm_focus, cx);
         cx.notify();
@@ -1267,6 +1288,7 @@ impl AppView {
         self.context_menu = None;
         self.delete_confirm_target = None;
         self.bulk_confirm = None;
+        self.attachment_confirm = None;
         let input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("+add -remove (Enter to apply, Esc to cancel)")
         });
@@ -1470,6 +1492,38 @@ impl AppView {
                 ThreadViewEvent::OpenSearchNewTab(query) => {
                     this.open_search_tab(query.clone(), false, window, cx);
                 }
+                ThreadViewEvent::AttachmentAction {
+                    message_path,
+                    index,
+                    name,
+                    op,
+                } => {
+                    this.handle_attachment_op(
+                        message_path.clone(),
+                        *index,
+                        name.clone(),
+                        *op,
+                        window,
+                        cx,
+                    );
+                }
+                ThreadViewEvent::OpenAttachmentMenu {
+                    message_path,
+                    index,
+                    name,
+                    total_count,
+                    position,
+                } => {
+                    this.open_attachment_context_menu(
+                        message_path.clone(),
+                        *index,
+                        name.clone(),
+                        *total_count,
+                        *position,
+                        window,
+                        cx,
+                    );
+                }
             },
         );
         Ok(TabKind::Thread {
@@ -1561,6 +1615,7 @@ impl AppView {
         self.context_menu = None;
         self.delete_confirm_target = None;
         self.bulk_confirm = None;
+        self.attachment_confirm = None;
         self.help_open = true;
         window.focus(&self.help_focus, cx);
         cx.notify();
@@ -1606,6 +1661,7 @@ impl AppView {
         self.context_menu = None;
         self.delete_confirm_target = None;
         self.bulk_confirm = None;
+        self.attachment_confirm = None;
 
         let name_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -1854,6 +1910,7 @@ impl AppView {
         self.search_editor = None;
         self.context_menu = None;
         self.bulk_confirm = None;
+        self.attachment_confirm = None;
         self.delete_confirm_target = Some(name);
         window.focus(&self.delete_confirm_focus, cx);
         cx.notify();
@@ -1888,6 +1945,7 @@ impl AppView {
         self.search_editor = None;
         self.delete_confirm_target = None;
         self.bulk_confirm = None;
+        self.attachment_confirm = None;
 
         let sidebar_toggle_item = ContextMenuEntry::Item {
             icon: if collapsed {
@@ -2175,7 +2233,307 @@ impl AppView {
                     .update(cx, |s, cx| s.toggle_collapsed(window, cx));
                 self.restore_focus(window, cx);
             }
+            ContextMenuAction::Attachment {
+                message_path,
+                index,
+                name,
+                op,
+            } => {
+                self.restore_focus(window, cx);
+                self.handle_attachment_op(message_path, index, name, op, window, cx);
+            }
         }
+        cx.notify();
+    }
+
+    fn handle_attachment_op(
+        &mut self,
+        message_path: PathBuf,
+        index: usize,
+        name: String,
+        op: AttachmentOp,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match op {
+            AttachmentOp::Open => {
+                self.open_attachment(message_path, index, false, window, cx);
+            }
+            AttachmentOp::Save => {
+                let save_dir = match attachments::resolve_save_dir(AppConfig::global(cx)) {
+                    Ok(dir) => dir,
+                    Err(err) => {
+                        self.show_toast(format!("Attachment error: {err:#}"), true, cx);
+                        return;
+                    }
+                };
+                cx.spawn(async move |this, cx| {
+                    let res = cx
+                        .background_executor()
+                        .spawn(async move {
+                            attachments::save_attachment(&message_path, index, &save_dir)
+                        })
+                        .await;
+                    let _ = this.update(cx, |this, cx| match res {
+                        Ok(dest) => {
+                            this.show_toast(format!("Saved {}", dest.display()), false, cx);
+                        }
+                        Err(err) => {
+                            this.show_toast(format!("Attachment error: {err:#}"), true, cx);
+                        }
+                    });
+                })
+                .detach();
+            }
+            AttachmentOp::SaveAs => {
+                let save_dir = match attachments::resolve_save_dir(AppConfig::global(cx)) {
+                    Ok(dir) => dir,
+                    Err(err) => {
+                        self.show_toast(format!("Attachment error: {err:#}"), true, cx);
+                        return;
+                    }
+                };
+                let suggested = if name.is_empty() {
+                    "attachment".to_string()
+                } else {
+                    attachments::safe_name(&name)
+                };
+                let _ = std::fs::create_dir_all(&save_dir);
+                let prompt_rx = cx.prompt_for_new_path(&save_dir, Some(&suggested));
+                cx.spawn(async move |this, cx| {
+                    let picked = match prompt_rx.await {
+                        Ok(Ok(Some(path))) => path,
+                        Ok(Ok(None)) => return,
+                        Ok(Err(err)) => {
+                            let _ = this.update(cx, |this, cx| {
+                                this.show_toast(
+                                    format!("Save dialog error: {err:#}"),
+                                    true,
+                                    cx,
+                                );
+                            });
+                            return;
+                        }
+                        Err(_) => return,
+                    };
+                    let res = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let (_, _, bytes) =
+                                attachments::load_attachment_bytes(&message_path, index)?;
+                            std::fs::write(&picked, &bytes)?;
+                            Ok::<PathBuf, anyhow::Error>(picked)
+                        })
+                        .await;
+                    let _ = this.update(cx, |this, cx| match res {
+                        Ok(dest) => {
+                            this.show_toast(format!("Saved {}", dest.display()), false, cx);
+                        }
+                        Err(err) => {
+                            this.show_toast(format!("Attachment error: {err:#}"), true, cx);
+                        }
+                    });
+                })
+                .detach();
+            }
+            AttachmentOp::SaveAll => {
+                let save_dir = match attachments::resolve_save_dir(AppConfig::global(cx)) {
+                    Ok(dir) => dir,
+                    Err(err) => {
+                        self.show_toast(format!("Attachment error: {err:#}"), true, cx);
+                        return;
+                    }
+                };
+                let dir_display = save_dir.display().to_string();
+                cx.spawn(async move |this, cx| {
+                    let res = cx
+                        .background_executor()
+                        .spawn(async move {
+                            attachments::save_all_attachments(&message_path, &save_dir)
+                        })
+                        .await;
+                    let _ = this.update(cx, |this, cx| match res {
+                        Ok(paths) if paths.is_empty() => {
+                            this.show_toast("No attachments to save".to_string(), false, cx);
+                        }
+                        Ok(paths) if paths.len() == 1 => {
+                            this.show_toast(format!("Saved {}", paths[0].display()), false, cx);
+                        }
+                        Ok(paths) => {
+                            this.show_toast(
+                                format!("Saved {} attachments to {dir_display}", paths.len()),
+                                false,
+                                cx,
+                            );
+                        }
+                        Err(err) => {
+                            this.show_toast(format!("Attachment error: {err:#}"), true, cx);
+                        }
+                    });
+                })
+                .detach();
+            }
+        }
+    }
+
+    fn open_attachment(
+        &mut self,
+        message_path: PathBuf,
+        index: usize,
+        confirmed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let path_for_confirm = message_path.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    attachments::prepare_open_attachment(&message_path, index, confirmed)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| match res {
+                Ok(OpenOutcome::Ready { name, path }) => {
+                    cx.open_with_system(&path);
+                    this.show_toast(format!("Opened {name}"), false, cx);
+                }
+                Ok(OpenOutcome::Risky { name, reason }) => {
+                    this.open_attachment_confirm(
+                        AttachmentConfirmState {
+                            message_path: path_for_confirm,
+                            index,
+                            name,
+                            reason,
+                        },
+                        window,
+                        cx,
+                    );
+                }
+                Err(err) => {
+                    this.show_toast(format!("Attachment error: {err:#}"), true, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn open_attachment_confirm(
+        &mut self,
+        state: AttachmentConfirmState,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.help_open = false;
+        self.undo_confirm_open = false;
+        self.tag_prompt = None;
+        self.search_editor = None;
+        self.context_menu = None;
+        self.delete_confirm_target = None;
+        self.bulk_confirm = None;
+        self.attachment_confirm = Some(state);
+        window.focus(&self.attachment_confirm_focus, cx);
+        cx.notify();
+    }
+
+    fn close_attachment_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.attachment_confirm.take().is_some() {
+            self.restore_focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn confirm_risky_attachment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.attachment_confirm.take() else {
+            return;
+        };
+        self.restore_focus(window, cx);
+        self.open_attachment(state.message_path, state.index, true, window, cx);
+        cx.notify();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open_attachment_context_menu(
+        &mut self,
+        message_path: PathBuf,
+        index: usize,
+        name: String,
+        total_count: usize,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.help_open = false;
+        self.undo_confirm_open = false;
+        self.tag_prompt = None;
+        self.search_editor = None;
+        self.delete_confirm_target = None;
+        self.bulk_confirm = None;
+        self.attachment_confirm = None;
+
+        let mut entries = vec![
+            ContextMenuEntry::Item {
+                icon: "external-link",
+                label: "Open".to_string(),
+                shortcut: Some("Enter"),
+                enabled: true,
+                action: ContextMenuAction::Attachment {
+                    message_path: message_path.clone(),
+                    index,
+                    name: name.clone(),
+                    op: AttachmentOp::Open,
+                },
+            },
+            ContextMenuEntry::Item {
+                icon: "download",
+                label: "Save".to_string(),
+                shortcut: Some("s"),
+                enabled: true,
+                action: ContextMenuAction::Attachment {
+                    message_path: message_path.clone(),
+                    index,
+                    name: name.clone(),
+                    op: AttachmentOp::Save,
+                },
+            },
+            ContextMenuEntry::Item {
+                icon: "save",
+                label: "Save as…".to_string(),
+                shortcut: Some("a"),
+                enabled: true,
+                action: ContextMenuAction::Attachment {
+                    message_path: message_path.clone(),
+                    index,
+                    name: name.clone(),
+                    op: AttachmentOp::SaveAs,
+                },
+            },
+        ];
+
+        if total_count > 1 {
+            entries.push(ContextMenuEntry::Separator);
+            entries.push(ContextMenuEntry::Item {
+                icon: "download",
+                label: format!("Save all ({total_count})"),
+                shortcut: Some("S"),
+                enabled: true,
+                action: ContextMenuAction::Attachment {
+                    message_path,
+                    index: 0,
+                    name: String::new(),
+                    op: AttachmentOp::SaveAll,
+                },
+            });
+        }
+
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        self.context_menu = Some(ContextMenuState {
+            position,
+            header: Some(name),
+            entries,
+            selected: 0,
+            focus,
+        });
         cx.notify();
     }
 
@@ -3521,6 +3879,121 @@ impl AppView {
                     ),
             )
     }
+
+    fn render_attachment_confirm_overlay(
+        &self,
+        confirm: &AttachmentConfirmState,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .id("attach-confirm-backdrop")
+            .track_focus(&self.attachment_confirm_focus)
+            .key_context("ConfirmAttachment")
+            .on_action(cx.listener(|this, _: &ConfirmOverlay, window, cx| {
+                this.confirm_risky_attachment(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &DismissOverlay, window, cx| {
+                this.close_attachment_confirm(window, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.close_attachment_confirm(window, cx);
+                }),
+            )
+            .absolute()
+            .inset_0()
+            .bg(rgba(0x00000088))
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_6()
+            .child(
+                div()
+                    .id("attach-confirm-card")
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .w(rems(28.0))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .p_5()
+                    .rounded_lg()
+                    .bg(theme.background)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                lucide_icon("triangle-alert")
+                                    .size_4()
+                                    .text_color(theme.danger),
+                            )
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(FontWeight::BOLD)
+                                    .child("Open potentially unsafe attachment?"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .p_3()
+                            .rounded_md()
+                            .bg(theme.secondary)
+                            .text_xs()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.foreground)
+                                    .truncate()
+                                    .child(confirm.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_color(theme.muted_foreground)
+                                    .child(format!(
+                                        "{}. Only open files from senders you trust.",
+                                        confirm.reason
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                Button::new("attach-confirm-cancel")
+                                    .small()
+                                    .outline()
+                                    .label("Cancel (Esc / n)")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.close_attachment_confirm(window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("attach-confirm-ok")
+                                    .small()
+                                    .danger()
+                                    .label("Open anyway (Enter / y)")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.confirm_risky_attachment(window, cx);
+                                    })),
+                            ),
+                    ),
+            )
+    }
 }
 
 fn format_tag_label(add: &[String], remove: &[String]) -> String {
@@ -3705,6 +4178,8 @@ impl Render for AppView {
 
         if let Some(menu) = &self.context_menu {
             container = container.child(self.render_context_menu_overlay(menu, window, cx));
+        } else if let Some(confirm) = &self.attachment_confirm {
+            container = container.child(self.render_attachment_confirm_overlay(confirm, cx));
         } else if let Some(confirm) = &self.bulk_confirm {
             container = container.child(self.render_bulk_confirm_overlay(confirm, cx));
         } else if let Some(name) = &self.delete_confirm_target {
@@ -3868,6 +4343,7 @@ fn apply_window_appearance_and_zoom(initial_zoom: f32, window: &mut Window, cx: 
 }
 
 fn main() {
+    attachments::clean_temp();
     let cli = Cli::parse();
     let mut cfg = load_config(cli.config.as_deref());
 

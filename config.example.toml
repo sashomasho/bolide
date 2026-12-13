@@ -131,6 +131,11 @@
 # urgent = "#ef4444"
 # passed = "#c8e6c9"
 
+# Attachment saving preferences.
+[attachments]
+# Default folder where attachments are saved (`~/` expands; default ~/Downloads).
+# save-dir = "~/Downloads"
+
 # Keybinding overrides. Each action takes a single key string or a list;
 # setting an action replaces its defaults, and `[]` unbinds it.
 #
@@ -205,6 +210,7 @@
 # toggle-mark    = ["t"]
 # mark-all       = ["shift-t"]
 # visual         = ["v"]
+# attachments    = ["shift-a"]
 # find           = ["/", "ctrl-f", "cmd-f"]
 # next-thread    = ["shift-j"]
 # prev-thread    = ["shift-k"]

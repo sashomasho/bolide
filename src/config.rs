@@ -148,6 +148,8 @@ pub struct AppConfig {
     pub tag_colors: BTreeMap<String, TagColor>,
     /// Per-tag canonical Lucide icon overrides from `[tag-icons]`.
     pub tag_icons: BTreeMap<String, &'static str>,
+    /// Default directory for saving attachments (`[attachments] save-dir`, default `~/Downloads`).
+    pub save_dir: Option<String>,
     /// Keybinding overrides: `scope ("global"|"list"|"thread"|"sidebar") -> action -> keys`.
     pub keys: BTreeMap<String, BTreeMap<String, Vec<String>>>,
     /// Non-fatal validation warnings for individual entries.
@@ -185,6 +187,7 @@ impl Default for AppConfig {
             status_icons_position: StatusIconsPosition::End,
             tag_colors: BTreeMap::new(),
             tag_icons: BTreeMap::new(),
+            save_dir: None,
             keys: BTreeMap::new(),
             errors: Vec::new(),
         }
@@ -441,7 +444,7 @@ pub fn parse_config_str(src: &str, path: PathBuf) -> AppConfig {
     for key in table.keys() {
         if !matches!(
             key.as_str(),
-            "searches" | "display" | "tag-colors" | "tag-icons" | "keys"
+            "searches" | "display" | "tag-colors" | "tag-icons" | "attachments" | "keys"
         ) {
             cfg.errors.push(format!("Unknown config section `[{key}]`"));
         }
@@ -459,11 +462,35 @@ pub fn parse_config_str(src: &str, path: PathBuf) -> AppConfig {
     if let Some(val) = table.get("tag-icons") {
         parse_tag_icons(val, &mut cfg);
     }
+    if let Some(val) = table.get("attachments") {
+        parse_attachments(val, &mut cfg);
+    }
     if let Some(val) = table.get("keys") {
         parse_keys(val, &mut cfg);
     }
 
     cfg
+}
+
+fn parse_attachments(val: &toml::Value, cfg: &mut AppConfig) {
+    let Some(t) = val.as_table() else {
+        cfg.errors
+            .push("`[attachments]` must be a TOML table".to_string());
+        return;
+    };
+    for (key, v) in t {
+        match key.as_str() {
+            "save-dir" => match v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(s) => cfg.save_dir = Some(s.to_string()),
+                None => cfg
+                    .errors
+                    .push("`[attachments] save-dir` must be a folder path string".to_string()),
+            },
+            other => cfg
+                .errors
+                .push(format!("Unknown key `[attachments] {other}`")),
+        }
+    }
 }
 
 fn parse_searches(val: &toml::Value, cfg: &mut AppConfig) {

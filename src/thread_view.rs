@@ -8,17 +8,24 @@
 //! - Scoped `key_context("ThreadView")` actions (`j`/`k`/`n`/`p`, `Enter`/`Space`,
 //!   `e` expand/collapse all, `q`/`Esc` back to thread list).
 
+use crate::attachments::{
+    AttachmentMeta, AttachmentOp, attachment_icon, attachment_kind, format_size,
+    list_attachments_from_file,
+};
 use crate::blitz_view::{BlitzMailView, BlitzSizing, BlitzViewEvent};
 use crate::config::AppConfig;
 use crate::find::{count_matches_in_text, find_matches_in_text, highlight_html_matches};
 use crate::icons::lucide_icon;
 use crate::keymap::{
-    FindEscape, ThreadArchive, ThreadBottom, ThreadClose, ThreadDelete, ThreadEditTags, ThreadFind,
-    ThreadHalfPageDown, ThreadHalfPageUp, ThreadMarkAll, ThreadNextMessage, ThreadNextThread,
-    ThreadNextUnread, ThreadPageDown, ThreadPageUp, ThreadPrevMessage, ThreadPrevThread,
-    ThreadPrevUnread, ThreadRemoteImages, ThreadScrollDown, ThreadScrollUp, ThreadSender,
-    ThreadSpam, ThreadToggleAll, ThreadToggleFlag, ThreadToggleHtml, ThreadToggleMark,
-    ThreadToggleMessage, ThreadToggleUnread, ThreadTop, ThreadVisual, UndoTag, ZoomReset,
+    AttachClose, AttachDown, AttachOpen, AttachSave, AttachSaveAll, AttachSaveAs, AttachSelect1,
+    AttachSelect2, AttachSelect3, AttachSelect4, AttachSelect5, AttachSelect6, AttachSelect7,
+    AttachSelect8, AttachSelect9, AttachUp, FindEscape, ThreadArchive, ThreadAttachments,
+    ThreadBottom, ThreadClose, ThreadDelete, ThreadEditTags, ThreadFind, ThreadHalfPageDown,
+    ThreadHalfPageUp, ThreadMarkAll, ThreadNextMessage, ThreadNextThread, ThreadNextUnread,
+    ThreadPageDown, ThreadPageUp, ThreadPrevMessage, ThreadPrevThread, ThreadPrevUnread,
+    ThreadRemoteImages, ThreadScrollDown, ThreadScrollUp, ThreadSender, ThreadSpam,
+    ThreadToggleAll, ThreadToggleFlag, ThreadToggleHtml, ThreadToggleMark, ThreadToggleMessage,
+    ThreadToggleUnread, ThreadTop, ThreadVisual, UndoTag, ZoomReset,
 };
 use crate::mail::load_email;
 use crate::notmuch_db::{TagUpdate, ThreadDetail, ThreadMessageMeta, from_sender_query};
@@ -67,6 +74,29 @@ pub enum ThreadViewEvent {
     },
     /// Open a new search tab for a query (e.g. `F` — more from this sender).
     OpenSearchNewTab(String),
+    /// Perform an open / save / save-as / save-all action on a message's attachments.
+    AttachmentAction {
+        message_path: PathBuf,
+        index: usize,
+        name: String,
+        op: AttachmentOp,
+    },
+    /// Open right-click context menu for an attachment chip or bar row.
+    OpenAttachmentMenu {
+        message_path: PathBuf,
+        index: usize,
+        name: String,
+        total_count: usize,
+        position: Point<Pixels>,
+    },
+}
+
+struct AttachmentBarState {
+    message_path: PathBuf,
+    items: Vec<AttachmentMeta>,
+    cursor: usize,
+    error: Option<String>,
+    focus_handle: FocusHandle,
 }
 
 struct LoadedMessage {
@@ -80,6 +110,8 @@ struct LoadedMessage {
     blitz: Option<Entity<BlitzMailView>>,
     /// When a message has both HTML and plain-text parts, toggles between them (`H`).
     show_text: bool,
+    /// Downloadable/openable MIME attachments parsed from this message.
+    attachments: Vec<AttachmentMeta>,
     /// Keeps height-change observers alive for the lifetime of this loaded card.
     _subscriptions: Vec<Subscription>,
 }
@@ -125,6 +157,7 @@ pub struct ThreadView {
     collapsed_match_counts: HashMap<usize, usize>,
     scanning_collapsed: usize,
     find_debounce_task: Option<Task<()>>,
+    attachment_bar: Option<AttachmentBarState>,
 }
 
 impl EventEmitter<ThreadViewEvent> for ThreadView {}
@@ -237,6 +270,7 @@ impl ThreadView {
             collapsed_match_counts: HashMap::new(),
             scanning_collapsed: 0,
             find_debounce_task: None,
+            attachment_bar: None,
         }
     }
 
@@ -297,6 +331,7 @@ impl ThreadView {
                     plain_text: email.plain_text,
                     blitz,
                     show_text,
+                    attachments: email.attachments,
                     _subscriptions: subscriptions,
                 }
             })
@@ -737,7 +772,11 @@ impl ThreadView {
     }
 
     pub fn focus_thread(&self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus_handle, cx);
+        if let Some(bar) = &self.attachment_bar {
+            window.focus(&bar.focus_handle, cx);
+        } else {
+            window.focus(&self.focus_handle, cx);
+        }
     }
 
     /// Update message tags and unread flags in place after a notmuch mutation.
@@ -1047,6 +1086,108 @@ impl ThreadView {
         self.set_focus(next, true, cx);
     }
 
+    fn toggle_attachment_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.attachment_bar.is_some() {
+            self.close_attachment_bar(window, cx);
+            return;
+        }
+        let Some(slot) = self.messages.get(self.focused_index) else {
+            return;
+        };
+        let message_path = slot.meta.path.clone();
+        let (items, error) = match &slot.loaded {
+            Some(Ok(loaded)) => (loaded.attachments.clone(), None),
+            _ => match list_attachments_from_file(&message_path) {
+                Ok(list) => (list, None),
+                Err(err) => (Vec::new(), Some(format!("{err:#}"))),
+            },
+        };
+        let focus_handle = cx.focus_handle();
+        window.focus(&focus_handle, cx);
+        self.attachment_bar = Some(AttachmentBarState {
+            message_path,
+            items,
+            cursor: 0,
+            error,
+            focus_handle,
+        });
+        cx.notify();
+    }
+
+    fn close_attachment_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.attachment_bar.take().is_some() {
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+        }
+    }
+
+    fn step_attachment_cursor(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(bar) = &mut self.attachment_bar else {
+            return;
+        };
+        if bar.items.is_empty() {
+            return;
+        }
+        let max = (bar.items.len() - 1) as isize;
+        let next = (bar.cursor as isize + delta).clamp(0, max) as usize;
+        if next != bar.cursor {
+            bar.cursor = next;
+            cx.notify();
+        }
+    }
+
+    fn select_attachment_index(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(bar) = &mut self.attachment_bar else {
+            return;
+        };
+        if index < bar.items.len() {
+            bar.cursor = index;
+            cx.notify();
+        }
+    }
+
+    fn trigger_attachment_op(&mut self, index: usize, op: AttachmentOp, cx: &mut Context<Self>) {
+        let Some(bar) = &self.attachment_bar else {
+            return;
+        };
+        let Some(att) = bar.items.get(index) else {
+            return;
+        };
+        cx.emit(ThreadViewEvent::AttachmentAction {
+            message_path: bar.message_path.clone(),
+            index: att.index,
+            name: att.name.clone(),
+            op,
+        });
+    }
+
+    fn trigger_save_all_attachments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(bar) = &self.attachment_bar else {
+            return;
+        };
+        if bar.items.is_empty() {
+            return;
+        }
+        let message_path = bar.message_path.clone();
+        self.close_attachment_bar(window, cx);
+        cx.emit(ThreadViewEvent::AttachmentAction {
+            message_path,
+            index: 0,
+            name: String::new(),
+            op: AttachmentOp::SaveAll,
+        });
+    }
+
+    fn focused_has_attachments(&self) -> bool {
+        let Some(slot) = self.messages.get(self.focused_index) else {
+            return false;
+        };
+        match &slot.loaded {
+            Some(Ok(loaded)) => !loaded.attachments.is_empty(),
+            _ => slot.meta.tags.iter().any(|t| t == "attachment"),
+        }
+    }
+
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let border = theme.border;
@@ -1279,6 +1420,34 @@ impl ThreadView {
                 }),
             )
             .child(sep());
+
+        let focused_has_att = self.focused_has_attachments();
+        let any_has_att = focused_has_att
+            || self.messages.iter().any(|m| {
+                m.loaded
+                    .as_ref()
+                    .and_then(|r| r.as_ref().ok())
+                    .is_some_and(|l| !l.attachments.is_empty())
+                    || m.meta.tags.iter().any(|t| t == "attachment")
+            });
+        let attach_open = self.attachment_bar.is_some();
+
+        if any_has_att || attach_open {
+            toolbar = toolbar.child(
+                tool_btn(
+                    "tv-attachments",
+                    "paperclip",
+                    "Attachments (A)".to_string(),
+                    attach_open,
+                    focused_has_att || attach_open,
+                )
+                .when(focused_has_att || attach_open, |el| {
+                    el.on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_attachment_bar(window, cx);
+                    }))
+                }),
+            );
+        }
 
         if has_any_html {
             toolbar = toolbar.child(
@@ -1758,6 +1927,18 @@ impl ThreadView {
                     .into_any_element(),
             };
             card = card.child(body);
+            if let Some(Ok(loaded)) = &slot.loaded {
+                if !loaded.attachments.is_empty() {
+                    card = card.child(self.render_message_attachments(
+                        ix,
+                        &slot.meta.path,
+                        &loaded.attachments,
+                        view,
+                        window,
+                        cx,
+                    ));
+                }
+            }
         }
 
         div()
@@ -1765,6 +1946,157 @@ impl ThreadView {
             .pl(rems(indent_rems))
             .child(card)
             .into_any_element()
+    }
+
+    fn render_message_attachments(
+        &self,
+        msg_ix: usize,
+        message_path: &PathBuf,
+        attachments: &[AttachmentMeta],
+        view: &Entity<Self>,
+        window: &mut Window,
+        cx: &App,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let total = attachments.len();
+        let mut strip = div()
+            .w_full()
+            .px_3()
+            .py_2()
+            .bg(theme.secondary)
+            .border_t_1()
+            .border_color(theme.border)
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_1p5();
+
+        for att in attachments {
+            let icon_name = attachment_icon(&att.name, &att.mime);
+            let kind = attachment_kind(&att.name, &att.mime);
+            let size_label = format_size(att.size);
+            let tip = format!(
+                "{} · {kind} · {size_label} · Click: open · Shift+Click: save · Right-click: menu",
+                att.name
+            );
+            let path_click = message_path.clone();
+            let path_menu = message_path.clone();
+            let name_click = att.name.clone();
+            let name_menu = att.name.clone();
+            let att_index = att.index;
+
+            strip = strip.child(
+                div()
+                    .id(("att-chip", (msg_ix << 12) | att.index))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1p5()
+                    .px_2()
+                    .py_1()
+                    .max_w(rems(22.0))
+                    .rounded_md()
+                    .bg(theme.background)
+                    .border_1()
+                    .border_color(theme.border)
+                    .hover(|s| s.bg(theme.list_hover))
+                    .cursor_pointer()
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        window.listener_for(view, move |_this, event: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            let op = if event.modifiers.shift {
+                                AttachmentOp::Save
+                            } else {
+                                AttachmentOp::Open
+                            };
+                            cx.emit(ThreadViewEvent::AttachmentAction {
+                                message_path: path_click.clone(),
+                                index: att_index,
+                                name: name_click.clone(),
+                                op,
+                            });
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        window.listener_for(view, move |_this, event: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            cx.emit(ThreadViewEvent::OpenAttachmentMenu {
+                                message_path: path_menu.clone(),
+                                index: att_index,
+                                name: name_menu.clone(),
+                                total_count: total,
+                                position: event.position,
+                            });
+                        }),
+                    )
+                    .child(
+                        lucide_icon(icon_name)
+                            .size_3p5()
+                            .flex_shrink_0()
+                            .text_color(theme.muted_foreground),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.foreground)
+                            .child(att.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(size_label),
+                    ),
+            );
+        }
+
+        if total > 1 {
+            let path_all = message_path.clone();
+            strip = strip.child(
+                div()
+                    .id(("att-save-all", msg_ix))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .bg(theme.muted)
+                    .hover(|s| s.bg(theme.list_hover))
+                    .cursor_pointer()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.foreground)
+                    .tooltip(move |window, cx| {
+                        Tooltip::new(format!("Save all {total} attachments")).build(window, cx)
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        window.listener_for(view, move |_this, _, _, cx| {
+                            cx.stop_propagation();
+                            cx.emit(ThreadViewEvent::AttachmentAction {
+                                message_path: path_all.clone(),
+                                index: 0,
+                                name: String::new(),
+                                op: AttachmentOp::SaveAll,
+                            });
+                        }),
+                    )
+                    .child(lucide_icon("download").size_3p5().text_color(theme.muted_foreground))
+                    .child(format!("Save all ({total})")),
+            );
+        }
+
+        strip
     }
 
     fn render_plain_body(
@@ -1971,6 +2303,278 @@ impl ThreadView {
             .into_any_element()
     }
 
+    fn render_attachment_bar(
+        &self,
+        bar: &AttachmentBarState,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let border = theme.border;
+        let bg = theme.secondary;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let hover_bg = theme.list_hover;
+        let active_bg = theme.list_active;
+        let active_border = theme.list_active_border;
+        let primary = theme.primary;
+        let danger = theme.danger;
+
+        let total = bar.items.len();
+        let mut rows = div()
+            .id("attach-bar-rows")
+            .max_h(rems(13.0))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col();
+
+        if let Some(err) = &bar.error {
+            rows = rows.child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .text_xs()
+                    .text_color(danger)
+                    .child(format!("Error reading attachments: {err}")),
+            );
+        } else if total == 0 {
+            rows = rows.child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .text_xs()
+                    .text_color(muted_fg)
+                    .child("No attachments on this message"),
+            );
+        } else {
+            for (ix, att) in bar.items.iter().enumerate() {
+                let selected = ix == bar.cursor;
+                let icon_name = attachment_icon(&att.name, &att.mime);
+                let kind = attachment_kind(&att.name, &att.mime);
+                let size_label = format_size(att.size);
+                let num_label = if ix < 9 {
+                    format!("{}", ix + 1)
+                } else {
+                    String::new()
+                };
+                let mime_tip = att.mime.clone();
+                let name_menu = att.name.clone();
+                let path_menu = bar.message_path.clone();
+                let att_index = att.index;
+
+                rows = rows.child(
+                    div()
+                        .id(("attach-bar-row", ix))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .py_1p5()
+                        .bg(if selected {
+                            active_bg
+                        } else {
+                            transparent_black()
+                        })
+                        .when(selected, |el| {
+                            el.border_l_2().border_color(active_border)
+                        })
+                        .hover(move |s| s.bg(if selected { active_bg } else { hover_bg }))
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                this.select_attachment_index(ix, cx);
+                                let op = if event.modifiers.shift {
+                                    AttachmentOp::Save
+                                } else {
+                                    AttachmentOp::Open
+                                };
+                                this.trigger_attachment_op(ix, op, cx);
+                            }),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.select_attachment_index(ix, cx);
+                                cx.emit(ThreadViewEvent::OpenAttachmentMenu {
+                                    message_path: path_menu.clone(),
+                                    index: att_index,
+                                    name: name_menu.clone(),
+                                    total_count: total,
+                                    position: event.position,
+                                });
+                            }),
+                        )
+                        .child(
+                            div()
+                                .w_4()
+                                .flex_shrink_0()
+                                .text_xs()
+                                .text_right()
+                                .text_color(muted_fg)
+                                .child(num_label),
+                        )
+                        .child(
+                            lucide_icon(icon_name)
+                                .size_4()
+                                .flex_shrink_0()
+                                .text_color(if selected { fg } else { muted_fg }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .font_weight(if selected {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(fg)
+                                .child(att.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .id(("attach-bar-meta", ix))
+                                .flex_shrink_0()
+                                .text_xs()
+                                .text_color(muted_fg)
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(mime_tip.clone()).build(window, cx)
+                                })
+                                .child(format!("{kind} · {size_label}")),
+                        ),
+                );
+            }
+        }
+
+        let footer = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .px_3()
+            .py_1()
+            .border_t_1()
+            .border_color(border)
+            .text_xs()
+            .text_color(muted_fg)
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .child("j/k 1-9 choose · Enter/o open · s save · a save as… · S save all · Esc close"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1p5()
+                    .flex_shrink_0()
+                    .when(total > 1, |el| {
+                        el.child(
+                            Button::new("attach-bar-save-all")
+                                .xsmall()
+                                .outline()
+                                .label(format!("Save all ({total})"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.trigger_save_all_attachments(window, cx);
+                                })),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("attach-bar-close")
+                            .w_6()
+                            .h_6()
+                            .rounded_sm()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(hover_bg).text_color(fg))
+                            .tooltip(|window, cx| {
+                                Tooltip::new("Close attachments (Esc)").build(window, cx)
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.close_attachment_bar(window, cx);
+                            }))
+                            .child(lucide_icon("x").size_3p5().text_color(muted_fg)),
+                    ),
+            );
+
+        div()
+            .id("thread-attachment-bar")
+            .track_focus(&bar.focus_handle)
+            .key_context("AttachmentBar")
+            .on_action(cx.listener(|this, _: &AttachDown, _, cx| {
+                this.step_attachment_cursor(1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &AttachUp, _, cx| {
+                this.step_attachment_cursor(-1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &AttachOpen, _, cx| {
+                if let Some(ix) = this.attachment_bar.as_ref().map(|b| b.cursor) {
+                    this.trigger_attachment_op(ix, AttachmentOp::Open, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &AttachSave, _, cx| {
+                if let Some(ix) = this.attachment_bar.as_ref().map(|b| b.cursor) {
+                    this.trigger_attachment_op(ix, AttachmentOp::Save, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &AttachSaveAs, _, cx| {
+                if let Some(ix) = this.attachment_bar.as_ref().map(|b| b.cursor) {
+                    this.trigger_attachment_op(ix, AttachmentOp::SaveAs, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &AttachSaveAll, window, cx| {
+                this.trigger_save_all_attachments(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &AttachClose, window, cx| {
+                this.close_attachment_bar(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &AttachSelect1, _, cx| {
+                this.select_attachment_index(0, cx);
+            }))
+            .on_action(cx.listener(|this, _: &AttachSelect2, _, cx| {
+                this.select_attachment_index(1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &AttachSelect3, _, cx| {
+                this.select_attachment_index(2, cx);
+            }))
+            .on_action(cx.listener(|this, _: &AttachSelect4, _, cx| {
+                this.select_attachment_index(3, cx);
+            }))
+            .on_action(cx.listener(|this, _: &AttachSelect5, _, cx| {
+                this.select_attachment_index(4, cx);
+            }))
+            .on_action(cx.listener(|this, _: &AttachSelect6, _, cx| {
+                this.select_attachment_index(5, cx);
+            }))
+            .on_action(cx.listener(|this, _: &AttachSelect7, _, cx| {
+                this.select_attachment_index(6, cx);
+            }))
+            .on_action(cx.listener(|this, _: &AttachSelect8, _, cx| {
+                this.select_attachment_index(7, cx);
+            }))
+            .on_action(cx.listener(|this, _: &AttachSelect9, _, cx| {
+                this.select_attachment_index(8, cx);
+            }))
+            .flex()
+            .flex_col()
+            .bg(bg)
+            .border_t_2()
+            .border_color(primary)
+            .child(rows)
+            .child(footer)
+    }
+
     fn render_status_bar(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let zoom_pct = AppZoom::percent(cx);
@@ -2037,7 +2641,7 @@ impl ThreadView {
                                 .child(format!("{zoom_pct}%")),
                         )
                     })
-                    .child("j/k scroll · / find · n/p msg · t/v mark · o/O toggle · a archive · N unread · * flag · l tags · u undo · q back"),
+                    .child("j/k scroll · / find · A attach · n/p msg · t/v mark · o/O toggle · a archive · N unread · * flag · l tags · u undo · q back"),
             )
     }
 }
@@ -2055,6 +2659,8 @@ impl Render for ThreadView {
             .on_action(cx.listener(|this, _: &ThreadClose, window, cx| {
                 if this.find_open || !this.find_query.is_empty() {
                     this.clear_find(window, cx);
+                } else if this.attachment_bar.is_some() {
+                    this.close_attachment_bar(window, cx);
                 } else if this.visual.take().is_some() {
                     cx.notify();
                 } else if !this.marked.is_empty() {
@@ -2063,6 +2669,9 @@ impl Render for ThreadView {
                 } else {
                     cx.emit(ThreadViewEvent::Close);
                 }
+            }))
+            .on_action(cx.listener(|this, _: &ThreadAttachments, window, cx| {
+                this.toggle_attachment_bar(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ThreadToggleMark, _, cx| {
                 let ix = this.focused_index;
@@ -2209,6 +2818,9 @@ impl Render for ThreadView {
                 el.child(self.render_find_bar(cx))
             })
             .child(stack)
+            .when_some(self.attachment_bar.as_ref(), |el, bar| {
+                el.child(self.render_attachment_bar(bar, cx))
+            })
             .child(self.render_status_bar(cx))
     }
 }

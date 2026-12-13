@@ -1,7 +1,9 @@
+use crate::attachments::{AttachmentMeta, safe_name};
 use crate::html2text::{self, Converted, Piece};
 use anyhow::{Context, Result, bail};
 use base64::Engine;
-use mail_parser::{AddressList, Message, MessageParser, PartKind};
+use mail_parser::{AddressList, Message, MessageParser, MessagePart, PartId, PartKind};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -21,6 +23,8 @@ pub struct ParsedEmail {
     /// Plain-text body (from `text/plain` or converted from HTML via `html2text`),
     /// used for in-thread find and highlighted plain-text rendering.
     pub plain_text: String,
+    /// Downloadable/openable MIME attachments (excluding `cid:` inline images and signatures).
+    pub attachments: Vec<AttachmentMeta>,
 }
 
 /// Load an email from either a single Maildir message file or a Maildir folder.
@@ -175,6 +179,8 @@ pub fn parse_rfc822(raw: &[u8], source_label: String) -> Result<ParsedEmail> {
         (None, String::new())
     };
 
+    let attachments = extract_attachments(&message);
+
     Ok(ParsedEmail {
         source_label,
         subject,
@@ -184,7 +190,69 @@ pub fn parse_rfc822(raw: &[u8], source_label: String) -> Result<ParsedEmail> {
         html,
         text_html,
         plain_text,
+        attachments,
     })
+}
+
+/// Lowercased `type/subtype` MIME string for a parsed MIME part.
+pub fn part_mime(part: &MessagePart<'_>) -> String {
+    part.content_type()
+        .map(|ct| match ct.subtype() {
+            Some(sub) => format!("{}/{sub}", ct.ctype()).to_ascii_lowercase(),
+            None => ct.ctype().to_ascii_lowercase(),
+        })
+        .unwrap_or_else(|| "application/octet-stream".to_string())
+}
+
+fn is_crypto_wrapper_mime(mime: &str) -> bool {
+    matches!(
+        mime,
+        "application/pgp-signature"
+            | "application/pkcs7-signature"
+            | "application/x-pkcs7-signature"
+            | "application/pgp-encrypted"
+    )
+}
+
+/// All downloadable/openable attachment parts in document order: every part
+/// `mail-parser` classifies as an attachment plus inline/binary parts embedded
+/// in body lists (e.g. Apple Mail inline photos), excluding `cid:` inline
+/// parts (rendered inside the HTML body) and PGP/S/MIME signature parts.
+pub fn attachment_parts<'a>(
+    msg: &'a Message<'a>,
+) -> impl Iterator<Item = MessagePart<'a>> + use<'a> {
+    let mut parts: Vec<MessagePart<'a>> = msg.attachments().collect();
+    let mut seen: HashSet<PartId> = parts.iter().map(|p| p.id()).collect();
+    for p in msg.text_body().chain(msg.html_body()) {
+        if matches!(p.kind(), PartKind::InlineBinary | PartKind::Binary) && seen.insert(p.id()) {
+            parts.push(p);
+        }
+    }
+    parts.sort_by_key(|p| p.id());
+    parts
+        .into_iter()
+        .filter(|p| {
+            !p.content_disposition().is_some_and(|d| d.is_inline()) || p.content_id().is_none()
+        })
+        .filter(|p| !is_crypto_wrapper_mime(&part_mime(p)))
+}
+
+/// Extract attachment metadata in the exact index order used by [`attachment_parts`].
+pub fn extract_attachments(msg: &Message<'_>) -> Vec<AttachmentMeta> {
+    attachment_parts(msg)
+        .enumerate()
+        .map(|(index, part)| {
+            let name = safe_name(part.attachment_name().unwrap_or(""));
+            let mime = part_mime(&part);
+            let size = part.decoded().len();
+            AttachmentMeta {
+                index,
+                name,
+                mime,
+                size,
+            }
+        })
+        .collect()
 }
 
 fn format_address(addr: Option<AddressList<'_>>) -> Option<String> {
@@ -592,6 +660,7 @@ pub fn sample_email() -> ParsedEmail {
 </html>"#
                 .to_string(),
         ),
+        attachments: Vec::new(),
     }
 }
 
@@ -725,5 +794,48 @@ mod tests {
         assert!(!text_html.contains("secret preheader"));
         assert!(text_html.contains("View Alert <a href=\"https://example.com/alerts\">[example.com/alerts]</a>"));
         assert!(text_html.contains("<blockquote>Previous alert</blockquote>"));
+    }
+
+    #[test]
+    fn extracts_attachments_excluding_cid_inline_and_signatures() {
+        let raw = concat!(
+            "From: Alice <alice@example.com>\r\n",
+            "To: Bob <bob@example.com>\r\n",
+            "Subject: With attachments\r\n",
+            "Date: Fri, 11 Dec 2026 01:00:00 +0000\r\n",
+            "MIME-Version: 1.0\r\n",
+            "Content-Type: multipart/mixed; boundary=\"MIX\"\r\n",
+            "\r\n",
+            "--MIX\r\n",
+            "Content-Type: text/html; charset=utf-8\r\n",
+            "\r\n",
+            "<p>See attached <img src=\"cid:inline1\"></p>\r\n",
+            "--MIX\r\n",
+            "Content-Type: image/png; name=\"logo.png\"\r\n",
+            "Content-Disposition: inline; filename=\"logo.png\"\r\n",
+            "Content-ID: <inline1>\r\n",
+            "Content-Transfer-Encoding: base64\r\n",
+            "\r\n",
+            "iVBORw0KGgo=\r\n",
+            "--MIX\r\n",
+            "Content-Type: application/pdf; name=\"report.pdf\"\r\n",
+            "Content-Disposition: attachment; filename=\"report.pdf\"\r\n",
+            "Content-Transfer-Encoding: base64\r\n",
+            "\r\n",
+            "JVBERi0xLjQK\r\n",
+            "--MIX\r\n",
+            "Content-Type: application/pgp-signature; name=\"signature.asc\"\r\n",
+            "Content-Disposition: attachment; filename=\"signature.asc\"\r\n",
+            "\r\n",
+            "-----BEGIN PGP SIGNATURE-----\r\n",
+            "--MIX--\r\n"
+        );
+
+        let parsed = parse_rfc822(raw.as_bytes(), "att.eml".into()).unwrap();
+        assert_eq!(parsed.attachments.len(), 1);
+        assert_eq!(parsed.attachments[0].index, 0);
+        assert_eq!(parsed.attachments[0].name, "report.pdf");
+        assert_eq!(parsed.attachments[0].mime, "application/pdf");
+        assert_eq!(parsed.attachments[0].size, 9);
     }
 }
