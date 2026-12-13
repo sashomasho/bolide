@@ -1,12 +1,12 @@
 use crate::config::AppConfig;
-use crate::find::highlight_html_matches;
+use crate::find::find_matches_in_text;
 use crate::zoom::AppZoom;
 use anyrender::ImageRenderer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use atomic_refcell::AtomicRefCell;
 use blitz_dom::{
-    DocumentConfig, EventDriver, FontContext, NodeId, NoopEventHandler, Point as DomPoint,
-    QualName, UserAgentStylesheet, local_name, ns,
+    Attribute, DocumentConfig, EventDriver, FontContext, NodeId, NoopEventHandler,
+    Point as DomPoint, QualName, UserAgentStylesheet, local_name, ns,
 };
 use blitz_html::HtmlDocument;
 use blitz_traits::events::{
@@ -14,7 +14,7 @@ use blitz_traits::events::{
     PointerCoords, PointerDetails, UiEvent, UiEventData,
 };
 use blitz_traits::navigation::{NavigationOptions, NavigationProvider};
-use blitz_traits::net::{NetHandler, NetProvider, Request};
+use blitz_traits::net::{Bytes, NetHandler, NetProvider, Request};
 use blitz_traits::shell::{ColorScheme, Viewport};
 use blitz_traits::time::Timestamp;
 use cursor_icon::CursorIcon;
@@ -23,6 +23,7 @@ use gpui_kit::*;
 use image::{Frame, RgbaImage};
 use smallvec::smallvec;
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{
     Arc, Mutex,
@@ -38,18 +39,29 @@ const MAX_TILE_HEIGHT_PX: u32 = 1024;
 /// Default CSS viewport height used during auto-height layout (for `vh` units).
 const AUTO_LAYOUT_VIEWPORT_H_CSS: f32 = 800.0;
 
+/// Shared in-memory cache of fetched remote `http(s)` email resources (images,
+/// stylesheets) so rebuilding the Blitz DOM (e.g. for Find in Thread highlights
+/// or reopening a thread) replays cached bytes synchronously with zero network
+/// refetch and zero missing-image flicker.
+type NetResourceCache = Arc<Mutex<HashMap<String, (String, Bytes)>>>;
+
+const MAX_NET_CACHE_ENTRIES: usize = 256;
+
 /// App-wide shared Blitz resources stored in GPUI's `Global` map so opening
-/// multiple HTML messages in a thread reuses a single tokio runtime and font
-/// discovery cache instead of re-scanning system fonts per message.
+/// multiple HTML messages in a thread reuses a single tokio runtime, font
+/// discovery cache, and remote resource cache.
 struct BlitzGlobals {
     rt: Arc<tokio::runtime::Runtime>,
     font_ctx: FontContext,
+    net_cache: NetResourceCache,
 }
 
 impl Global for BlitzGlobals {}
 
 impl BlitzGlobals {
-    fn get_or_init(cx: &mut App) -> (Arc<tokio::runtime::Runtime>, FontContext) {
+    fn get_or_init(
+        cx: &mut App,
+    ) -> (Arc<tokio::runtime::Runtime>, FontContext, NetResourceCache) {
         if !cx.has_global::<Self>() {
             let rt = Arc::new(
                 tokio::runtime::Builder::new_multi_thread()
@@ -59,10 +71,15 @@ impl BlitzGlobals {
                     .expect("failed to start shared tokio runtime for Blitz"),
             );
             let font_ctx = FontContext::new();
-            cx.set_global(Self { rt, font_ctx });
+            let net_cache = Arc::new(Mutex::new(HashMap::new()));
+            cx.set_global(Self {
+                rt,
+                font_ctx,
+                net_cache,
+            });
         }
         let g = cx.global::<Self>();
-        (g.rt.clone(), g.font_ctx.clone())
+        (g.rt.clone(), g.font_ctx.clone(), g.net_cache.clone())
     }
 }
 
@@ -77,22 +94,48 @@ pub enum BlitzSizing {
     AutoHeight,
 }
 
+/// Wraps a `NetHandler` to record fetched remote bytes in the shared in-memory
+/// cache before forwarding to Blitz.
+struct CachingNetHandler {
+    request_url: String,
+    cache: NetResourceCache,
+    inner: Box<dyn NetHandler>,
+}
+
+impl NetHandler for CachingNetHandler {
+    fn bytes(self: Box<Self>, resolved_url: String, bytes: Bytes) {
+        if let Ok(mut map) = self.cache.lock() {
+            if map.len() >= MAX_NET_CACHE_ENTRIES && !map.contains_key(&self.request_url) {
+                map.clear();
+            }
+            map.insert(self.request_url, (resolved_url.clone(), bytes.clone()));
+        }
+        self.inner.bytes(resolved_url, bytes);
+    }
+
+    fn error(self: Box<Self>, url: String, error: String) {
+        self.inner.error(url, error);
+    }
+}
+
 /// Network provider for Blitz that always permits inline `data:` URIs (used for
-/// `cid:` email attachments) and gates `http:`/`https:` requests on the user's
-/// remote-image toggle.
+/// `cid:` email attachments), replays cached `http(s)` resources synchronously,
+/// and gates live `http:`/`https:` requests on the user's remote-image toggle.
 struct EmailNetProvider {
     inner: blitz_net::Provider,
     allow_remote: bool,
+    cache: NetResourceCache,
 }
 
 impl EmailNetProvider {
-    fn new(allow_remote: bool, net_version: Arc<AtomicU64>) -> Self {
+    fn new(allow_remote: bool, net_version: Arc<AtomicU64>, cache: NetResourceCache) -> Self {
         let waker = Arc::new(move |_doc_id: usize| {
             net_version.fetch_add(1, Ordering::Release);
         });
         Self {
             inner: blitz_net::Provider::new(Some(waker)),
             allow_remote,
+            cache,
         }
     }
 }
@@ -100,8 +143,21 @@ impl EmailNetProvider {
 impl NetProvider for EmailNetProvider {
     fn fetch(&self, doc_id: usize, request: Request, handler: Box<dyn NetHandler>) {
         let scheme = request.url.scheme();
-        if scheme == "data" || (self.allow_remote && (scheme == "http" || scheme == "https")) {
+        if scheme == "data" {
             self.inner.fetch(doc_id, request, handler);
+        } else if self.allow_remote && (scheme == "http" || scheme == "https") {
+            let key = request.url.to_string();
+            let cached = self.cache.lock().ok().and_then(|map| map.get(&key).cloned());
+            if let Some((resolved_url, bytes)) = cached {
+                handler.bytes(resolved_url, bytes);
+            } else {
+                let wrapped = Box::new(CachingNetHandler {
+                    request_url: key,
+                    cache: self.cache.clone(),
+                    inner: handler,
+                });
+                self.inner.fetch(doc_id, request, wrapped);
+            }
         } else {
             let url = request.url.to_string();
             handler.error(url, "remote resource blocked by email viewer".to_string());
@@ -135,10 +191,11 @@ pub struct BlitzMailView {
     sizing: BlitzSizing,
     rt: Arc<tokio::runtime::Runtime>,
     font_ctx: FontContext,
+    net_cache: NetResourceCache,
     html: String,
     find_query: String,
     find_active_match: Option<usize>,
-    find_match_count: usize,
+    find_mark_nodes: Vec<NodeId>,
     allow_remote_images: bool,
     net_version: Arc<AtomicU64>,
     last_net_version: u64,
@@ -188,7 +245,7 @@ impl BlitzMailView {
         sizing: BlitzSizing,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (rt, font_ctx) = BlitzGlobals::get_or_init(cx);
+        let (rt, font_ctx, net_cache) = BlitzGlobals::get_or_init(cx);
         let net_version = Arc::new(AtomicU64::new(0));
         let pending_nav = Arc::new(Mutex::new(Vec::new()));
         let initial_size = (600, 600);
@@ -196,6 +253,7 @@ impl BlitzMailView {
         let doc = Self::build_document(
             &rt,
             &font_ctx,
+            net_cache.clone(),
             &html,
             allow_remote_images,
             net_version.clone(),
@@ -234,10 +292,11 @@ impl BlitzMailView {
             sizing,
             rt,
             font_ctx,
+            net_cache,
             html,
             find_query: String::new(),
             find_active_match: None,
-            find_match_count: 0,
+            find_mark_nodes: Vec::new(),
             allow_remote_images,
             net_version,
             last_net_version: 0,
@@ -264,6 +323,7 @@ impl BlitzMailView {
     fn build_document(
         rt: &tokio::runtime::Runtime,
         font_ctx: &FontContext,
+        net_cache: NetResourceCache,
         html: &str,
         allow_remote_images: bool,
         net_version: Arc<AtomicU64>,
@@ -273,12 +333,16 @@ impl BlitzMailView {
         zoom: f32,
     ) -> HtmlDocument {
         let _guard = rt.enter();
-        let net_provider = Arc::new(EmailNetProvider::new(allow_remote_images, net_version));
+        let net_provider = Arc::new(EmailNetProvider::new(
+            allow_remote_images,
+            net_version,
+            net_cache,
+        ));
         let nav_provider = Arc::new(EmailNavigationProvider {
             pending: pending_nav,
         });
         let html = force_html5_parsing(html);
-        HtmlDocument::from_html(
+        let mut doc = HtmlDocument::from_html(
             &html,
             DocumentConfig {
                 viewport: Some(Viewport {
@@ -294,7 +358,11 @@ impl BlitzMailView {
                 font_ctx: Some(font_ctx.clone()),
                 ..Default::default()
             },
-        )
+        );
+        // Apply any synchronously-replayed cached resources (and inline data:
+        // URIs) immediately so the very first layout/paint already has all images.
+        doc.handle_messages();
+        doc
     }
 
     pub fn set_allow_remote_images(&mut self, allow: bool, cx: &mut Context<Self>) {
@@ -302,53 +370,6 @@ impl BlitzMailView {
             return;
         }
         self.allow_remote_images = allow;
-        self.rebuild_document_with_highlights(cx);
-    }
-
-    /// Highlight in-thread find matches inside this HTML document and return
-    /// how many visible text matches were found. No-op if unchanged.
-    pub fn set_find_highlight(
-        &mut self,
-        query: &str,
-        active_match: Option<usize>,
-        cx: &mut Context<Self>,
-    ) -> usize {
-        if self.find_query == query && self.find_active_match == active_match {
-            return self.find_match_count;
-        }
-        self.find_query.clear();
-        self.find_query.push_str(query);
-        self.find_active_match = active_match;
-        self.rebuild_document_with_highlights(cx);
-        self.find_match_count
-    }
-
-    /// Logical Y coordinate (within this Blitz pane) of the active highlighted
-    /// find match, resolving layout first if the document was just rebuilt.
-    pub fn active_match_y_logical(&mut self) -> Option<f32> {
-        if self.rendered_size == (0, 0) {
-            let now = self.now_timestamp();
-            let _guard = self.rt.enter();
-            self.doc.resolve_frame(now);
-            if rescue_blitz_table_layout(&mut self.doc) {
-                self.doc.set_incremental_layout(false);
-                self.doc.resolve_frame(now);
-                self.doc.set_incremental_layout(true);
-            }
-        }
-        let mut cur_id = self.doc.query_selector("mark.gpui-find-cur").ok()??;
-        let mut y_css = 0.0f32;
-        while let Some(node) = self.doc.get_node(cur_id) {
-            y_css += node.final_layout().location.y;
-            match node.parent {
-                Some(parent_id) => cur_id = parent_id,
-                None => break,
-            }
-        }
-        Some(y_css * self.zoom.max(0.1))
-    }
-
-    fn rebuild_document_with_highlights(&mut self, cx: &mut Context<Self>) {
         let zoom = effective_html_zoom(cx);
         self.zoom = zoom;
         let phys_w = ((self.layout_size.0 as f32) * self.scale_factor)
@@ -362,23 +383,88 @@ impl BlitzMailView {
                 .round()
                 .max(1.0) as u32,
         };
-        let (doc_html, count) =
-            highlight_html_matches(&self.html, &self.find_query, self.find_active_match);
-        self.find_match_count = count;
+        self.find_mark_nodes.clear();
         self.doc = Self::build_document(
             &self.rt,
             &self.font_ctx,
-            &doc_html,
-            self.allow_remote_images,
+            self.net_cache.clone(),
+            &self.html,
+            allow,
             self.net_version.clone(),
             self.pending_nav.clone(),
             (phys_w, phys_h),
             self.scale_factor,
             zoom,
         );
+        if !self.find_query.is_empty() {
+            let _guard = self.rt.enter();
+            self.find_mark_nodes =
+                apply_dom_find_highlights(&mut self.doc, &self.find_query, self.find_active_match);
+        }
         self.rendered_size = (0, 0);
         self.dirty = true;
         cx.notify();
+    }
+
+    /// Highlight in-thread find matches **in-place** inside the live Blitz DOM
+    /// (without rebuilding the document or re-decoding images) and return how
+    /// many visible text matches were found.
+    pub fn set_find_highlight(
+        &mut self,
+        query: &str,
+        active_match: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        if self.find_query == query && self.find_active_match == active_match {
+            return self.find_mark_nodes.len();
+        }
+
+        let _guard = self.rt.enter();
+        if self.find_query == query {
+            // Fast O(1) path for stepping n/p: only flip the active class on 2 `<mark>` nodes!
+            update_active_mark_class(
+                &mut self.doc,
+                &self.find_mark_nodes,
+                self.find_active_match,
+                active_match,
+            );
+            self.find_active_match = active_match;
+            self.dirty = true;
+            cx.notify();
+            return self.find_mark_nodes.len();
+        }
+
+        clear_dom_find_highlights(&mut self.doc, &mut self.find_mark_nodes);
+        self.find_query.clear();
+        self.find_query.push_str(query);
+        self.find_active_match = active_match;
+        if !query.is_empty() {
+            self.find_mark_nodes = apply_dom_find_highlights(&mut self.doc, query, active_match);
+        }
+        self.dirty = true;
+        cx.notify();
+        self.find_mark_nodes.len()
+    }
+
+    /// Logical Y coordinate (within this Blitz pane) of the active highlighted
+    /// find match, resolving layout first if the document has pending DOM mutations.
+    pub fn active_match_y_logical(&mut self) -> Option<f32> {
+        let active_ix = self.find_active_match?;
+        let mut cur_id = *self.find_mark_nodes.get(active_ix)?;
+        if self.dirty || self.rendered_size == (0, 0) {
+            let now = self.now_timestamp();
+            let _guard = self.rt.enter();
+            self.doc.resolve_frame(now);
+        }
+        let mut y_css = 0.0f32;
+        while let Some(node) = self.doc.get_node(cur_id) {
+            y_css += node.final_layout().location.y;
+            match node.parent {
+                Some(parent_id) => cur_id = parent_id,
+                None => break,
+            }
+        }
+        Some(y_css * self.zoom.max(0.1))
     }
 
     /// Release GPU textures held by this view (e.g. when collapsing a message card).
@@ -701,6 +787,195 @@ impl BlitzMailView {
         self.dirty = false;
         height_changed
     }
+}
+
+/// Unwrap all previously inserted `<mark class="gpui-find">` elements in place
+/// and coalesce adjacent text nodes back into single text nodes so subsequent
+/// queries match seamlessly across the original unbroken text.
+fn clear_dom_find_highlights(doc: &mut HtmlDocument, mark_nodes: &mut Vec<NodeId>) {
+    if mark_nodes.is_empty() {
+        return;
+    }
+    let mut touched_parents: Vec<NodeId> = Vec::new();
+    {
+        let mut mutator = doc.mutate();
+        for mark_id in mark_nodes.drain(..) {
+            if let Some(parent_id) = mutator.parent_id(mark_id) {
+                if !touched_parents.contains(&parent_id) {
+                    touched_parents.push(parent_id);
+                }
+                let children = mutator.child_ids(mark_id);
+                mutator.replace_node_with(mark_id, &children);
+            }
+        }
+    }
+
+    // Merge consecutive text-node siblings in every touched parent.
+    let mut merges: Vec<(NodeId, String, Vec<NodeId>)> = Vec::new();
+    for parent_id in touched_parents {
+        let Some(parent) = doc.get_node(parent_id) else {
+            continue;
+        };
+        let children: Vec<NodeId> = parent.children.to_vec();
+        let mut run_first: Option<NodeId> = None;
+        let mut run_text = String::new();
+        let mut run_extras: Vec<NodeId> = Vec::new();
+
+        let flush = |run_first: &mut Option<NodeId>,
+                     run_text: &mut String,
+                     run_extras: &mut Vec<NodeId>,
+                     merges: &mut Vec<(NodeId, String, Vec<NodeId>)>| {
+            if let Some(first_id) = run_first.take() {
+                if !run_extras.is_empty() {
+                    merges.push((
+                        first_id,
+                        std::mem::take(run_text),
+                        std::mem::take(run_extras),
+                    ));
+                } else {
+                    run_text.clear();
+                }
+            }
+        };
+
+        for child_id in children {
+            if let Some(text) = doc.get_node(child_id).and_then(|n| n.text_data()) {
+                if run_first.is_none() {
+                    run_first = Some(child_id);
+                    run_text.push_str(&text.content);
+                } else {
+                    run_text.push_str(&text.content);
+                    run_extras.push(child_id);
+                }
+            } else {
+                flush(&mut run_first, &mut run_text, &mut run_extras, &mut merges);
+            }
+        }
+        flush(&mut run_first, &mut run_text, &mut run_extras, &mut merges);
+    }
+
+    if !merges.is_empty() {
+        let mut mutator = doc.mutate();
+        for (first_id, combined, extras) in merges {
+            mutator.set_node_text(first_id, &combined);
+            for extra_id in extras {
+                mutator.remove_and_drop_node(extra_id);
+            }
+        }
+    }
+}
+
+/// Flip only the active highlight class between `old_active` and `new_active`
+/// in O(1) without touching any text nodes or images.
+fn update_active_mark_class(
+    doc: &mut HtmlDocument,
+    mark_nodes: &[NodeId],
+    old_active: Option<usize>,
+    new_active: Option<usize>,
+) {
+    let class_attr = QualName::new(None, ns!(), local_name!("class"));
+    let mut mutator = doc.mutate();
+    if let Some(old_id) = old_active.and_then(|ix| mark_nodes.get(ix).copied()) {
+        mutator.set_attribute(old_id, class_attr.clone(), "gpui-find");
+    }
+    if let Some(new_id) = new_active.and_then(|ix| mark_nodes.get(ix).copied()) {
+        mutator.set_attribute(new_id, class_attr, "gpui-find gpui-find-cur");
+    }
+}
+
+/// Walk visible text nodes in document order and wrap smart-case matches of
+/// `query` in `<mark class="gpui-find">` elements in place.
+fn apply_dom_find_highlights(
+    doc: &mut HtmlDocument,
+    query: &str,
+    active_match: Option<usize>,
+) -> Vec<NodeId> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+
+    let start_id = doc
+        .find_body_node()
+        .map(|n| n.id)
+        .unwrap_or_else(|| doc.root_node().id);
+
+    // Collect matching text nodes in pre-order (document order).
+    let mut targets: Vec<(NodeId, String, Vec<std::ops::Range<usize>>)> = Vec::new();
+    let mut stack = vec![start_id];
+    while let Some(node_id) = stack.pop() {
+        let Some(node) = doc.get_node(node_id) else {
+            continue;
+        };
+        if let Some(el) = node.element_data() {
+            let tag = el.name.local.as_ref();
+            if matches!(
+                tag,
+                "script" | "style" | "title" | "head" | "noscript" | "svg"
+            ) {
+                continue;
+            }
+            if doc.resolved_style_value(node_id, "display") == "none" {
+                continue;
+            }
+            for &child_id in node.children.iter().rev() {
+                stack.push(child_id);
+            }
+        } else if let Some(text) = node.text_data() {
+            if !text.content.trim().is_empty() {
+                let matches = find_matches_in_text(&text.content, query);
+                if !matches.is_empty() {
+                    targets.push((node_id, text.content.clone(), matches));
+                }
+            }
+        } else {
+            for &child_id in node.children.iter().rev() {
+                stack.push(child_id);
+            }
+        }
+    }
+
+    if targets.is_empty() {
+        return Vec::new();
+    }
+
+    let mark_tag = QualName::new(None, ns!(html), local_name!("mark"));
+    let class_attr = QualName::new(None, ns!(), local_name!("class"));
+    let mut mark_nodes = Vec::new();
+    let mut mutator = doc.mutate();
+
+    for (text_node_id, text, matches) in targets {
+        let mut replacements: Vec<NodeId> = Vec::with_capacity(matches.len() * 2 + 1);
+        let mut last = 0usize;
+        for range in matches {
+            if range.start > last {
+                replacements.push(mutator.create_text_node(&text[last..range.start]));
+            }
+            let match_ix = mark_nodes.len();
+            let class_val = if active_match == Some(match_ix) {
+                "gpui-find gpui-find-cur"
+            } else {
+                "gpui-find"
+            };
+            let mark_id = mutator.create_element(
+                mark_tag.clone(),
+                vec![Attribute {
+                    name: class_attr.clone(),
+                    value: class_val.to_string(),
+                }],
+            );
+            let inner_text = mutator.create_text_node(&text[range.clone()]);
+            mutator.append_children(mark_id, &[inner_text]);
+            mark_nodes.push(mark_id);
+            replacements.push(mark_id);
+            last = range.end;
+        }
+        if last < text.len() {
+            replacements.push(mutator.create_text_node(&text[last..]));
+        }
+        mutator.replace_node_with(text_node_id, &replacements);
+    }
+
+    mark_nodes
 }
 
 fn email_ua_stylesheets() -> Vec<UserAgentStylesheet> {
@@ -1448,5 +1723,49 @@ severity = critical<br>
             left.location.x,
             right.location.x
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn in_place_dom_find_highlights_and_restores_text_cleanly() {
+        let html = "<!DOCTYPE html><html><body><p>Hello foo bar and Foo baz</p></body></html>";
+        let mut doc = HtmlDocument::from_html(
+            html,
+            DocumentConfig {
+                viewport: Some(Viewport {
+                    window_size: (600, 400),
+                    hidpi_scale: 1.0,
+                    color_scheme: ColorScheme::Light,
+                    zoom: 1.0,
+                }),
+                ua_stylesheets: email_ua_stylesheets(),
+                ..Default::default()
+            },
+        );
+        doc.resolve_frame(Timestamp::from_duration(Duration::ZERO));
+
+        // 1. Apply in-place highlights for "foo" (2 smart-case matches).
+        let mut marks = apply_dom_find_highlights(&mut doc, "foo", Some(0));
+        assert_eq!(marks.len(), 2);
+        assert_eq!(
+            doc.query_selector("mark.gpui-find-cur").unwrap(),
+            Some(marks[0])
+        );
+
+        // 2. O(1) active class flip to match 1.
+        update_active_mark_class(&mut doc, &marks, Some(0), Some(1));
+        assert_eq!(
+            doc.query_selector("mark.gpui-find-cur").unwrap(),
+            Some(marks[1])
+        );
+
+        // 3. Unwrap & coalesce text nodes, then search a longer spanning query "foo bar".
+        clear_dom_find_highlights(&mut doc, &mut marks);
+        assert!(marks.is_empty());
+        assert_eq!(doc.query_selector("mark.gpui-find").unwrap(), None);
+
+        let mut marks2 = apply_dom_find_highlights(&mut doc, "foo bar", Some(0));
+        assert_eq!(marks2.len(), 1);
+        clear_dom_find_highlights(&mut doc, &mut marks2);
+        assert_eq!(doc.query_selector("mark.gpui-find").unwrap(), None);
     }
 }

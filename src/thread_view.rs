@@ -38,6 +38,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 /// Events emitted from `ThreadView` to `AppView`.
 pub enum ThreadViewEvent {
@@ -118,6 +119,7 @@ pub struct ThreadView {
     /// Match counts found in collapsed (unloaded) messages via background scan.
     collapsed_match_counts: HashMap<usize, usize>,
     scanning_collapsed: usize,
+    find_debounce_task: Option<Task<()>>,
 }
 
 impl EventEmitter<ThreadViewEvent> for ThreadView {}
@@ -187,9 +189,14 @@ impl ThreadView {
             |this, input, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
                     let q = input.read(cx).value().to_string();
-                    this.on_find_query_changed(q, window, cx);
+                    this.schedule_find_query(q, window, cx);
                 }
                 InputEvent::PressEnter { shift, .. } => {
+                    let q = input.read(cx).value().to_string();
+                    this.find_debounce_task = None;
+                    if this.find_query != q {
+                        this.on_find_query_changed(q, window, cx);
+                    }
                     if *shift {
                         this.step_find_match(-1, window, cx);
                     } else if this.find_query.is_empty() {
@@ -222,6 +229,7 @@ impl ThreadView {
             find_generation: 0,
             collapsed_match_counts: HashMap::new(),
             scanning_collapsed: 0,
+            find_debounce_task: None,
         }
     }
 
@@ -396,6 +404,7 @@ impl ThreadView {
 
     fn clear_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.find_open = false;
+        self.find_debounce_task = None;
         self.find_generation = self.find_generation.wrapping_add(1);
         self.scanning_collapsed = 0;
         self.collapsed_match_counts.clear();
@@ -416,6 +425,28 @@ impl ThreadView {
         }
         window.focus(&self.focus_handle, cx);
         cx.notify();
+    }
+
+    fn schedule_find_query(
+        &mut self,
+        query: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.find_debounce_task = None;
+        if query.is_empty() {
+            self.on_find_query_changed(query, window, cx);
+            return;
+        }
+        self.find_debounce_task = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(120))
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.find_debounce_task = None;
+                this.on_find_query_changed(query, window, cx);
+            });
+        }));
     }
 
     fn on_find_query_changed(
