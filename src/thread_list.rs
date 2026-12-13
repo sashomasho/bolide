@@ -16,13 +16,13 @@ use crate::icons::{lucide_icon, tag_icon_tooltip};
 use crate::keymap::{
     ListArchive, ListBottom, ListDelete, ListDown, ListEditTags, ListHalfPageDown, ListHalfPageUp,
     ListNextUnread, ListOpen, ListPageDown, ListPageUp, ListPrevUnread, ListRefresh, ListSearch,
-    ListSender, ListToggleFlag, ListToggleUnread, ListTop, ListUp, QueryEscape, ZoomReset,
+    ListSender, ListSpam, ListToggleFlag, ListToggleUnread, ListTop, ListUp, QueryEscape,
+    SaveCurrentSearch, UndoTag, ZoomReset,
 };
 use crate::notmuch_db::{SearchEvent, TagUpdate, ThreadRow, spawn_search};
 use crate::zoom::AppZoom;
 use gpui_kit::component::{
     ActiveTheme, Sizable,
-    button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
     tooltip::Tooltip,
 };
@@ -195,15 +195,6 @@ impl ThreadListView {
         let query = self.query_input.read(cx).value().to_string();
         window.focus(&self.focus_handle, cx);
         self.start_search(query, cx);
-    }
-
-    fn run_preset(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let q = query.to_string();
-        self.query_input.update(cx, |input, cx| {
-            input.set_value(q.clone(), window, cx);
-        });
-        window.focus(&self.focus_handle, cx);
-        self.start_search(q, cx);
     }
 
     fn start_search(&mut self, query: String, cx: &mut Context<Self>) {
@@ -386,22 +377,24 @@ impl ThreadListView {
         });
     }
 
-    fn toggle_delete_on_selected(&mut self, cx: &mut Context<Self>) {
+    fn toggle_exclude_tag_on_selected(
+        &mut self,
+        tag: &str,
+        add_label: &str,
+        remove_label: &str,
+        cx: &mut Context<Self>,
+    ) {
         let Some(row) = self.threads.get(self.selected_index) else {
             return;
         };
-        let is_deleted = row.tags.iter().any(|t| t == "deleted");
-        let (add, remove, label) = if is_deleted {
-            (
-                Vec::new(),
-                vec!["deleted".to_string()],
-                "Undeleted".to_string(),
-            )
+        let has_tag = row.tags.iter().any(|t| t == tag);
+        let (add, remove, label) = if has_tag {
+            (Vec::new(), vec![tag.to_string()], remove_label.to_string())
         } else {
             (
-                vec!["deleted".to_string()],
+                vec![tag.to_string()],
                 vec!["inbox".to_string()],
-                "Marked deleted".to_string(),
+                add_label.to_string(),
             )
         };
         cx.emit(ThreadListEvent::MutateThreadTags {
@@ -410,7 +403,7 @@ impl ThreadListView {
             remove,
             label,
         });
-        if !is_deleted {
+        if !has_tag {
             self.move_by(1, cx);
         }
     }
@@ -438,26 +431,202 @@ impl ThreadListView {
         let theme = cx.theme();
         let border = theme.border;
         let bg = theme.secondary;
+        let fg = theme.foreground;
         let muted_fg = theme.muted_foreground;
-        let searches = AppConfig::global(cx).effective_searches();
+        let hover_bg = theme.list_hover;
+        let active_bg = theme.list_active;
+        let active_fg = theme.list_active_border;
 
-        let mut presets = div()
+        let selected = self.threads.get(self.selected_index);
+        let has_sel = selected.is_some();
+        let in_inbox = selected.is_some_and(|r| r.tags.iter().any(|t| t == "inbox"));
+        let is_spam = selected.is_some_and(|r| r.tags.iter().any(|t| t == "spam"));
+        let is_deleted = selected.is_some_and(|r| r.tags.iter().any(|t| t == "deleted"));
+        let is_unread = selected.is_some_and(|r| r.unread);
+        let is_flagged = selected.is_some_and(|r| r.tags.iter().any(|t| t == "flagged"));
+
+        let tool_btn = |id: &'static str,
+                        icon: &'static str,
+                        tip: &'static str,
+                        active: bool,
+                        enabled: bool| {
+            let icon_color = if active {
+                active_fg
+            } else if enabled {
+                muted_fg
+            } else {
+                muted_fg
+            };
+            div()
+                .id(id)
+                .w_7()
+                .h_7()
+                .rounded_md()
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .bg(if active {
+                    active_bg
+                } else {
+                    transparent_black()
+                })
+                .when(!enabled, |el| el.opacity(0.35))
+                .when(enabled, |el| {
+                    el.cursor_pointer()
+                        .hover(move |s| {
+                            s.bg(if active { active_bg } else { hover_bg })
+                                .text_color(if active { active_fg } else { fg })
+                        })
+                        .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                })
+                .child(lucide_icon(icon).size_4().text_color(icon_color))
+        };
+
+        let sep = || div().w(px(1.0)).h_4().mx_1().bg(border).flex_shrink_0();
+
+        let toolbar = div()
             .flex()
             .flex_row()
             .items_center()
-            .gap_1()
-            .pl_2()
-            .border_l_1()
-            .border_color(border);
-        for (ix, search) in searches.into_iter().enumerate() {
-            let active = self.active_query.trim() == search.query.trim();
-            let query = search.query;
-            let btn = Button::new(("preset-search", ix)).small().label(search.name);
-            let btn = if active { btn.primary() } else { btn.outline() };
-            presets = presets.child(btn.on_click(cx.listener(move |this, _, window, cx| {
-                this.run_preset(&query, window, cx);
-            })));
-        }
+            .gap_0p5()
+            .flex_shrink_0()
+            .child(
+                tool_btn(
+                    "tb-archive",
+                    if in_inbox { "archive" } else { "inbox" },
+                    if in_inbox {
+                        "Archive thread (a)"
+                    } else {
+                        "Move to inbox (a)"
+                    },
+                    false,
+                    has_sel,
+                )
+                .when(has_sel, |el| {
+                    el.on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_tag_on_selected("inbox", "Moved to inbox", "Archived", cx);
+                    }))
+                }),
+            )
+            .child(
+                tool_btn(
+                    "tb-spam",
+                    "octagon-alert",
+                    if is_spam {
+                        "Not spam (S)"
+                    } else {
+                        "Mark spam (S)"
+                    },
+                    is_spam,
+                    has_sel,
+                )
+                .when(has_sel, |el| {
+                    el.on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_exclude_tag_on_selected(
+                            "spam",
+                            "Marked spam",
+                            "Removed spam",
+                            cx,
+                        );
+                    }))
+                }),
+            )
+            .child(
+                tool_btn(
+                    "tb-delete",
+                    "trash",
+                    if is_deleted {
+                        "Undelete (D)"
+                    } else {
+                        "Delete (D)"
+                    },
+                    is_deleted,
+                    has_sel,
+                )
+                .when(has_sel, |el| {
+                    el.on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_exclude_tag_on_selected(
+                            "deleted",
+                            "Marked deleted",
+                            "Undeleted",
+                            cx,
+                        );
+                    }))
+                }),
+            )
+            .child(sep())
+            .child(
+                tool_btn(
+                    "tb-unread",
+                    if is_unread { "mail-open" } else { "mail" },
+                    if is_unread {
+                        "Mark read (N)"
+                    } else {
+                        "Mark unread (N)"
+                    },
+                    is_unread,
+                    has_sel,
+                )
+                .when(has_sel, |el| {
+                    el.on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_tag_on_selected("unread", "Marked unread", "Marked read", cx);
+                    }))
+                }),
+            )
+            .child(
+                tool_btn(
+                    "tb-flag",
+                    "star",
+                    if is_flagged {
+                        "Unflag (*)"
+                    } else {
+                        "Flag (*)"
+                    },
+                    is_flagged,
+                    has_sel,
+                )
+                .when(has_sel, |el| {
+                    el.on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_tag_on_selected("flagged", "Flagged", "Unflagged", cx);
+                    }))
+                }),
+            )
+            .child(
+                tool_btn("tb-tags", "tag", "Edit tags (l)", false, has_sel).when(has_sel, |el| {
+                    el.on_click(cx.listener(|this, _, _, cx| {
+                        this.edit_tags_on_selected(cx);
+                    }))
+                }),
+            )
+            .child(sep())
+            .child(
+                tool_btn("tb-refresh", "refresh-cw", "Refresh ($ / r)", false, true).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        let q = this.active_query.clone();
+                        this.start_search(q, cx);
+                    }),
+                ),
+            )
+            .child(
+                tool_btn("tb-undo", "undo-2", "Undo last tag change (u)", false, true).on_click(
+                    |_, window, cx| {
+                        window.dispatch_action(Box::new(UndoTag), cx);
+                    },
+                ),
+            )
+            .child(
+                tool_btn(
+                    "tb-save-search",
+                    "bookmark-plus",
+                    "Save current search (W)",
+                    false,
+                    true,
+                )
+                .on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(SaveCurrentSearch), cx);
+                }),
+            );
 
         div()
             .key_context("QueryBar")
@@ -472,33 +641,18 @@ impl ThreadListView {
             .items_center()
             .gap_2()
             .px_3()
-            .py_2()
+            .py_1p5()
             .bg(bg)
             .border_b_1()
             .border_color(border)
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(muted_fg)
-                    .child("Query:"),
-            )
+            .child(lucide_icon("search").size_4().flex_shrink_0().text_color(muted_fg))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .child(Input::new(&self.query_input).small().cleanable(true)),
             )
-            .child(
-                Button::new("run-query")
-                    .small()
-                    .primary()
-                    .label("Search")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.submit_query(window, cx);
-                    })),
-            )
-            .child(presets)
+            .child(toolbar)
     }
 
     fn render_row(
@@ -1081,8 +1235,21 @@ impl Render for ThreadListView {
                     .on_action(cx.listener(|this, _: &ListArchive, _, cx| {
                         this.toggle_tag_on_selected("inbox", "Moved to inbox", "Archived", cx);
                     }))
+                    .on_action(cx.listener(|this, _: &ListSpam, _, cx| {
+                        this.toggle_exclude_tag_on_selected(
+                            "spam",
+                            "Marked spam",
+                            "Removed spam",
+                            cx,
+                        );
+                    }))
                     .on_action(cx.listener(|this, _: &ListDelete, _, cx| {
-                        this.toggle_delete_on_selected(cx);
+                        this.toggle_exclude_tag_on_selected(
+                            "deleted",
+                            "Marked deleted",
+                            "Undeleted",
+                            cx,
+                        );
                     }))
                     .on_action(cx.listener(|this, _: &ListToggleUnread, _, cx| {
                         this.toggle_tag_on_selected("unread", "Marked unread", "Marked read", cx);

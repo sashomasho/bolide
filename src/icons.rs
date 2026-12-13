@@ -376,5 +376,25 @@ mod tests {
         assert_eq!(resolve_icon_name("verified_user"), Some("shield-check"));
         assert_eq!(resolve_icon_name("check_box"), Some("square-check"));
         assert_eq!(resolve_icon_name("label"), Some("tag"));
+        for toolbar_icon in [
+            "search",
+            "archive",
+            "inbox",
+            "octagon-alert",
+            "trash",
+            "mail",
+            "mail-open",
+            "star",
+            "tag",
+            "refresh-cw",
+            "undo-2",
+            "bookmark-plus",
+        ] {
+            assert_eq!(
+                resolve_icon_name(toolbar_icon),
+                Some(toolbar_icon),
+                "toolbar icon `{toolbar_icon}` missing from AllAssets"
+            );
+        }
     }
 }

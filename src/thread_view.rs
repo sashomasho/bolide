@@ -14,7 +14,7 @@ use crate::keymap::{
     ThreadArchive, ThreadBottom, ThreadClose, ThreadDelete, ThreadEditTags, ThreadHalfPageDown,
     ThreadHalfPageUp, ThreadNextMessage, ThreadNextThread, ThreadNextUnread, ThreadPageDown,
     ThreadPageUp, ThreadPrevMessage, ThreadPrevThread, ThreadPrevUnread, ThreadRemoteImages,
-    ThreadScrollDown, ThreadScrollUp, ThreadSender, ThreadToggleAll, ThreadToggleFlag,
+    ThreadScrollDown, ThreadScrollUp, ThreadSender, ThreadSpam, ThreadToggleAll, ThreadToggleFlag,
     ThreadToggleHtml, ThreadToggleMessage, ThreadToggleUnread, ThreadTop, ZoomReset,
 };
 use crate::mail::load_email;
@@ -354,22 +354,24 @@ impl ThreadView {
         });
     }
 
-    fn toggle_delete_thread(&mut self, cx: &mut Context<Self>) {
-        let is_deleted = self
+    fn toggle_exclude_tag_thread(
+        &mut self,
+        tag: &str,
+        add_label: &str,
+        remove_label: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let has_tag = self
             .messages
             .iter()
-            .any(|m| m.meta.tags.iter().any(|t| t == "deleted"));
-        let (add, remove, label) = if is_deleted {
-            (
-                Vec::new(),
-                vec!["deleted".to_string()],
-                "Undeleted thread".to_string(),
-            )
+            .any(|m| m.meta.tags.iter().any(|t| t == tag));
+        let (add, remove, label) = if has_tag {
+            (Vec::new(), vec![tag.to_string()], remove_label.to_string())
         } else {
             (
-                vec!["deleted".to_string()],
+                vec![tag.to_string()],
                 vec!["inbox".to_string()],
-                "Marked thread deleted".to_string(),
+                add_label.to_string(),
             )
         };
         cx.emit(ThreadViewEvent::MutateThreadTags {
@@ -1025,8 +1027,16 @@ impl Render for ThreadView {
             .on_action(cx.listener(|this, _: &ThreadArchive, _, cx| {
                 this.toggle_archive_thread(cx);
             }))
+            .on_action(cx.listener(|this, _: &ThreadSpam, _, cx| {
+                this.toggle_exclude_tag_thread("spam", "Marked thread spam", "Removed spam", cx);
+            }))
             .on_action(cx.listener(|this, _: &ThreadDelete, _, cx| {
-                this.toggle_delete_thread(cx);
+                this.toggle_exclude_tag_thread(
+                    "deleted",
+                    "Marked thread deleted",
+                    "Undeleted thread",
+                    cx,
+                );
             }))
             .on_action(cx.listener(|this, _: &ThreadToggleUnread, _, cx| {
                 this.toggle_tag_on_focused_message("unread", "Marked unread", "Marked read", cx);

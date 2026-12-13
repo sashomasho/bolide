@@ -2090,31 +2090,46 @@ impl AppView {
         for (ix, tab) in self.tabs.iter().enumerate() {
             let active = ix == self.active_tab;
             let tab_id = tab.id;
-            let title = tab.label();
-            let tab_icon: AnyElement = if tab.is_search() {
-                let matched_icon = AppConfig::global(cx)
+            let raw_title = tab.label();
+            let (title, tab_icon): (String, AnyElement) = if tab.is_search() {
+                let matched = AppConfig::global(cx)
                     .effective_searches()
                     .into_iter()
-                    .find(|s| s.query.trim() == title.trim())
-                    .map(|s| effective_search_icon(s.icon.as_deref(), &s.name, &s.query))
-                    .unwrap_or_else(|| {
-                        if title == "tag:inbox" {
+                    .find(|s| s.query.trim() == raw_title.trim());
+                let (display_name, icon_name) = match matched {
+                    Some(s) => {
+                        let ic = effective_search_icon(s.icon.as_deref(), &s.name, &s.query);
+                        (s.name, ic)
+                    }
+                    None => {
+                        let ic = if raw_title == "tag:inbox" {
                             "inbox"
                         } else {
                             "search"
-                        }
-                    });
-                lucide_icon(matched_icon)
-                    .size_4()
-                    .text_color(if active { fg } else { muted_fg })
-                    .into_any_element()
+                        };
+                        (raw_title, ic)
+                    }
+                };
+                (
+                    display_name,
+                    lucide_icon(icon_name)
+                        .size_4()
+                        .flex_shrink_0()
+                        .text_color(if active { fg } else { muted_fg })
+                        .into_any_element(),
+                )
             } else {
-                Icon::new(IconName::FileText)
-                    .size_4()
-                    .text_color(if active { fg } else { muted_fg })
-                    .into_any_element()
+                (
+                    raw_title,
+                    Icon::new(IconName::FileText)
+                        .size_4()
+                        .flex_shrink_0()
+                        .text_color(if active { fg } else { muted_fg })
+                        .into_any_element(),
+                )
             };
             let group_name: SharedString = format!("tab-group-{tab_id}").into();
+            let tab_num = (ix < 9).then(|| (ix + 1).to_string());
 
             let pill = div()
                 .id(("workspace-tab", tab_id as usize))
@@ -2123,10 +2138,10 @@ impl AppView {
                 .flex_row()
                 .items_center()
                 .gap_2()
-                .px_4()
+                .px_3p5()
                 .py_2()
-                .min_w(rems(11.0))
-                .max_w(rems(22.0))
+                .min_w(rems(10.0))
+                .max_w(rems(20.0))
                 .flex_shrink_0()
                 .rounded_t_lg()
                 .bg(if active { bg_active } else { transparent_black() })
@@ -2152,6 +2167,15 @@ impl AppView {
                         this.close_tab_by_id(tab_id, window, cx);
                     }),
                 )
+                .when_some(tab_num, |el, num| {
+                    el.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(muted_fg)
+                            .child(num),
+                    )
+                })
                 .child(tab_icon)
                 .child(
                     div()
