@@ -38,7 +38,7 @@ use keymap::{
     ZoomReset,
 };
 use mail::{ParsedEmail, load_email, sample_email};
-use notmuch_db::{BatchTagUpdate, TagChange, TagUpdate, parse_tag_ops};
+use notmuch_db::{BatchTagUpdate, DbRevision, TagChange, TagUpdate, parse_tag_ops};
 use sidebar::{SidebarEvent, SidebarMenuTarget, SidebarView};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -665,6 +665,10 @@ struct AppView {
     default_use_textview: bool,
     allow_remote_images: bool,
     sidebar_drag: Option<(Pixels, u32)>,
+    last_db_rev: Option<DbRevision>,
+    checking_db_rev: bool,
+    _poll_task: Task<()>,
+    _activation_sub: Subscription,
 }
 
 impl AppView {
@@ -724,6 +728,34 @@ impl AppView {
             },
         );
 
+        let activation_sub = cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.check_db_revision(cx);
+            }
+        });
+
+        let poll_task = cx.spawn(async move |this, cx| {
+            loop {
+                let secs = this
+                    .update(cx, |_, cx| AppConfig::global(cx).poll_seconds)
+                    .unwrap_or(0);
+                let sleep_secs = if secs == 0 { 5 } else { secs };
+                cx.background_executor()
+                    .timer(Duration::from_secs(sleep_secs as u64))
+                    .await;
+                let alive = this
+                    .update(cx, |this, cx| {
+                        if AppConfig::global(cx).poll_seconds > 0 {
+                            this.check_db_revision(cx);
+                        }
+                    })
+                    .is_ok();
+                if !alive {
+                    break;
+                }
+            }
+        });
+
         let mut this = Self {
             sidebar,
             _sidebar_sub: sidebar_sub,
@@ -750,8 +782,13 @@ impl AppView {
             default_use_textview: default_mode == ViewMode::Textview,
             allow_remote_images,
             sidebar_drag: None,
+            last_db_rev: None,
+            checking_db_rev: false,
+            _poll_task: poll_task,
+            _activation_sub: activation_sub,
         };
         this.open_search_tab(initial_query, false, window, cx);
+        this.check_db_revision(cx);
 
         let config_errors = AppConfig::global(cx).errors.clone();
         if !config_errors.is_empty() {
@@ -777,6 +814,48 @@ impl AppView {
         let id = self.next_tab_id;
         self.next_tab_id += 1;
         id
+    }
+
+    /// Poll notmuch's cheap Xapian revision counter on a background thread; if
+    /// it advanced (new mail, external tag edits, etc.), incrementally update
+    /// every open search tab, open thread tab, and sidebar unread count.
+    fn check_db_revision(&mut self, cx: &mut Context<Self>) {
+        if self.checking_db_rev {
+            return;
+        }
+        self.checking_db_rev = true;
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async { notmuch_db::db_revision() })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.checking_db_rev = false;
+                let Ok(rev) = res else {
+                    // Transient lock error (e.g. mid `notmuch new`); retry next poll.
+                    return;
+                };
+                if this.last_db_rev.as_ref() == Some(&rev) {
+                    return;
+                }
+                let had_prev = this.last_db_rev.replace(rev.clone()).is_some();
+                if !had_prev {
+                    return;
+                }
+                this.sidebar.update(cx, |s, cx| s.refresh_counts(cx));
+                for tab in &this.tabs {
+                    match &tab.kind {
+                        TabKind::Search { view, .. } => {
+                            view.update(cx, |list, cx| list.on_db_revision(rev.clone(), cx));
+                        }
+                        TabKind::Thread { view, .. } => {
+                            view.update(cx, |t, cx| t.on_db_revision(rev.clone(), cx));
+                        }
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     fn focus_active_tab(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1065,6 +1144,9 @@ impl AppView {
                     }
                 }
                 self.sidebar.update(cx, |s, cx| s.refresh_counts(cx));
+                if !batch.changes.is_empty() {
+                    self.check_db_revision(cx);
+                }
                 match feedback {
                     TagFeedback::Silent => {}
                     TagFeedback::RecordUndo => {

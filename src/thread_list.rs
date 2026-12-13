@@ -20,7 +20,9 @@ use crate::keymap::{
     ListToggleUnread, ListTop, ListUp, ListVisual, QueryEscape, SaveCurrentSearch, UndoTag,
     ZoomReset,
 };
-use crate::notmuch_db::{SearchEvent, TagUpdate, ThreadRow, spawn_search};
+use crate::notmuch_db::{
+    DbRevision, SearchChanges, SearchEvent, TagUpdate, ThreadRow, changes_since, spawn_search,
+};
 use crate::zoom::AppZoom;
 use gpui_kit::component::{
     ActiveTheme, Sizable,
@@ -29,7 +31,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -144,6 +146,11 @@ pub struct ThreadListView {
     scroll_handle: UniformListScrollHandle,
     search_generation: Arc<AtomicU64>,
     search_task: Option<Task<()>>,
+    /// Database revision this list currently reflects (for incremental auto-refresh).
+    seen_rev: Option<DbRevision>,
+    syncing: bool,
+    pending_sync_rev: Option<DbRevision>,
+    sync_task: Option<Task<()>>,
     status: SearchStatus,
     active_drag: Option<ColumnDrag>,
 }
@@ -191,11 +198,15 @@ impl ThreadListView {
             scroll_handle: UniformListScrollHandle::new(),
             search_generation: Arc::new(AtomicU64::new(0)),
             search_task: None,
+            seen_rev: None,
+            syncing: false,
+            pending_sync_rev: None,
+            sync_task: None,
             status: SearchStatus::Searching { loaded: 0 },
             active_drag: None,
         };
 
-        view.start_search(initial_query, cx);
+        view.start_search(initial_query, false, cx);
         view
     }
 
@@ -207,22 +218,40 @@ impl ThreadListView {
     fn submit_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let query = self.query_input.read(cx).value().to_string();
         window.focus(&self.focus_handle, cx);
-        self.start_search(query, cx);
+        self.start_search(query, false, cx);
     }
 
-    fn start_search(&mut self, query: String, cx: &mut Context<Self>) {
+    /// Re-run the active query, dropping dimmed stale rows while keeping the
+    /// cursor on the same thread (if it still matches) and pruning marks.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        let q = self.active_query.clone();
+        self.start_search(q, true, cx);
+    }
+
+    fn start_search(&mut self, query: String, preserve_selection: bool, cx: &mut Context<Self>) {
         let generation = self.search_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        let restore_id = if preserve_selection {
+            self.threads.get(self.selected_index).map(|r| r.id.clone())
+        } else {
+            None
+        };
         self.active_query = query.clone();
         cx.emit(ThreadListEvent::QueryChanged {
             query: query.clone(),
         });
         self.threads.clear();
         self.stale_threads.clear();
-        self.marked.clear();
+        if !preserve_selection {
+            self.marked.clear();
+            self.selected_index = 0;
+            self.scroll_handle.scroll_to_item(0, ScrollStrategy::Top);
+        }
         self.visual = None;
-        self.selected_index = 0;
+        self.seen_rev = None;
+        self.syncing = false;
+        self.pending_sync_rev = None;
+        self.sync_task = None;
         self.status = SearchStatus::Searching { loaded: 0 };
-        self.scroll_handle.scroll_to_item(0, ScrollStrategy::Top);
 
         let mut rx = spawn_search(query, generation, self.search_generation.clone());
 
@@ -248,12 +277,33 @@ impl ThreadListView {
                                 generation: g,
                                 count,
                                 elapsed_ms,
+                                revision,
                             } if g == current => {
                                 this.status = SearchStatus::Done { count, elapsed_ms };
+                                this.seen_rev = Some(revision);
+                                if preserve_selection {
+                                    if !this.marked.is_empty() {
+                                        let present: HashSet<&str> =
+                                            this.threads.iter().map(|r| r.id.as_str()).collect();
+                                        this.marked.retain(|id| present.contains(id.as_str()));
+                                    }
+                                    if let Some(ref target_id) = restore_id {
+                                        if let Some(pos) =
+                                            this.threads.iter().position(|r| &r.id == target_id)
+                                        {
+                                            this.selected_index = pos;
+                                            this.scroll_handle
+                                                .scroll_to_item(pos, ScrollStrategy::Nearest);
+                                        }
+                                    }
+                                }
                                 if !this.threads.is_empty()
                                     && this.selected_index >= this.threads.len()
                                 {
                                     this.selected_index = this.threads.len() - 1;
+                                }
+                                if let Some(pending) = this.pending_sync_rev.take() {
+                                    this.on_db_revision(pending, cx);
                                 }
                                 cx.notify();
                                 false
@@ -277,6 +327,130 @@ impl ThreadListView {
             }
         }));
 
+        cx.notify();
+    }
+
+    /// Incrementally sync this list when the notmuch database revision advances
+    /// (e.g. new mail arrived or another client updated tags).
+    pub fn on_db_revision(&mut self, rev: DbRevision, cx: &mut Context<Self>) {
+        let Some(since) = self.seen_rev.clone() else {
+            // Initial search still streaming; remember so we sync right after.
+            self.pending_sync_rev = Some(rev);
+            return;
+        };
+        if since.uuid == rev.uuid && since.revision >= rev.revision {
+            return;
+        }
+        if self.syncing {
+            self.pending_sync_rev = Some(rev);
+            return;
+        }
+
+        self.syncing = true;
+        let query = self.active_query.clone();
+        let gen_expected = self.search_generation.load(Ordering::Acquire);
+        self.sync_task = Some(cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { changes_since(&query, &since) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.syncing = false;
+                if this.search_generation.load(Ordering::Acquire) != gen_expected {
+                    return;
+                }
+                match res {
+                    Ok(Some(changes)) => {
+                        this.seen_rev = Some(changes.revision.clone());
+                        if !changes.changed.is_empty() {
+                            this.apply_changes(changes, cx);
+                        }
+                    }
+                    Ok(None) => {
+                        // Database UUID changed or >1000 threads changed: full refresh.
+                        this.refresh(cx);
+                        return;
+                    }
+                    Err(_) => {
+                        // Transient lock error (e.g. mid `notmuch new`); retry next poll.
+                    }
+                }
+                if let Some(pending) = this.pending_sync_rev.take() {
+                    this.on_db_revision(pending, cx);
+                }
+            });
+        }));
+    }
+
+    fn apply_changes(&mut self, changes: SearchChanges, cx: &mut Context<Self>) {
+        let sel_id = self.threads.get(self.selected_index).map(|r| r.id.clone());
+        let mut index_by_id: HashMap<String, usize> = self
+            .threads
+            .iter()
+            .enumerate()
+            .map(|(ix, r)| (r.id.clone(), ix))
+            .collect();
+        let mut fresh: HashMap<String, ThreadRow> = changes
+            .matching
+            .into_iter()
+            .map(|r| (r.id.clone(), r))
+            .collect();
+
+        let mut to_insert: Vec<ThreadRow> = Vec::new();
+        for id in changes.changed {
+            match fresh.remove(&id) {
+                None => {
+                    if index_by_id.contains_key(&id) {
+                        self.stale_threads.insert(id);
+                    }
+                }
+                Some(row) => {
+                    self.stale_threads.remove(&id);
+                    if let Some(&ix) = index_by_id.get(&id) {
+                        let is_selected = sel_id.as_deref() == Some(id.as_str());
+                        if self.threads[ix].newest_date == row.newest_date || is_selected {
+                            self.threads[ix] = row;
+                        } else {
+                            to_insert.push(row);
+                        }
+                    } else {
+                        to_insert.push(row);
+                    }
+                }
+            }
+        }
+
+        if !to_insert.is_empty() {
+            let moved: HashSet<String> = to_insert.iter().map(|r| r.id.clone()).collect();
+            self.threads.retain(|r| !moved.contains(&r.id));
+            // Insert newest-first by `newest_date`.
+            for row in to_insert {
+                let pos = self
+                    .threads
+                    .iter()
+                    .position(|r| r.newest_date < row.newest_date)
+                    .unwrap_or(self.threads.len());
+                self.threads.insert(pos, row);
+            }
+            index_by_id = self
+                .threads
+                .iter()
+                .enumerate()
+                .map(|(ix, r)| (r.id.clone(), ix))
+                .collect();
+        }
+
+        if let Some(ref target_id) = sel_id {
+            if let Some(&ix) = index_by_id.get(target_id) {
+                self.selected_index = ix;
+            }
+        }
+        if !self.threads.is_empty() && self.selected_index >= self.threads.len() {
+            self.selected_index = self.threads.len() - 1;
+        }
+        if let SearchStatus::Done { count, .. } = &mut self.status {
+            *count = self.threads.len();
+        }
         cx.notify();
     }
 
@@ -838,8 +1012,7 @@ impl ThreadListView {
                     true,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
-                    let q = this.active_query.clone();
-                    this.start_search(q, cx);
+                    this.refresh(cx);
                 })),
             )
             .child(
@@ -1552,8 +1725,7 @@ impl Render for ThreadListView {
                         this.focus_query_bar(window, cx);
                     }))
                     .on_action(cx.listener(|this, _: &ListRefresh, _, cx| {
-                        let q = this.active_query.clone();
-                        this.start_search(q, cx);
+                        this.refresh(cx);
                     }))
                     .on_action(cx.listener(|this, _: &ListToggleMark, _, cx| {
                         this.toggle_mark_at(this.selected_index, true, cx);

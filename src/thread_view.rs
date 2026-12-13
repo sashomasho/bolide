@@ -26,7 +26,10 @@ use crate::keymap::{
     ZoomReset,
 };
 use crate::mail::load_email;
-use crate::notmuch_db::{TagUpdate, ThreadDetail, ThreadMessageMeta, from_sender_query};
+use crate::notmuch_db::{
+    DbRevision, TagUpdate, ThreadDetail, ThreadMessageMeta, from_sender_query,
+    load_thread_messages_if_changed,
+};
 use crate::thread_list::{render_status_icons, tag_colors};
 use crate::zoom::AppZoom;
 use gpui_kit::component::{
@@ -154,6 +157,10 @@ pub struct ThreadView {
     collapsed_match_counts: HashMap<usize, usize>,
     scanning_collapsed: usize,
     find_debounce_task: Option<Task<()>>,
+    /// Database revision this thread snapshot reflects (for auto-refresh).
+    seen_rev: DbRevision,
+    sync_generation: u64,
+    sync_task: Option<Task<()>>,
 }
 
 impl EventEmitter<ThreadViewEvent> for ThreadView {}
@@ -266,6 +273,9 @@ impl ThreadView {
             collapsed_match_counts: HashMap::new(),
             scanning_collapsed: 0,
             find_debounce_task: None,
+            seen_rev: detail.revision,
+            sync_generation: 0,
+            sync_task: None,
         }
     }
 
@@ -775,6 +785,8 @@ impl ThreadView {
         if self.thread_id != update.thread_id {
             return;
         }
+        // Invalidate any in-flight auto-refresh read from before this mutation.
+        self.sync_generation = self.sync_generation.wrapping_add(1);
         let mut changed = false;
         for msg_tags in &update.messages {
             if let Some(slot) = self.messages.iter_mut().find(|s| s.meta.id == msg_tags.id) {
@@ -786,6 +798,114 @@ impl ThreadView {
         if changed {
             cx.notify();
         }
+    }
+
+    /// Incrementally refresh this thread if external changes touched any of its
+    /// messages (e.g. a new reply arrived or another client changed tags).
+    pub fn on_db_revision(&mut self, rev: DbRevision, cx: &mut Context<Self>) {
+        if self.seen_rev.uuid == rev.uuid && self.seen_rev.revision >= rev.revision {
+            return;
+        }
+        let thread_id = self.thread_id.clone();
+        let since = self.seen_rev.clone();
+        self.sync_generation = self.sync_generation.wrapping_add(1);
+        let generation = self.sync_generation;
+
+        self.sync_task = Some(cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { load_thread_messages_if_changed(&thread_id, &since) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.sync_generation != generation {
+                    return;
+                }
+                match res {
+                    Ok(Some(detail)) => this.apply_refreshed_detail(detail, cx),
+                    Ok(None) => {
+                        this.seen_rev = rev;
+                    }
+                    Err(_) => {
+                        // Transient lock error or deleted thread; retry on next poll.
+                    }
+                }
+            });
+        }));
+    }
+
+    fn apply_refreshed_detail(&mut self, detail: ThreadDetail, cx: &mut Context<Self>) {
+        self.seen_rev = detail.revision;
+        self.subject = detail.subject;
+
+        let same_shape = self.messages.len() == detail.messages.len()
+            && self
+                .messages
+                .iter()
+                .zip(detail.messages.iter())
+                .all(|(old, new)| old.meta.id == new.id && old.meta.path == new.path);
+
+        if same_shape {
+            for (slot, meta) in self.messages.iter_mut().zip(detail.messages) {
+                slot.meta = meta;
+            }
+            cx.notify();
+            return;
+        }
+
+        let focused_id = self
+            .messages
+            .get(self.focused_index)
+            .map(|s| s.meta.id.clone());
+        let mut existing: HashMap<String, MessageSlot> = self
+            .messages
+            .drain(..)
+            .map(|slot| (slot.meta.id.clone(), slot))
+            .collect();
+
+        let allow = self.allow_remote_images;
+        let use_tv = self.default_use_textview;
+        let mut rebuilt = Vec::with_capacity(detail.messages.len());
+        for (ix, meta) in detail.messages.into_iter().enumerate() {
+            if let Some(mut slot) = existing.remove(&meta.id) {
+                let path_changed = slot.meta.path != meta.path;
+                slot.meta = meta;
+                if path_changed {
+                    slot.loaded = None;
+                    if slot.expanded {
+                        Self::load_slot(ix, &mut slot, allow, use_tv, cx);
+                    }
+                }
+                rebuilt.push(slot);
+            } else {
+                let expanded = meta.unread;
+                let mut slot = MessageSlot {
+                    meta,
+                    expanded,
+                    loaded: None,
+                };
+                if expanded {
+                    Self::load_slot(ix, &mut slot, allow, use_tv, cx);
+                }
+                rebuilt.push(slot);
+            }
+        }
+
+        self.messages = rebuilt;
+        if !self.marked.is_empty() {
+            let present: HashSet<&str> =
+                self.messages.iter().map(|s| s.meta.id.as_str()).collect();
+            self.marked.retain(|id| present.contains(id.as_str()));
+        }
+        if let Some(ref fid) = focused_id {
+            if let Some(pos) = self.messages.iter().position(|s| &s.meta.id == fid) {
+                self.focused_index = pos;
+            }
+        }
+        if !self.messages.is_empty() && self.focused_index >= self.messages.len() {
+            self.focused_index = self.messages.len() - 1;
+        }
+        self.list_state.reset(self.messages.len());
+        cx.notify();
     }
 
     fn toggle_archive_thread(&mut self, cx: &mut Context<Self>) {

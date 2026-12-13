@@ -58,6 +58,8 @@ pub const DEFAULT_SIDEBAR_WIDTH_PX: u32 = 220;
 pub const DEFAULT_DATE_WIDTH_PX: u32 = 88;
 /// Default thread-list Authors+count column width in base pixels (`120..=560`).
 pub const DEFAULT_AUTHORS_WIDTH_PX: u32 = 280;
+/// Default interval (in seconds) to poll notmuch for external changes (`0` disables).
+pub const DEFAULT_POLL_SECONDS: u32 = 30;
 
 /// Default `[display] status-icons` slots: one fixed-width slot per entry,
 /// `"a|b"` means the first matching tag wins.
@@ -150,6 +152,8 @@ pub struct AppConfig {
     pub tag_icons: BTreeMap<String, &'static str>,
     /// Default directory for saving attachments (`[attachments] save-dir`, default `~/Downloads`).
     pub save_dir: Option<String>,
+    /// Interval in seconds to poll notmuch for external changes (`[database] poll-seconds`; `0` disables).
+    pub poll_seconds: u32,
     /// Keybinding overrides: `scope ("global"|"list"|"thread"|"sidebar") -> action -> keys`.
     pub keys: BTreeMap<String, BTreeMap<String, Vec<String>>>,
     /// Non-fatal validation warnings for individual entries.
@@ -188,6 +192,7 @@ impl Default for AppConfig {
             tag_colors: BTreeMap::new(),
             tag_icons: BTreeMap::new(),
             save_dir: None,
+            poll_seconds: DEFAULT_POLL_SECONDS,
             keys: BTreeMap::new(),
             errors: Vec::new(),
         }
@@ -444,7 +449,7 @@ pub fn parse_config_str(src: &str, path: PathBuf) -> AppConfig {
     for key in table.keys() {
         if !matches!(
             key.as_str(),
-            "searches" | "display" | "tag-colors" | "tag-icons" | "attachments" | "keys"
+            "searches" | "display" | "tag-colors" | "tag-icons" | "attachments" | "database" | "keys"
         ) {
             cfg.errors.push(format!("Unknown config section `[{key}]`"));
         }
@@ -465,11 +470,35 @@ pub fn parse_config_str(src: &str, path: PathBuf) -> AppConfig {
     if let Some(val) = table.get("attachments") {
         parse_attachments(val, &mut cfg);
     }
+    if let Some(val) = table.get("database") {
+        parse_database(val, &mut cfg);
+    }
     if let Some(val) = table.get("keys") {
         parse_keys(val, &mut cfg);
     }
 
     cfg
+}
+
+fn parse_database(val: &toml::Value, cfg: &mut AppConfig) {
+    let Some(t) = val.as_table() else {
+        cfg.errors
+            .push("`[database]` must be a TOML table".to_string());
+        return;
+    };
+    for (key, v) in t {
+        match key.as_str() {
+            "poll-seconds" => match v.as_integer() {
+                Some(n) if n == 0 || (5..=3600).contains(&n) => cfg.poll_seconds = n as u32,
+                _ => cfg.errors.push(
+                    "`[database] poll-seconds` must be 0 (off) or between 5 and 3600".to_string(),
+                ),
+            },
+            other => cfg
+                .errors
+                .push(format!("Unknown key `[database] {other}`")),
+        }
+    }
 }
 
 fn parse_attachments(val: &toml::Value, cfg: &mut AppConfig) {

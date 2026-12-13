@@ -136,6 +136,12 @@
 # Default folder where attachments are saved (`~/` expands; default ~/Downloads).
 # save-dir = "~/Downloads"
 
+# Database auto-refresh polling.
+[database]
+# How often (in seconds) to check notmuch for external changes (new mail, other clients).
+# Window focus also triggers an immediate check. Set to 0 to disable periodic polling (5..3600).
+# poll-seconds = 30
+
 # Keybinding overrides. Each action takes a single key string or a list;
 # setting an action replaces its defaults, and `[]` unbinds it.
 #

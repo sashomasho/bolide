@@ -23,9 +23,37 @@ const FIRST_BATCH: usize = 100;
 const BATCH: usize = 2000;
 const CANCEL_CHECK_EVERY: usize = 64;
 
+/// More changed threads than this and the list falls back to a full refresh.
+const MAX_CHANGED_THREADS: usize = 1000;
+
+/// Snapshot of the notmuch Xapian database revision counter.
+/// Revisions are only comparable within the same database `uuid`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DbRevision {
+    pub uuid: String,
+    pub revision: u64,
+}
+
+fn revision_of(db: &Database) -> DbRevision {
+    let r = db.revision();
+    #[allow(clippy::unnecessary_cast)]
+    DbRevision {
+        uuid: r.uuid,
+        revision: r.revision as u64,
+    }
+}
+
+/// Cheaply read the current notmuch database revision (changes on every
+/// `notmuch new`, tag mutation, or external mail client write).
+pub fn db_revision() -> Result<DbRevision> {
+    let db = open_ro()?;
+    Ok(revision_of(&db))
+}
+
 #[derive(Clone, Debug)]
 pub struct ThreadRow {
     pub id: String,
+    pub newest_date: i64,
     pub date_label: String,
     pub authors: String,
     pub subject: String,
@@ -45,11 +73,22 @@ pub enum SearchEvent {
         generation: u64,
         count: usize,
         elapsed_ms: f64,
+        revision: DbRevision,
     },
     Error {
         generation: u64,
         message: String,
     },
+}
+
+/// Incremental delta for a search query since a previous [`DbRevision`].
+#[derive(Clone, Debug)]
+pub struct SearchChanges {
+    pub revision: DbRevision,
+    /// Every thread modified since the prior revision (matching or not).
+    pub changed: Vec<String>,
+    /// Subset of `changed` that currently matches the query, newest first.
+    pub matching: Vec<ThreadRow>,
 }
 
 pub fn open_ro() -> Result<Database> {
@@ -123,9 +162,11 @@ fn thread_row(t: &notmuch::Thread, now: &Zoned, tz: &TimeZone) -> ThreadRow {
     let tags: Vec<String> = t.tags().collect();
     let unread = tags.iter().any(|tag| tag == "unread");
     let subject = t.subject().into_owned();
+    let newest_date = t.newest_date();
     ThreadRow {
         id: t.id().to_owned(),
-        date_label: format_thread_date(t.newest_date(), now, tz),
+        newest_date,
+        date_label: format_thread_date(newest_date, now, tz),
         authors: t.authors().join(", "),
         subject: if subject.trim().is_empty() {
             "(No subject)".to_string()
@@ -137,6 +178,73 @@ fn thread_row(t: &notmuch::Thread, now: &Zoned, tz: &TimeZone) -> ThreadRow {
         tags,
         unread,
     }
+}
+
+/// Find threads modified since `since` and which of them currently match
+/// `query`, enabling flicker-free in-place list updates without re-running the
+/// entire search. Returns `Ok(None)` if the database UUID changed or more than
+/// `MAX_CHANGED_THREADS` changed (caller should fall back to a full refresh).
+pub fn changes_since(query: &str, since: &DbRevision) -> Result<Option<SearchChanges>> {
+    let db = open_ro()?;
+    // Capture revision BEFORE querying so concurrent writes are caught next poll.
+    let revision = revision_of(&db);
+    if revision.uuid != since.uuid {
+        return Ok(None);
+    }
+    if revision.revision <= since.revision {
+        return Ok(Some(SearchChanges {
+            revision,
+            changed: Vec::new(),
+            matching: Vec::new(),
+        }));
+    }
+
+    // Intentionally omit excludes so threads newly tagged spam/deleted show up
+    // in `changed` and get dimmed out of the list.
+    let q_mod = db
+        .create_query(&format!("lastmod:{}..", since.revision + 1))
+        .map_err(|e| anyhow!("lastmod query failed: {e}"))?;
+    let mut changed = Vec::new();
+    for t in q_mod
+        .search_threads()
+        .map_err(|e| anyhow!("lastmod search failed: {e}"))?
+    {
+        if changed.len() >= MAX_CHANGED_THREADS {
+            return Ok(None);
+        }
+        changed.push(t.id().to_owned());
+    }
+
+    let mut matching = Vec::new();
+    if !changed.is_empty() {
+        let ids = changed
+            .iter()
+            .map(|id| format!("thread:{id}"))
+            .collect::<Vec<_>>()
+            .join(" or ");
+        let combined = match query.trim() {
+            "" | "*" => ids,
+            q => format!("({q}) and ({ids})"),
+        };
+        let q = db
+            .create_query(&combined)
+            .map_err(|e| anyhow!("delta search query failed: {e}"))?;
+        q.set_sort(Sort::NewestFirst);
+        apply_excludes(&db, &q);
+        let tz = TimeZone::system();
+        let now = Zoned::now();
+        matching = q
+            .search_threads()
+            .map_err(|e| anyhow!("delta search failed: {e}"))?
+            .map(|t| thread_row(&t, &now, &tz))
+            .collect();
+    }
+
+    Ok(Some(SearchChanges {
+        revision,
+        changed,
+        matching,
+    }))
 }
 
 /// Start a streaming notmuch thread search on a background OS thread.
@@ -173,6 +281,7 @@ fn run_search(
 ) -> Result<()> {
     let start = Instant::now();
     let db = open_ro()?;
+    let revision = revision_of(&db);
 
     let q_str = if query.trim().is_empty() { "*" } else { query };
     let q = db
@@ -231,6 +340,7 @@ fn run_search(
         generation,
         count,
         elapsed_ms,
+        revision,
     });
 
     Ok(())
@@ -258,12 +368,51 @@ pub struct ThreadDetail {
     pub thread_id: String,
     pub subject: String,
     pub messages: Vec<ThreadMessageMeta>,
+    pub revision: DbRevision,
 }
 
 /// Load all messages belonging to `thread_id` in reply-tree order (with nesting
 /// depth), without opening the underlying Maildir files yet.
 pub fn load_thread_messages(thread_id: &str) -> Result<ThreadDetail> {
     let db = open_ro()?;
+    let revision = revision_of(&db);
+    load_thread_messages_in_db(&db, thread_id, revision)
+}
+
+/// Reload `thread_id` only if at least one message in it changed since `since`
+/// (or if the database UUID changed). Returns `Ok(None)` when untouched.
+pub fn load_thread_messages_if_changed(
+    thread_id: &str,
+    since: &DbRevision,
+) -> Result<Option<ThreadDetail>> {
+    let db = open_ro()?;
+    let revision = revision_of(&db);
+    if revision.uuid == since.uuid {
+        if revision.revision <= since.revision {
+            return Ok(None);
+        }
+        let q = db
+            .create_query(&format!(
+                "thread:{thread_id} and lastmod:{}..",
+                since.revision + 1
+            ))
+            .map_err(|e| anyhow!("failed to check thread {thread_id} changes: {e}"))?;
+        if q.search_messages()
+            .map_err(|e| anyhow!("failed to search thread {thread_id} changes: {e}"))?
+            .next()
+            .is_none()
+        {
+            return Ok(None);
+        }
+    }
+    load_thread_messages_in_db(&db, thread_id, revision).map(Some)
+}
+
+fn load_thread_messages_in_db(
+    db: &Database,
+    thread_id: &str,
+    revision: DbRevision,
+) -> Result<ThreadDetail> {
     let q = db
         .create_query(&format!("thread:{thread_id}"))
         .map_err(|e| anyhow!("failed to query thread {thread_id}: {e}"))?;
@@ -297,6 +446,7 @@ pub fn load_thread_messages(thread_id: &str) -> Result<ThreadDetail> {
         thread_id: thread_id.to_string(),
         subject,
         messages,
+        revision,
     })
 }
 
