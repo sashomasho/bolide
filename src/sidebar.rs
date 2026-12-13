@@ -686,7 +686,9 @@ impl Render for SidebarView {
         let fg = theme.sidebar_foreground;
         let muted_fg = theme.muted_foreground;
         let hover_bg = theme.sidebar_accent;
-        let active_bg = theme.list_active;
+        let active_bg = theme.sidebar_accent;
+        let cursor_bg = theme.primary;
+        let cursor_fg = theme.primary_foreground;
         let focus_border = theme.list_active_border;
         let badge_bg = theme.muted;
 
@@ -738,11 +740,11 @@ impl Render for SidebarView {
                             .gap_1p5()
                             .cursor_pointer()
                             .bg(if is_cursor {
-                                hover_bg
+                                cursor_bg
                             } else {
                                 transparent_black()
                             })
-                            .hover(move |s| s.bg(hover_bg))
+                            .hover(move |s| s.bg(if is_cursor { cursor_bg } else { hover_bg }))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.cursor = row_ix;
                                 this.toggle_group(&group_name, cx);
@@ -764,7 +766,11 @@ impl Render for SidebarView {
                                     });
                                 }),
                             )
-                            .child(lucide_icon(chevron).size_3p5().text_color(muted_fg))
+                            .child(
+                                lucide_icon(chevron)
+                                    .size_3p5()
+                                    .text_color(if is_cursor { cursor_fg } else { muted_fg }),
+                            )
                             .child(
                                 div()
                                     .flex_1()
@@ -772,7 +778,7 @@ impl Render for SidebarView {
                                     .truncate()
                                     .text_xs()
                                     .font_weight(FontWeight::BOLD)
-                                    .text_color(muted_fg)
+                                    .text_color(if is_cursor { cursor_fg } else { muted_fg })
                                     .child(name.clone()),
                             )
                             .when(is_collapsed && group_unread > 0, |el| {
@@ -780,9 +786,13 @@ impl Render for SidebarView {
                                     div()
                                         .px_1p5()
                                         .rounded_sm()
-                                        .bg(badge_bg)
+                                        .bg(if is_cursor {
+                                            cursor_fg.opacity(0.2)
+                                        } else {
+                                            badge_bg
+                                        })
                                         .text_xs()
-                                        .text_color(muted_fg)
+                                        .text_color(if is_cursor { cursor_fg } else { muted_fg })
                                         .child(group_unread.to_string()),
                                 )
                             }),
@@ -821,7 +831,9 @@ impl Render for SidebarView {
                     .is_some();
                     let group_id: SharedString = format!("sidebar-row-{ix}").into();
 
-                    let row_bg = if is_cursor || is_active {
+                    let row_bg = if is_cursor {
+                        cursor_bg
+                    } else if is_active {
                         active_bg
                     } else {
                         transparent_black()
@@ -841,7 +853,7 @@ impl Render for SidebarView {
                             .gap_2()
                             .cursor_pointer()
                             .bg(row_bg)
-                            .hover(move |s| s.bg(if is_cursor || is_active { active_bg } else { hover_bg }))
+                            .hover(move |s| s.bg(if is_cursor { cursor_bg } else { hover_bg }))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _, _, cx| {
@@ -886,7 +898,11 @@ impl Render for SidebarView {
                                 lucide_icon(icon_name)
                                     .size_4()
                                     .flex_shrink_0()
-                                    .text_color(if is_active || unread > 0 {
+                                    .text_color(if is_cursor {
+                                        cursor_fg
+                                    } else if is_active {
+                                        focus_border
+                                    } else if unread > 0 {
                                         fg
                                     } else {
                                         muted_fg
@@ -903,7 +919,9 @@ impl Render for SidebarView {
                                     } else {
                                         FontWeight::NORMAL
                                     })
-                                    .text_color(if is_active || unread > 0 {
+                                    .text_color(if is_cursor {
+                                        cursor_fg
+                                    } else if is_active || unread > 0 {
                                         fg
                                     } else {
                                         muted_fg
@@ -915,8 +933,10 @@ impl Render for SidebarView {
                                     .id(("sidebar-edit-btn", *ix))
                                     .p_0p5()
                                     .rounded_sm()
-                                    .text_color(muted_fg)
-                                    .hover(move |s| s.text_color(fg))
+                                    .text_color(if is_cursor { cursor_fg } else { muted_fg })
+                                    .hover(move |s| {
+                                        s.text_color(if is_cursor { cursor_fg } else { fg })
+                                    })
                                     .invisible()
                                     .group_hover(group_id, |s| s.visible())
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -934,10 +954,14 @@ impl Render for SidebarView {
                                     div()
                                         .px_1p5()
                                         .rounded_sm()
-                                        .bg(badge_bg)
+                                        .bg(if is_cursor {
+                                            cursor_fg.opacity(0.2)
+                                        } else {
+                                            badge_bg
+                                        })
                                         .text_xs()
                                         .font_weight(FontWeight::BOLD)
-                                        .text_color(fg)
+                                        .text_color(if is_cursor { cursor_fg } else { fg })
                                         .child(unread.to_string()),
                                 )
                             }),
