@@ -77,10 +77,16 @@
 # row-separators = true
 
 # Width of the expanded saved-searches sidebar in px (140 - 480, default 220).
+# Dragging the sidebar edge overrides and saves this; double-click resets.
 # sidebar-width = 220
 
 # Start with the saved-searches sidebar collapsed to a narrow icon rail (default false).
 # sidebar-collapsed = false
+
+# Width of the thread-list Date and Authors columns in px (also resizable by
+# dragging the column dividers; double-click a divider to reset).
+# date-width = 88       # 48 - 200
+# authors-width = 280   # 120 - 560
 
 # Tags omitted from tag pill strips in list rows and message headers.
 # By default, inbox, replied, attachment, signed and encrypted render as status

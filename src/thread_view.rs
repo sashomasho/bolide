@@ -512,14 +512,42 @@ impl ThreadView {
             );
         }
 
+        let pos_badge = if total > 0 {
+            let cur = self.focused_index.min(total - 1) + 1;
+            let tip = if total > 1 {
+                format!("Message {cur} of {total}")
+            } else {
+                "Single message".to_string()
+            };
+            Some(
+                div()
+                    .id("thread-pos-badge")
+                    .flex_shrink_0()
+                    .min_w(rems(1.75))
+                    .px_2()
+                    .py_0p5()
+                    .rounded_full()
+                    .bg(theme.primary)
+                    .text_color(theme.primary_foreground)
+                    .text_xs()
+                    .font_weight(FontWeight::BOLD)
+                    .line_height(rems(0.95))
+                    .text_center()
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .child(format!("{cur}/{total}")),
+            )
+        } else {
+            None
+        };
+
         div()
             .flex()
             .flex_row()
             .items_center()
             .justify_between()
-            .gap_4()
+            .gap_3()
             .px_4()
-            .py_3()
+            .py_2()
             .bg(theme.secondary)
             .border_b_1()
             .border_color(theme.border)
@@ -535,25 +563,20 @@ impl ThreadView {
             .child(
                 div()
                     .flex()
-                    .flex_col()
+                    .flex_row()
+                    .items_center()
+                    .gap_2p5()
                     .min_w_0()
                     .flex_1()
                     .child(
                         div()
+                            .min_w_0()
                             .text_base()
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(FontWeight::BOLD)
                             .truncate()
                             .child(self.subject.clone()),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(format!(
-                                "{total} message{} · {expanded_count} expanded",
-                                if total == 1 { "" } else { "s" }
-                            )),
-                    ),
+                    .when_some(pos_badge, |el, badge| el.child(badge)),
             )
             .child(actions_row)
     }

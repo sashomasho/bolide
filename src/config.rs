@@ -40,6 +40,13 @@ pub enum IconColors {
     None,
 }
 
+/// Default expanded sidebar width in base pixels (`140..=480`).
+pub const DEFAULT_SIDEBAR_WIDTH_PX: u32 = 220;
+/// Default thread-list Date column width in base pixels (`64..=200`).
+pub const DEFAULT_DATE_WIDTH_PX: u32 = 88;
+/// Default thread-list Authors+count column width in base pixels (`120..=560`).
+pub const DEFAULT_AUTHORS_WIDTH_PX: u32 = 280;
+
 /// Default `[display] status-icons` slots: one fixed-width slot per entry,
 /// `"a|b"` means the first matching tag wins.
 pub const DEFAULT_STATUS_ICONS: &[&str] =
@@ -112,6 +119,10 @@ pub struct AppConfig {
     pub sidebar_width_px: u32,
     /// Start with the saved-searches sidebar collapsed to a narrow icon rail.
     pub sidebar_collapsed: bool,
+    /// Thread-list Date column width in base pixels (`64..=200`, default `88`).
+    pub date_width_px: u32,
+    /// Thread-list Authors (+ count pill) column width in base pixels (`120..=560`, default `280`).
+    pub authors_width_px: u32,
     /// Tags hidden from pill strips (defaults to `DEFAULT_HIDDEN_TAGS`; `[]` shows all).
     pub hidden_tags: HashSet<String>,
     /// Fixed-width status icon slots before tags (`[display] status-icons`).
@@ -144,8 +155,10 @@ impl Default for AppConfig {
             allow_remote_images: false,
             row_height_px: 34,
             row_separators: true,
-            sidebar_width_px: 220,
+            sidebar_width_px: DEFAULT_SIDEBAR_WIDTH_PX,
             sidebar_collapsed: false,
+            date_width_px: DEFAULT_DATE_WIDTH_PX,
+            authors_width_px: DEFAULT_AUTHORS_WIDTH_PX,
             hidden_tags: DEFAULT_HIDDEN_TAGS
                 .iter()
                 .map(|s| (*s).to_string())
@@ -603,6 +616,18 @@ fn parse_display(val: &toml::Value, cfg: &mut AppConfig) {
                     "`[display] sidebar-collapsed` must be a boolean".to_string(),
                 ),
             },
+            "date-width" => match v.as_integer() {
+                Some(n) if (48..=200).contains(&n) => cfg.date_width_px = n as u32,
+                _ => cfg.errors.push(
+                    "`[display] date-width` must be an integer between 48 and 200".to_string(),
+                ),
+            },
+            "authors-width" => match v.as_integer() {
+                Some(n) if (120..=560).contains(&n) => cfg.authors_width_px = n as u32,
+                _ => cfg.errors.push(
+                    "`[display] authors-width` must be an integer between 120 and 560".to_string(),
+                ),
+            },
             "hidden-tags" => match v.as_array() {
                 Some(arr) => {
                     cfg.hidden_tags.clear();
@@ -841,6 +866,23 @@ pub fn reorder_saved_searches_on_disk(
     edit_config_file(path, |doc| {
         apply_reorder_searches(doc, ordered_names, seed_if_empty)
     })
+}
+
+/// Update an integer setting inside `[display]` in `config.toml` (creating
+/// `[display]` if needed) while preserving all comments and other sections.
+pub fn set_display_u32_on_disk(path: &Path, key: &str, value: u32) -> Result<()> {
+    edit_config_file(path, |doc| apply_set_display_u32(doc, key, value))
+}
+
+fn apply_set_display_u32(doc: &mut toml_edit::DocumentMut, key: &str, value: u32) -> Result<()> {
+    if !doc.contains_key("display") {
+        doc["display"] = toml_edit::Item::Table(toml_edit::Table::new());
+    }
+    let table = doc["display"]
+        .as_table_mut()
+        .ok_or_else(|| anyhow!("`[display]` in config.toml is not a table"))?;
+    table[key] = toml_edit::value(value as i64);
+    Ok(())
 }
 
 fn apply_reorder_searches(
@@ -1238,6 +1280,13 @@ query = "tag:flagged"
         let reparsed = parse_config_str(&out, PathBuf::from("reordered.toml"));
         let names: Vec<&str> = reparsed.searches.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, vec!["Unread", "Flagged", "Inbox"]);
+
+        apply_set_display_u32(&mut doc, "authors-width", 360).unwrap();
+        apply_set_display_u32(&mut doc, "date-width", 110).unwrap();
+        let with_widths = parse_config_str(&doc.to_string(), PathBuf::from("widths.toml"));
+        assert!(with_widths.errors.is_empty(), "errors: {:?}", with_widths.errors);
+        assert_eq!(with_widths.authors_width_px, 360);
+        assert_eq!(with_widths.date_width_px, 110);
     }
 
     #[::core::prelude::v1::test]

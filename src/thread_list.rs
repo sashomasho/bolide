@@ -9,7 +9,7 @@
 //!   virtualized scrolling over tens of thousands of threads
 //! - `EventEmitter<OpenThreadEvent>` to decouple the list from the message viewer
 
-use crate::config::AppConfig;
+use crate::config::{AppConfig, DEFAULT_AUTHORS_WIDTH_PX, DEFAULT_DATE_WIDTH_PX};
 use crate::icons::{lucide_icon, tag_icon_tooltip};
 use crate::keymap::{
     ListArchive, ListBottom, ListDown, ListEditTags, ListHalfPageDown, ListHalfPageUp,
@@ -52,6 +52,60 @@ pub enum ThreadListEvent {
         subject: String,
         current_tags: Vec<String>,
     },
+    PersistDisplayWidth {
+        key: &'static str,
+        width_px: u32,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResizeColumn {
+    Date,
+    Authors,
+}
+
+impl ResizeColumn {
+    fn config_key(self) -> &'static str {
+        match self {
+            ResizeColumn::Date => "date-width",
+            ResizeColumn::Authors => "authors-width",
+        }
+    }
+
+    fn default_width(self) -> u32 {
+        match self {
+            ResizeColumn::Date => DEFAULT_DATE_WIDTH_PX,
+            ResizeColumn::Authors => DEFAULT_AUTHORS_WIDTH_PX,
+        }
+    }
+
+    fn clamp(self, px: i32) -> u32 {
+        match self {
+            ResizeColumn::Date => px.clamp(48, 200) as u32,
+            ResizeColumn::Authors => px.clamp(120, 560) as u32,
+        }
+    }
+
+    fn read_width(self, cfg: &AppConfig) -> u32 {
+        match self {
+            ResizeColumn::Date => cfg.date_width_px,
+            ResizeColumn::Authors => cfg.authors_width_px,
+        }
+    }
+
+    fn write_width(self, cfg: &mut AppConfig, width_px: u32) {
+        match self {
+            ResizeColumn::Date => cfg.date_width_px = width_px,
+            ResizeColumn::Authors => cfg.authors_width_px = width_px,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ColumnDrag {
+    column: ResizeColumn,
+    start_x: Pixels,
+    start_width_px: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -75,6 +129,7 @@ pub struct ThreadListView {
     search_generation: Arc<AtomicU64>,
     search_task: Option<Task<()>>,
     status: SearchStatus,
+    active_drag: Option<ColumnDrag>,
 }
 
 impl EventEmitter<ThreadListEvent> for ThreadListView {}
@@ -119,6 +174,7 @@ impl ThreadListView {
             search_generation: Arc::new(AtomicU64::new(0)),
             search_task: None,
             status: SearchStatus::Searching { loaded: 0 },
+            active_drag: None,
         };
 
         view.start_search(initial_query, cx);
@@ -411,37 +467,6 @@ impl ThreadListView {
             .child(presets)
     }
 
-    fn render_column_header(&self, cx: &Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let slot_count = AppConfig::global(cx).status_icons.len();
-        let status_width = if slot_count > 0 {
-            Some(rems(
-                slot_count as f32 * 1.0 + slot_count.saturating_sub(1) as f32 * 0.25,
-            ))
-        } else {
-            None
-        };
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_3()
-            .px_3()
-            .py_1()
-            .bg(theme.list_head)
-            .border_b_1()
-            .border_color(theme.border)
-            .text_xs()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(theme.muted_foreground)
-            .child(div().w(rems(5.25)).text_right().child("Date"))
-            .child(div().w(rems(3.0)).text_right().child("Msgs"))
-            .child(div().w(rems(13.25)).child("Authors"))
-            .child(div().flex_1().min_w_0().child("Subject"))
-            .when_some(status_width, |el, w| el.child(div().w(w).flex_shrink_0()))
-            .child(div().w(rems(11.25)).text_right().child("Tags"))
-    }
-
     fn render_row(
         row: &ThreadRow,
         ix: usize,
@@ -474,15 +499,42 @@ impl ThreadListView {
         } else {
             theme.muted_foreground
         };
-        let count_text = if row.matched == row.total {
-            format!("({})", row.total)
-        } else {
-            format!("({}/{})", row.matched, row.total)
-        };
 
         let cfg = AppConfig::global(cx);
         let row_height = rems(cfg.row_height_px as f32 / 16.0);
         let row_separators = cfg.row_separators;
+        let date_width_px = cfg.date_width_px;
+        let date_w = rems(date_width_px as f32 / 16.0);
+        let authors_w = rems(cfg.authors_width_px as f32 / 16.0);
+        let date_overflows = estimate_date_px(&row.date_label, row.unread) > date_width_px as f32;
+        let row_group: SharedString = format!("thread-row-g-{ix}").into();
+
+        let count_badge = if row.total > 1 {
+            let label = if row.matched < row.total {
+                format!("{}/{}", row.matched, row.total)
+            } else {
+                row.total.to_string()
+            };
+            let tip = format!("{} of {} messages match", row.matched, row.total);
+            Some(
+                div()
+                    .id(("thread-count-badge", ix))
+                    .min_w(rems(1.35))
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded_full()
+                    .bg(theme.primary)
+                    .text_color(theme.primary_foreground)
+                    .text_xs()
+                    .font_weight(FontWeight::BOLD)
+                    .line_height(rems(0.9))
+                    .text_center()
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .child(label),
+            )
+        } else {
+            None
+        };
 
         let status_icons = render_status_icons(
             "row-status-icon",
@@ -493,34 +545,74 @@ impl ThreadListView {
             true,
         );
 
-        let mut tag_strip = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_end()
-            .gap_1()
-            .w(rems(11.25))
-            .overflow_hidden()
-            .flex_shrink_0();
-
-        for tag in row
+        let visible_tags: Vec<&String> = row
             .tags
             .iter()
             .filter(|t| !cfg.is_tag_hidden(t))
-            .take(4)
-        {
-            let (pill_bg, pill_fg) = tag_colors(tag, theme.is_dark(), cfg);
-            tag_strip = tag_strip.child(
+            .take(6)
+            .collect();
+        let tag_strip = if visible_tags.is_empty() {
+            None
+        } else {
+            let mut strip = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .flex_shrink_0();
+            for tag in visible_tags {
+                let (pill_bg, pill_fg) = tag_colors(tag, theme.is_dark(), cfg);
+                strip = strip.child(
+                    div()
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded_sm()
+                        .bg(pill_bg)
+                        .text_color(pill_fg)
+                        .text_xs()
+                        .font_weight(FontWeight::NORMAL)
+                        .child(tag.clone()),
+                );
+            }
+            Some(strip)
+        };
+
+        let date_cell = div()
+            .relative()
+            .w(date_w)
+            .flex_shrink_0()
+            .overflow_hidden()
+            .child(
                 div()
-                    .px_1p5()
-                    .py_0p5()
-                    .rounded_sm()
-                    .bg(pill_bg)
-                    .text_color(pill_fg)
+                    .w_full()
+                    .whitespace_nowrap()
+                    .when(!date_overflows, |el| el.text_right())
                     .text_xs()
-                    .child(tag.clone()),
-            );
-        }
+                    .text_color(fg)
+                    .child(row.date_label.clone()),
+            )
+            .when(date_overflows, |el| {
+                let fade_normal = linear_gradient(
+                    90.0,
+                    linear_color_stop(row_bg.opacity(0.0), 0.0),
+                    linear_color_stop(row_bg, 1.0),
+                );
+                let fade_hover = linear_gradient(
+                    90.0,
+                    linear_color_stop(hover_bg.opacity(0.0), 0.0),
+                    linear_color_stop(hover_bg, 1.0),
+                );
+                el.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right_0()
+                        .w(rems(1.25))
+                        .bg(fade_normal)
+                        .group_hover(row_group.clone(), move |s| s.bg(fade_hover)),
+                )
+            });
 
         // Dim the row's contents (keeping the selection highlight/left bar crisp)
         // when the thread no longer matches the active query.
@@ -533,33 +625,28 @@ impl ThreadListView {
             .gap_3()
             .font_weight(weight)
             .when(stale, |el| el.opacity(if gone { 0.45 } else { 0.4 }))
+            .child(date_cell)
             .child(
                 div()
-                    .w(rems(5.25))
+                    .w(authors_w)
                     .flex_shrink_0()
-                    .text_right()
-                    .text_xs()
-                    .text_color(fg)
-                    .child(row.date_label.clone()),
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(fg)
+                            .when(gone, |el| el.line_through())
+                            .child(row.authors.clone()),
+                    )
+                    .when_some(count_badge, |el, badge| el.child(badge.flex_shrink_0())),
             )
-            .child(
-                div()
-                    .w(rems(3.0))
-                    .flex_shrink_0()
-                    .text_right()
-                    .text_xs()
-                    .text_color(fg)
-                    .child(count_text),
-            )
-            .child(
-                div()
-                    .w(rems(13.25))
-                    .flex_shrink_0()
-                    .truncate()
-                    .text_color(fg)
-                    .when(gone, |el| el.line_through())
-                    .child(row.authors.clone()),
-            )
+            .when_some(status_icons, |el, icons| el.child(icons))
+            .when_some(tag_strip, |el, tags| el.child(tags))
             .child(
                 div()
                     .flex_1()
@@ -568,12 +655,11 @@ impl ThreadListView {
                     .text_color(theme.foreground)
                     .when(gone, |el| el.line_through())
                     .child(row.subject.clone()),
-            )
-            .when_some(status_icons, |el, icons| el.child(icons))
-            .child(tag_strip);
+            );
 
         div()
             .id(("thread-row", ix))
+            .group(row_group)
             .h(row_height)
             .w_full()
             .flex()
@@ -601,6 +687,120 @@ impl ThreadListView {
                 }),
             )
             .child(content)
+    }
+
+    fn start_or_reset_column_drag(
+        &mut self,
+        column: ResizeColumn,
+        event: &MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if event.click_count >= 2 {
+            self.active_drag = None;
+            let default_w = column.default_width();
+            column.write_width(cx.global_mut::<AppConfig>(), default_w);
+            cx.emit(ThreadListEvent::PersistDisplayWidth {
+                key: column.config_key(),
+                width_px: default_w,
+            });
+            cx.notify();
+            return;
+        }
+        let start_width_px = column.read_width(AppConfig::global(cx));
+        self.active_drag = Some(ColumnDrag {
+            column,
+            start_x: event.position.x,
+            start_width_px,
+        });
+        cx.notify();
+    }
+
+    fn update_column_drag(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(drag) = self.active_drag else {
+            return;
+        };
+        if !event.dragging() {
+            self.finish_column_drag(cx);
+            return;
+        }
+        let rem_px: f32 = window.rem_size().into();
+        let scale = if rem_px > 0.0 { 16.0 / rem_px } else { 1.0 };
+        let dx_screen: f32 = (event.position.x - drag.start_x).into();
+        let next_w = drag
+            .column
+            .clamp(drag.start_width_px as i32 + (dx_screen * scale).round() as i32);
+        let cur_w = drag.column.read_width(AppConfig::global(cx));
+        if next_w != cur_w {
+            drag.column.write_width(cx.global_mut::<AppConfig>(), next_w);
+            cx.notify();
+        }
+    }
+
+    fn finish_column_drag(&mut self, cx: &mut Context<Self>) {
+        if let Some(drag) = self.active_drag.take() {
+            let final_w = drag.column.read_width(AppConfig::global(cx));
+            if final_w != drag.start_width_px {
+                cx.emit(ThreadListEvent::PersistDisplayWidth {
+                    key: drag.column.config_key(),
+                    width_px: final_w,
+                });
+            }
+            cx.notify();
+        }
+    }
+
+    fn render_resize_handle(
+        &self,
+        id: &'static str,
+        group: &'static str,
+        column: ResizeColumn,
+        center_rem: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let accent = cx.theme().list_active_border;
+        let dragging = self
+            .active_drag
+            .is_some_and(|drag| drag.column == column);
+        let rem_px: f32 = window.rem_size().into();
+        let left_px = px(center_rem * rem_px - 4.0);
+
+        div()
+            .id(id)
+            .group(group)
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(left_px)
+            .w(px(8.0))
+            .cursor_col_resize()
+            .flex()
+            .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.start_or_reset_column_drag(column, event, cx);
+                }),
+            )
+            .child(
+                div()
+                    .w(px(2.0))
+                    .h_full()
+                    .bg(if dragging {
+                        accent
+                    } else {
+                        transparent_black()
+                    })
+                    .group_hover(group, move |s| {
+                        s.bg(if dragging { accent } else { accent.opacity(0.6) })
+                    }),
+            )
     }
 
     fn render_status_bar(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -686,9 +886,18 @@ impl ThreadListView {
 }
 
 impl Render for ThreadListView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let bg = cx.theme().background;
+        let fg = cx.theme().foreground;
+        let muted_fg = cx.theme().muted_foreground;
         let count = self.threads.len();
+        let cfg = AppConfig::global(cx);
+        let date_rem = cfg.date_width_px as f32 / 16.0;
+        let authors_rem = cfg.authors_width_px as f32 / 16.0;
+        // Centered in each `gap_3()` (0.75rem) between columns after `.px_3()` (0.75rem).
+        let date_handle_rem = 0.75 + date_rem + 0.375;
+        let authors_handle_rem = 0.75 + date_rem + 0.75 + authors_rem + 0.375;
+        let show_handles = count > 0;
 
         let body: AnyElement = if count == 0 {
             let empty_msg = match &self.status {
@@ -705,7 +914,7 @@ impl Render for ThreadListView {
                 .justify_center()
                 .p_6()
                 .text_sm()
-                .text_color(theme.muted_foreground)
+                .text_color(muted_fg)
                 .child(empty_msg)
                 .into_any_element()
         } else {
@@ -730,17 +939,50 @@ impl Render for ThreadListView {
             .into_any_element()
         };
 
+        let date_handle = show_handles.then(|| {
+            self.render_resize_handle(
+                "col-resize-date",
+                "col-resize-date-g",
+                ResizeColumn::Date,
+                date_handle_rem,
+                window,
+                cx,
+            )
+        });
+        let authors_handle = show_handles.then(|| {
+            self.render_resize_handle(
+                "col-resize-authors",
+                "col-resize-authors-g",
+                ResizeColumn::Authors,
+                authors_handle_rem,
+                window,
+                cx,
+            )
+        });
+
         div()
             .flex()
             .flex_col()
             .size_full()
-            .bg(theme.background)
-            .text_color(theme.foreground)
+            .bg(bg)
+            .text_color(fg)
+            .when(self.active_drag.is_some(), |el| el.cursor_col_resize())
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                this.update_column_drag(event, window, cx);
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.finish_column_drag(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.finish_column_drag(cx)),
+            )
             .child(self.render_query_bar(cx))
-            .child(self.render_column_header(cx))
             .child(
                 div()
                     .id("thread-list-focus-scope")
+                    .relative()
                     .track_focus(&self.focus_handle)
                     .key_context("ThreadList")
                     .on_action(cx.listener(|this, _: &ListDown, _, cx| this.move_by(1, cx)))
@@ -787,7 +1029,9 @@ impl Render for ThreadListView {
                     .flex()
                     .flex_col()
                     .overflow_hidden()
-                    .child(body),
+                    .child(body)
+                    .when_some(date_handle, |el, h| el.child(h))
+                    .when_some(authors_handle, |el, h| el.child(h)),
             )
             .child(self.render_status_bar(cx))
     }
@@ -795,6 +1039,24 @@ impl Render for ThreadListView {
 
 pub(crate) fn tag_colors(tag: &str, dark: bool, cfg: &AppConfig) -> (Hsla, Hsla) {
     cfg.tag_pill_colors(tag, dark)
+}
+
+/// Approximate width (in base `1.0x` pixels) of a `text_xs()` date label so
+/// we only apply the right-edge fade mask when the Date column is narrower
+/// than the date text.
+fn estimate_date_px(label: &str, bold: bool) -> f32 {
+    let scale = if bold { 1.08 } else { 1.0 };
+    let base: f32 = label
+        .chars()
+        .map(|c| match c {
+            '0'..='9' => 7.7,
+            '-' | ':' | '.' | ' ' => 4.4,
+            'A'..='Z' => 8.6,
+            'i' | 'l' | 't' | 'f' | 'r' => 4.8,
+            _ => 7.2,
+        })
+        .sum();
+    base * scale
 }
 
 /// Render status-tag icons (`[display] status-icons` + `[tag-icons]`).

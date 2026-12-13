@@ -328,6 +328,11 @@ impl SidebarView {
         cx.notify();
     }
 
+    /// Whether the sidebar is currently collapsed to the narrow icon rail.
+    pub fn is_collapsed(&self) -> bool {
+        self.collapsed
+    }
+
     /// Toggle between full sidebar and narrow icon rail (`B`).
     pub fn toggle_collapsed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.temporary_expanded {

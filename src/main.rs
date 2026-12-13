@@ -12,7 +12,7 @@ mod zoom;
 
 use blitz_view::{BlitzMailView, BlitzSizing};
 use clap::{Parser, ValueEnum};
-use config::{AppConfig, BodyPref, SavedSearch, ThemePref, load_config};
+use config::{AppConfig, BodyPref, DEFAULT_SIDEBAR_WIDTH_PX, SavedSearch, ThemePref, load_config};
 use gpui_kit::component::{
     ActiveTheme, Icon, IconName, Sizable, Theme, ThemeMode,
     button::{Button, ButtonVariants},
@@ -613,6 +613,7 @@ struct AppView {
     toast_generation: u64,
     default_use_textview: bool,
     allow_remote_images: bool,
+    sidebar_drag: Option<(Pixels, u32)>,
 }
 
 impl AppView {
@@ -692,6 +693,7 @@ impl AppView {
             toast_generation: 0,
             default_use_textview: default_mode == ViewMode::Textview,
             allow_remote_images,
+            sidebar_drag: None,
         };
         this.open_search_tab(initial_query, false, window, cx);
 
@@ -809,6 +811,9 @@ impl AppView {
                         window,
                         cx,
                     );
+                }
+                ThreadListEvent::PersistDisplayWidth { key, width_px } => {
+                    this.persist_display_width(key, *width_px, cx);
                 }
             },
         );
@@ -1570,6 +1575,67 @@ impl AppView {
             }
             Err(err) => {
                 self.show_toast(format!("Could not reorder searches: {err:#}"), true, cx);
+            }
+        }
+    }
+
+    fn persist_display_width(&mut self, key: &str, width_px: u32, cx: &mut Context<Self>) {
+        let path = AppConfig::global(cx).path.clone();
+        if let Err(err) = config::set_display_u32_on_disk(&path, key, width_px) {
+            self.show_toast(format!("Could not save layout width: {err:#}"), true, cx);
+        }
+        for tab in &self.tabs {
+            if let TabKind::Search { view, .. } = &tab.kind {
+                view.update(cx, |_, cx| cx.notify());
+            }
+        }
+        self.sidebar.update(cx, |_, cx| cx.notify());
+        cx.notify();
+    }
+
+    fn start_or_reset_sidebar_drag(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        if event.click_count >= 2 {
+            self.sidebar_drag = None;
+            cx.global_mut::<AppConfig>().sidebar_width_px = DEFAULT_SIDEBAR_WIDTH_PX;
+            self.persist_display_width("sidebar-width", DEFAULT_SIDEBAR_WIDTH_PX, cx);
+            return;
+        }
+        let start_w = AppConfig::global(cx).sidebar_width_px;
+        self.sidebar_drag = Some((event.position.x, start_w));
+        cx.notify();
+    }
+
+    fn update_sidebar_drag(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((start_x, start_w)) = self.sidebar_drag else {
+            return;
+        };
+        if !event.dragging() {
+            self.finish_sidebar_drag(cx);
+            return;
+        }
+        let rem_px: f32 = window.rem_size().into();
+        let scale = if rem_px > 0.0 { 16.0 / rem_px } else { 1.0 };
+        let dx_screen: f32 = (event.position.x - start_x).into();
+        let next_w = (start_w as i32 + (dx_screen * scale).round() as i32).clamp(140, 480) as u32;
+        if AppConfig::global(cx).sidebar_width_px != next_w {
+            cx.global_mut::<AppConfig>().sidebar_width_px = next_w;
+            self.sidebar.update(cx, |_, cx| cx.notify());
+            cx.notify();
+        }
+    }
+
+    fn finish_sidebar_drag(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, start_w)) = self.sidebar_drag.take() {
+            let final_w = AppConfig::global(cx).sidebar_width_px;
+            if final_w != start_w {
+                self.persist_display_width("sidebar-width", final_w, cx);
+            } else {
+                cx.notify();
             }
         }
     }
@@ -3129,6 +3195,53 @@ impl Render for AppView {
             None => div().flex_1().into_any_element(),
         };
 
+        let sidebar_collapsed = self.sidebar.read(cx).is_collapsed();
+        let sidebar_dragging = self.sidebar_drag.is_some();
+        let sidebar_handle = if !sidebar_collapsed {
+            let rem_px: f32 = window.rem_size().into();
+            let sidebar_rem = AppConfig::global(cx).sidebar_width_px as f32 / 16.0;
+            let accent = cx.theme().list_active_border;
+            Some(
+                div()
+                    .id("sidebar-resize-handle")
+                    .group("sidebar-resize-g")
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(sidebar_rem * rem_px - 4.0))
+                    .w(px(8.0))
+                    .cursor_col_resize()
+                    .flex()
+                    .justify_center()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.start_or_reset_sidebar_drag(event, cx);
+                        }),
+                    )
+                    .child(
+                        div()
+                            .w(px(2.0))
+                            .h_full()
+                            .bg(if sidebar_dragging {
+                                accent
+                            } else {
+                                transparent_black()
+                            })
+                            .group_hover("sidebar-resize-g", move |s| {
+                                s.bg(if sidebar_dragging {
+                                    accent
+                                } else {
+                                    accent.opacity(0.6)
+                                })
+                            }),
+                    ),
+            )
+        } else {
+            None
+        };
+
         let mut container = div()
             .relative()
             .flex()
@@ -3136,6 +3249,18 @@ impl Render for AppView {
             .size_full()
             .bg(bg)
             .text_color(fg)
+            .when(sidebar_dragging, |el| el.cursor_col_resize())
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                this.update_sidebar_drag(event, window, cx);
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.finish_sidebar_drag(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.finish_sidebar_drag(cx)),
+            )
             .on_action(cx.listener(|this, _: &FocusSidebar, window, cx| {
                 this.sidebar.update(cx, |s, cx| s.focus_sidebar(window, cx));
             }))
@@ -3198,7 +3323,8 @@ impl Render for AppView {
                     .flex_col()
                     .child(self.render_tab_bar(cx))
                     .child(active_body),
-            );
+            )
+            .when_some(sidebar_handle, |el, h| el.child(h));
 
         if let Some((msg, is_error)) = &self.toast {
             let (toast_bg, toast_fg) = if *is_error {
