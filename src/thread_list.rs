@@ -9,7 +9,9 @@
 //!   virtualized scrolling over tens of thousands of threads
 //! - `EventEmitter<OpenThreadEvent>` to decouple the list from the message viewer
 
-use crate::config::{AppConfig, DEFAULT_AUTHORS_WIDTH_PX, DEFAULT_DATE_WIDTH_PX};
+use crate::config::{
+    AppConfig, DEFAULT_AUTHORS_WIDTH_PX, DEFAULT_DATE_WIDTH_PX, StatusIconsPosition,
+};
 use crate::icons::{lucide_icon, tag_icon_tooltip};
 use crate::keymap::{
     ListArchive, ListBottom, ListDown, ListEditTags, ListHalfPageDown, ListHalfPageUp,
@@ -536,13 +538,15 @@ impl ThreadListView {
             None
         };
 
+        let icon_pos = cfg.status_icons_position;
         let status_icons = render_status_icons(
             "row-status-icon",
             ix,
             &row.tags,
             cfg,
             theme.muted_foreground,
-            false,
+            icon_pos == StatusIconsPosition::Fixed,
+            icon_pos == StatusIconsPosition::End,
         );
 
         let visible_tags: Vec<&String> = row
@@ -575,21 +579,6 @@ impl ThreadListView {
                 );
             }
             Some(strip)
-        };
-
-        let meta_strip = if status_icons.is_some() || tag_strip.is_some() {
-            Some(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_1p5()
-                    .flex_shrink_0()
-                    .when_some(status_icons, |el, icons| el.child(icons))
-                    .when_some(tag_strip, |el, tags| el.child(tags)),
-            )
-        } else {
-            None
         };
 
         let date_cell = div()
@@ -628,6 +617,25 @@ impl ThreadListView {
                         .group_hover(row_group.clone(), move |s| s.bg(fade_hover)),
                 )
             });
+
+        let (leading_icons, trailing_icons) = match icon_pos {
+            StatusIconsPosition::End => (None, status_icons),
+            StatusIconsPosition::BeforeTags | StatusIconsPosition::Fixed => (status_icons, None),
+        };
+        let meta_strip = if leading_icons.is_some() || tag_strip.is_some() {
+            Some(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1p5()
+                    .flex_shrink_0()
+                    .when_some(leading_icons, |el, icons| el.child(icons))
+                    .when_some(tag_strip, |el, tags| el.child(tags)),
+            )
+        } else {
+            None
+        };
 
         // Dim the row's contents (keeping the selection highlight/left bar crisp)
         // when the thread no longer matches the active query.
@@ -669,7 +677,8 @@ impl ThreadListView {
                     .text_color(theme.foreground)
                     .when(gone, |el| el.line_through())
                     .child(row.subject.clone()),
-            );
+            )
+            .when_some(trailing_icons, |el, icons| el.child(icons));
 
         div()
             .id(("thread-row", ix))
@@ -1074,9 +1083,10 @@ fn estimate_date_px(label: &str, bold: bool) -> f32 {
 }
 
 /// Render status-tag icons (`[display] status-icons` + `[tag-icons]`).
-/// When `fixed_slots` is `true` (thread list), empty slots keep their width so
-/// columns stay vertically aligned across rows. When `false` (message headers),
-/// only active icons are rendered so headers don't have blank gaps.
+/// When `fixed_slots` is `true`, empty slots keep their width; when `false`,
+/// only active icons are rendered. When `reverse` is `true` (for right-aligned
+/// strips), slot 0 (`inbox`) is anchored on the far right so additional icons
+/// grow smoothly to the left without shifting the right-edge icon.
 pub(crate) fn render_status_icons(
     id_prefix: &'static str,
     item_ix: usize,
@@ -1084,13 +1094,21 @@ pub(crate) fn render_status_icons(
     cfg: &AppConfig,
     muted_fg: Hsla,
     fixed_slots: bool,
+    reverse: bool,
 ) -> Option<Div> {
     if cfg.status_icons.is_empty() {
         return None;
     }
-    let resolved = cfg.resolve_status_slots(tags);
-    if !fixed_slots && resolved.iter().all(Option::is_none) {
+    let mut resolved: Vec<(usize, Option<(&str, &'static str)>)> = cfg
+        .resolve_status_slots(tags)
+        .into_iter()
+        .enumerate()
+        .collect();
+    if !fixed_slots && resolved.iter().all(|(_, hit)| hit.is_none()) {
         return None;
+    }
+    if reverse {
+        resolved.reverse();
     }
 
     let mut strip = div()
@@ -1100,7 +1118,7 @@ pub(crate) fn render_status_icons(
         .gap_1()
         .flex_shrink_0();
 
-    for (slot_ix, hit) in resolved.into_iter().enumerate() {
+    for (slot_ix, hit) in resolved {
         match hit {
             Some((tag, icon_name)) => {
                 let color = cfg.tag_icon_color(tag, muted_fg);

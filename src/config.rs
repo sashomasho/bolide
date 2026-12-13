@@ -40,6 +40,18 @@ pub enum IconColors {
     None,
 }
 
+/// Where and how thread-list status icons are placed (`[display] status-icons-position`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StatusIconsPosition {
+    /// Compact icons flush-right after Subject (slot 0 anchored on the right edge).
+    #[default]
+    End,
+    /// Compact icons inline right before the tag pills (no empty placeholders).
+    BeforeTags,
+    /// Fixed-width aligned slots right before the tag pills (empty slots keep width).
+    Fixed,
+}
+
 /// Default expanded sidebar width in base pixels (`140..=480`).
 pub const DEFAULT_SIDEBAR_WIDTH_PX: u32 = 220;
 /// Default thread-list Date column width in base pixels (`64..=200`).
@@ -130,6 +142,8 @@ pub struct AppConfig {
     pub status_icons: Vec<Vec<String>>,
     /// Status icon coloring mode (`[display] icon-colors = "tag" | "none"`).
     pub icon_colors: IconColors,
+    /// Thread-list status icon placement (`[display] status-icons-position`).
+    pub status_icons_position: StatusIconsPosition,
     /// Per-tag color overrides from `[tag-colors]`.
     pub tag_colors: BTreeMap<String, TagColor>,
     /// Per-tag canonical Lucide icon overrides from `[tag-icons]`.
@@ -168,6 +182,7 @@ impl Default for AppConfig {
                 .map(|s| parse_status_slot(s))
                 .collect(),
             icon_colors: IconColors::Tag,
+            status_icons_position: StatusIconsPosition::End,
             tag_colors: BTreeMap::new(),
             tag_icons: BTreeMap::new(),
             keys: BTreeMap::new(),
@@ -674,6 +689,17 @@ fn parse_display(val: &toml::Value, cfg: &mut AppConfig) {
                 Some("none") => cfg.icon_colors = IconColors::None,
                 _ => cfg.errors.push(
                     "`[display] icon-colors` must be \"tag\" or \"none\"".to_string(),
+                ),
+            },
+            "status-icons-position" => match v.as_str().map(str::trim) {
+                Some("end") => cfg.status_icons_position = StatusIconsPosition::End,
+                Some("before-tags") | Some("inline") => {
+                    cfg.status_icons_position = StatusIconsPosition::BeforeTags
+                }
+                Some("fixed") => cfg.status_icons_position = StatusIconsPosition::Fixed,
+                _ => cfg.errors.push(
+                    "`[display] status-icons-position` must be \"end\", \"before-tags\", or \"fixed\""
+                        .to_string(),
                 ),
             },
             other => {
@@ -1327,6 +1353,7 @@ query = "tag:flagged"
             [display]
             hidden-tags = []
             status-icons = ["todo", "replied|passed", "unknown-tag"]
+            status-icons-position = "before-tags"
             icon-colors = "none"
 
             [tag-icons]
@@ -1339,6 +1366,7 @@ query = "tag:flagged"
         assert!(!cfg.is_tag_hidden("inbox"));
         assert!(!cfg.is_tag_hidden("unread"));
         assert_eq!(cfg.icon_colors, IconColors::None);
+        assert_eq!(cfg.status_icons_position, StatusIconsPosition::BeforeTags);
         assert_eq!(cfg.tag_icon("todo"), "square-check");
         let muted = hsla(0.0, 0.0, 0.5, 1.0);
         assert_eq!(cfg.tag_icon_color("todo", muted), muted);

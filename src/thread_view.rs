@@ -614,6 +614,7 @@ impl ThreadView {
             cfg,
             theme.muted_foreground,
             false,
+            false,
         ) {
             tags_el = tags_el.child(status_icons);
         }

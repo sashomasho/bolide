@@ -99,6 +99,12 @@
 # present. Any tag can have a slot; `[]` turns status icons off.
 # status-icons = ["inbox", "replied|passed", "attachment", "encrypted|signed"]
 
+# Status icon placement in thread-list rows:
+# - "end" (default): compact icons flush-right after Subject (slot 0 anchored on right)
+# - "before-tags": compact icons inline right before tag pills (no empty gaps)
+# - "fixed": fixed-width aligned icon columns before tag pills
+# status-icons-position = "end"
+
 # Status icon colors: "tag" (in the tag's color, default) or "none" (all muted grey).
 # icon-colors = "tag"
 
