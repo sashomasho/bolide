@@ -5,6 +5,7 @@ mod blitz_view;
 mod compose;
 mod compose_view;
 mod config;
+mod dates;
 mod editor;
 mod find;
 mod html2text;

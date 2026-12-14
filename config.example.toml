@@ -88,6 +88,16 @@
 # date-width = 88       # 48 - 200
 # authors-width = 280   # 120 - 560
 
+# Dates in the thread list and message headers: "now" / "5m ago" / "3h ago"
+# for mail younger than `relative-hours` (same day only; 0 disables), then
+# the time today, "Yesterday", the weekday within a week, "Dec 3" this year,
+# and "Dec 3, 2025" before. Refreshed every minute.
+# relative-hours = 12   # 0 - 168
+
+# Clock for times of day: "24h", "12h", or "locale" (default: 12h for en_US,
+# en_CA, en_AU, en_NZ, en_PH and en_IN in LC_ALL / LC_TIME / LANG, else 24h).
+# time-format = "locale"
+
 # Tags omitted from tag pill strips in list rows and message headers.
 # By default, inbox, replied, attachment, signed and encrypted render as status
 # icons and unread renders as bold; set `[]` to show every tag as a pill.

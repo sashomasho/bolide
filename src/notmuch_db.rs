@@ -6,7 +6,6 @@
 //! and close immediately so `notmuch new` or other clients aren't locked out.
 
 use anyhow::{Context, Result, anyhow};
-use jiff::{Timestamp, Zoned, tz::TimeZone};
 use notmuch::{ConfigKey, Database, DatabaseMode, Exclude, Message, Query, Sort};
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -54,7 +53,6 @@ pub fn db_revision() -> Result<DbRevision> {
 pub struct ThreadRow {
     pub id: String,
     pub newest_date: i64,
-    pub date_label: String,
     pub authors: String,
     pub subject: String,
     pub matched: i32,
@@ -144,21 +142,7 @@ fn apply_excludes(db: &Database, q: &Query) {
     q.set_omit_excluded(Exclude::True);
 }
 
-fn format_thread_date(unix_secs: i64, now: &Zoned, tz: &TimeZone) -> String {
-    let Ok(ts) = Timestamp::from_second(unix_secs) else {
-        return String::new();
-    };
-    let zdt = ts.to_zoned(tz.clone());
-    if zdt.date() == now.date() {
-        zdt.strftime("%H:%M").to_string()
-    } else if zdt.year() == now.year() {
-        zdt.strftime("%b %e").to_string()
-    } else {
-        zdt.strftime("%Y-%m-%d").to_string()
-    }
-}
-
-fn thread_row(t: &notmuch::Thread, now: &Zoned, tz: &TimeZone) -> ThreadRow {
+fn thread_row(t: &notmuch::Thread) -> ThreadRow {
     let tags: Vec<String> = t.tags().collect();
     let unread = tags.iter().any(|tag| tag == "unread");
     let subject = t.subject().into_owned();
@@ -166,7 +150,6 @@ fn thread_row(t: &notmuch::Thread, now: &Zoned, tz: &TimeZone) -> ThreadRow {
     ThreadRow {
         id: t.id().to_owned(),
         newest_date,
-        date_label: format_thread_date(newest_date, now, tz),
         authors: t.authors().join(", "),
         subject: if subject.trim().is_empty() {
             "(No subject)".to_string()
@@ -231,12 +214,10 @@ pub fn changes_since(query: &str, since: &DbRevision) -> Result<Option<SearchCha
             .map_err(|e| anyhow!("delta search query failed: {e}"))?;
         q.set_sort(Sort::NewestFirst);
         apply_excludes(&db, &q);
-        let tz = TimeZone::system();
-        let now = Zoned::now();
         matching = q
             .search_threads()
             .map_err(|e| anyhow!("delta search failed: {e}"))?
-            .map(|t| thread_row(&t, &now, &tz))
+            .map(|t| thread_row(&t))
             .collect();
     }
 
@@ -290,9 +271,6 @@ fn run_search(
     q.set_sort(Sort::NewestFirst);
     apply_excludes(&db, &q);
 
-    let tz = TimeZone::system();
-    let now = Zoned::now();
-
     let mut batch = Vec::with_capacity(FIRST_BATCH);
     let mut batch_limit = FIRST_BATCH;
     let mut count = 0usize;
@@ -302,7 +280,7 @@ fn run_search(
         .map_err(|e| anyhow!("search failed: {e}"))?;
 
     for thread in threads {
-        batch.push(thread_row(&thread, &now, &tz));
+        batch.push(thread_row(&thread));
         count += 1;
 
         if count % CANCEL_CHECK_EVERY == 0 && is_stale() {
@@ -357,7 +335,8 @@ pub struct ThreadMessageMeta {
     pub from: String,
     pub to: String,
     pub cc: String,
-    pub date_label: String,
+    /// Unix seconds (formatted at render time by `dates::format_compact`).
+    pub date: i64,
     pub subject: String,
     pub tags: Vec<String>,
     pub unread: bool,
@@ -432,11 +411,9 @@ fn load_thread_messages_in_db(
         subject_raw
     };
 
-    let tz = TimeZone::system();
-    let now = Zoned::now();
     let mut messages = Vec::new();
     for msg in thread.toplevel_messages() {
-        collect_message_tree(&msg, 0, &now, &tz, &mut messages);
+        collect_message_tree(&msg, 0, &mut messages);
     }
 
     if messages.is_empty() {
@@ -487,8 +464,6 @@ pub fn first_sender_query(thread_id: &str) -> Result<Option<String>> {
 fn collect_message_tree(
     msg: &notmuch::Message,
     depth: usize,
-    now: &Zoned,
-    tz: &TimeZone,
     out: &mut Vec<ThreadMessageMeta>,
 ) {
     let tags: Vec<String> = msg.tags().collect();
@@ -512,14 +487,14 @@ fn collect_message_tree(
         from,
         to,
         cc,
-        date_label: format_thread_date(msg.date(), now, tz),
+        date: msg.date(),
         subject,
         tags,
         unread,
     });
 
     for reply in msg.replies() {
-        collect_message_tree(&reply, depth + 1, now, tz, out);
+        collect_message_tree(&reply, depth + 1, out);
     }
 }
 
@@ -847,21 +822,6 @@ fn read_back_thread_tags(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn formats_dates_relative_to_now() {
-        let tz = TimeZone::UTC;
-        let now = Timestamp::from_second(1_765_447_200) // 2025-12-11 10:00:00 UTC
-            .unwrap()
-            .to_zoned(tz.clone());
-
-        // Same day -> HH:MM
-        assert_eq!(format_thread_date(1_765_443_600, &now, &tz), "09:00");
-        // Earlier same year -> Mon DD
-        assert_eq!(format_thread_date(1_762_000_000, &now, &tz), "Nov  1");
-        // Previous year -> YYYY-MM-DD
-        assert_eq!(format_thread_date(1_700_000_000, &now, &tz), "2023-11-14");
-    }
 
     #[test]
     fn parses_tag_ops_with_prefixes_and_overrides() {

@@ -15,6 +15,8 @@ use crate::attachments::{
 use crate::blitz_view::{BlitzMailView, BlitzSizing, BlitzViewEvent};
 use crate::compose::ComposeStart;
 use crate::config::AppConfig;
+use crate::dates;
+use jiff::Zoned;
 use crate::find::{count_matches_in_text, find_matches_in_text, highlight_html_matches};
 use crate::icons::lucide_icon;
 use crate::keymap::{
@@ -217,6 +219,8 @@ pub struct ThreadView {
     seen_rev: DbRevision,
     sync_generation: u64,
     sync_task: Option<Task<()>>,
+    /// Re-renders every minute so relative dates ("5m ago") stay fresh.
+    _clock: Task<()>,
 }
 
 impl EventEmitter<ThreadViewEvent> for ThreadView {}
@@ -328,6 +332,7 @@ impl ThreadView {
             seen_rev: detail.revision,
             sync_generation: 0,
             sync_task: None,
+            _clock: dates::spawn_minute_tick(cx),
         }
     }
 
@@ -2140,7 +2145,12 @@ impl ThreadView {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(slot.meta.date_label.clone()),
+                            .child(dates::format_compact(
+                                slot.meta.date,
+                                &Zoned::now(),
+                                cfg.relative_hours,
+                                cfg.time_format,
+                            )),
                     ),
             );
 

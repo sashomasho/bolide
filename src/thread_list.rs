@@ -9,6 +9,7 @@
 //!   virtualized scrolling over tens of thousands of threads
 //! - `EventEmitter<OpenThreadEvent>` to decouple the list from the message viewer
 
+use crate::dates;
 use crate::config::{
     AppConfig, DEFAULT_AUTHORS_WIDTH_PX, DEFAULT_DATE_WIDTH_PX, StatusIconsPosition,
 };
@@ -33,6 +34,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use jiff::Zoned;
 use std::collections::{HashMap, HashSet};
 use std::sync::{
     Arc,
@@ -153,6 +155,8 @@ pub struct ThreadListView {
     syncing: bool,
     pending_sync_rev: Option<DbRevision>,
     sync_task: Option<Task<()>>,
+    /// Re-renders every minute so relative dates ("5m ago") stay fresh.
+    _clock: Task<()>,
     /// Cached list of all notmuch tags for query-bar `tag:` / `is:` completion.
     all_tags: Vec<String>,
     /// Only show query-bar tag suggestions after the user starts editing.
@@ -226,6 +230,7 @@ impl ThreadListView {
             syncing: false,
             pending_sync_rev: None,
             sync_task: None,
+            _clock: dates::spawn_minute_tick(cx),
             all_tags: Vec::new(),
             query_edited: false,
             complete_sel: 0,
@@ -1323,7 +1328,13 @@ impl ThreadListView {
         let date_width_px = cfg.date_width_px;
         let date_w = rems(date_width_px as f32 / 16.0);
         let authors_w = rems(cfg.authors_width_px as f32 / 16.0);
-        let date_overflows = estimate_date_px(&row.date_label, row.unread) > date_width_px as f32;
+        let date_label = dates::format_compact(
+            row.newest_date,
+            &Zoned::now(),
+            cfg.relative_hours,
+            cfg.time_format,
+        );
+        let date_overflows = estimate_date_px(&date_label, row.unread) > date_width_px as f32;
         let row_group: SharedString = format!("thread-row-g-{ix}").into();
 
         let count_badge = if row.total > 1 {
@@ -1407,8 +1418,9 @@ impl ThreadListView {
                     .whitespace_nowrap()
                     .when(!date_overflows, |el| el.text_right())
                     .text_xs()
-                    .text_color(fg)
-                    .child(row.date_label.clone()),
+                    // Always muted, softer than the authors (bold still marks unread).
+                    .text_color(theme.muted_foreground)
+                    .child(date_label),
             )
             .when(date_overflows, |el| {
                 let fade_normal = linear_gradient(

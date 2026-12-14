@@ -7,6 +7,7 @@
 //! Stored as a GPUI `Global` (`AppConfig`) so every view can read display
 //! preferences, saved searches, tag colors, and key overrides directly.
 
+use crate::dates::{DEFAULT_RELATIVE_HOURS, TimeFormat};
 use crate::icons;
 use anyhow::{Context as _, Result, anyhow};
 use gpui_kit::*;
@@ -166,6 +167,11 @@ pub struct AppConfig {
     pub date_width_px: u32,
     /// Thread-list Authors (+ count pill) column width in base pixels (`120..=560`, default `280`).
     pub authors_width_px: u32,
+    /// Dates younger than this many hours show as "5m ago" / "3h ago"
+    /// (`[display] relative-hours`, `0..=168`, default 12, 0 disables).
+    pub relative_hours: u32,
+    /// Clock for times of day (`[display] time-format = "24h" | "12h" | "locale"`).
+    pub time_format: TimeFormat,
     /// Tags hidden from pill strips (defaults to `DEFAULT_HIDDEN_TAGS`; `[]` shows all).
     pub hidden_tags: HashSet<String>,
     /// Fixed-width status icon slots before tags (`[display] status-icons`).
@@ -210,6 +216,8 @@ impl Default for AppConfig {
             sidebar_collapsed: false,
             date_width_px: DEFAULT_DATE_WIDTH_PX,
             authors_width_px: DEFAULT_AUTHORS_WIDTH_PX,
+            relative_hours: DEFAULT_RELATIVE_HOURS,
+            time_format: TimeFormat::Locale,
             hidden_tags: DEFAULT_HIDDEN_TAGS
                 .iter()
                 .map(|s| (*s).to_string())
@@ -875,6 +883,21 @@ fn parse_display(val: &toml::Value, cfg: &mut AppConfig) {
                 Some(n) if (48..=200).contains(&n) => cfg.date_width_px = n as u32,
                 _ => cfg.errors.push(
                     "`[display] date-width` must be an integer between 48 and 200".to_string(),
+                ),
+            },
+            "relative-hours" => match v.as_integer() {
+                Some(n) if (0..=168).contains(&n) => cfg.relative_hours = n as u32,
+                _ => cfg.errors.push(
+                    "`[display] relative-hours` must be an integer between 0 and 168 (0 disables)"
+                        .to_string(),
+                ),
+            },
+            "time-format" => match v.as_str().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+                Some("24h") => cfg.time_format = TimeFormat::H24,
+                Some("12h") => cfg.time_format = TimeFormat::H12,
+                Some("locale") => cfg.time_format = TimeFormat::Locale,
+                _ => cfg.errors.push(
+                    "`[display] time-format` must be \"24h\", \"12h\" or \"locale\"".to_string(),
                 ),
             },
             "authors-width" => match v.as_integer() {
