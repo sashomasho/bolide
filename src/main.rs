@@ -1,6 +1,11 @@
+mod addresses;
 mod attachments;
+mod autosave;
 mod blitz_view;
+mod compose;
+mod compose_view;
 mod config;
+mod editor;
 mod find;
 mod html2text;
 mod icons;
@@ -19,6 +24,8 @@ use attachments::{
 };
 use blitz_view::{BlitzMailView, BlitzSizing};
 use clap::{Parser, ValueEnum};
+use compose::ComposeStart;
+use compose_view::{ComposeEvent, ComposeInit, ComposeView};
 use config::{AppConfig, BodyPref, DEFAULT_SIDEBAR_WIDTH_PX, SavedSearch, ThemePref, load_config};
 use gpui_kit::component::{
     ActiveTheme, Icon, IconName, Sizable, Theme, ThemeMode,
@@ -34,9 +41,9 @@ use keymap::{
     AttachClose, AttachDown, AttachOpen, AttachSave, AttachSaveAll, AttachSaveAs, AttachSelect1,
     AttachSelect2, AttachSelect3, AttachSelect4, AttachSelect5, AttachSelect6, AttachSelect7,
     AttachSelect8, AttachSelect9, AttachUp, CloseTab, CompleteAccept, CompleteNext, CompletePrev,
-    ConfirmOverlay, DismissOverlay, FocusSidebar, HELP_SECTIONS, MenuDown, MenuSelect, MenuUp,
-    NewSearchTab, NextTab, PrevTab, Quit, SaveCurrentSearch, SelectTab1, SelectTab2, SelectTab3,
-    SelectTab4, SelectTab5, SelectTab6, SelectTab7, SelectTab8, SelectTab9, ToggleHelp,
+    ComposeNew, ConfirmOverlay, DismissOverlay, FocusSidebar, HELP_SECTIONS, MenuDown, MenuSelect,
+    MenuUp, NewSearchTab, NextTab, PrevTab, Quit, SaveCurrentSearch, SelectTab1, SelectTab2,
+    SelectTab3, SelectTab4, SelectTab5, SelectTab6, SelectTab7, SelectTab8, SelectTab9, ToggleHelp,
     ToggleSidebar, UndoTag, ZoomIn, ZoomOut, ZoomReset,
 };
 use mail::{ParsedEmail, load_email, sample_email};
@@ -559,6 +566,11 @@ enum TabKind {
         source_list: WeakEntity<ThreadListView>,
         _sub: Subscription,
     },
+    Compose {
+        view: Entity<ComposeView>,
+        title: String,
+        _sub: Subscription,
+    },
 }
 
 struct WorkspaceTab {
@@ -578,11 +590,16 @@ impl WorkspaceTab {
                 }
             }
             TabKind::Thread { subject, .. } => subject.clone(),
+            TabKind::Compose { title, .. } => title.clone(),
         }
     }
 
     fn is_search(&self) -> bool {
         matches!(self.kind, TabKind::Search { .. })
+    }
+
+    fn is_compose(&self) -> bool {
+        matches!(self.kind, TabKind::Compose { .. })
     }
 }
 
@@ -678,6 +695,7 @@ struct AppView {
     _poll_task: Task<()>,
     _config_watch_task: Task<()>,
     _activation_sub: Subscription,
+    _quit_sub: Subscription,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -762,6 +780,19 @@ impl AppView {
             }
         });
 
+        let quit_sub = cx.on_app_quit(|this, cx| {
+            this.flush_compose_autosaves(cx);
+            async {}
+        });
+
+        let weak_self = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            let _ = weak_self.update(cx, |this, cx| {
+                this.flush_compose_autosaves(cx);
+            });
+            true
+        });
+
         let config_watch_task = cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -834,9 +865,11 @@ impl AppView {
             _poll_task: poll_task,
             _config_watch_task: config_watch_task,
             _activation_sub: activation_sub,
+            _quit_sub: quit_sub,
         };
         this.open_search_tab(initial_query, false, window, cx);
         this.check_db_revision(cx);
+        this.recover_autosaved_drafts(window, cx);
 
         let config_errors = AppConfig::global(cx).errors.clone();
         if !config_errors.is_empty() {
@@ -899,6 +932,7 @@ impl AppView {
                         TabKind::Thread { view, .. } => {
                             view.update(cx, |t, cx| t.on_db_revision(rev.clone(), cx));
                         }
+                        TabKind::Compose { .. } => {}
                     }
                 }
             });
@@ -916,6 +950,9 @@ impl AppView {
             }
             TabKind::Thread { view, .. } => {
                 view.update(cx, |t, cx| t.focus_thread(window, cx));
+            }
+            TabKind::Compose { view, .. } => {
+                view.update(cx, |c, cx| c.focus(window, cx));
             }
         }
     }
@@ -1099,6 +1136,24 @@ impl AppView {
         if self.tabs.len() <= 1 || ix >= self.tabs.len() {
             return;
         }
+        // Protect unsaved or in-progress compose tabs with a confirmation modal.
+        if let TabKind::Compose { view, .. } = &self.tabs[ix].kind {
+            let v = view.read(cx);
+            if v.is_dirty() || v.is_busy() {
+                let view = view.clone();
+                self.active_tab = ix;
+                view.update(cx, |c, cx| c.request_close(window, cx));
+                cx.notify();
+                return;
+            }
+        }
+        self.force_close_tab_at(ix, window, cx);
+    }
+
+    fn force_close_tab_at(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.len() <= 1 || ix >= self.tabs.len() {
+            return;
+        }
         let was_active = ix == self.active_tab;
         let removed = self.tabs.remove(ix);
 
@@ -1111,7 +1166,7 @@ impl AppView {
                         _ => false,
                     })
                 }),
-                TabKind::Search { .. } => None,
+                TabKind::Search { .. } | TabKind::Compose { .. } => None,
             };
             self.active_tab =
                 return_ix.unwrap_or_else(|| ix.min(self.tabs.len().saturating_sub(1)));
@@ -1127,6 +1182,149 @@ impl AppView {
         if let Some(ix) = self.tabs.iter().position(|t| t.id == tab_id) {
             self.close_tab_at(ix, window, cx);
         }
+    }
+
+    fn force_close_tab_by_id(&mut self, tab_id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.tabs.iter().position(|t| t.id == tab_id) {
+            self.force_close_tab_at(ix, window, cx);
+        }
+    }
+
+    fn open_compose_tab(
+        &mut self,
+        start: ComposeStart,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_compose_tab_with(ComposeInit::Fresh(start), window, cx);
+    }
+
+    fn flush_compose_autosaves(&mut self, cx: &mut Context<Self>) {
+        for tab in &self.tabs {
+            if let TabKind::Compose { view, .. } = &tab.kind {
+                view.update(cx, |compose, cx| compose.flush_autosave_sync(cx));
+            }
+        }
+    }
+
+    fn recover_autosaved_drafts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match autosave::list() {
+            Ok(found) if !found.is_empty() => {
+                let count = found.len();
+                for item in found {
+                    self.open_compose_tab_with(
+                        ComposeInit::Recovered {
+                            key: item.key,
+                            draft: item.record.draft,
+                            from: item.record.start,
+                        },
+                        window,
+                        cx,
+                    );
+                }
+                let msg = if count == 1 {
+                    "Recovered 1 unsent message".to_string()
+                } else {
+                    format!("Recovered {count} unsent messages")
+                };
+                self.show_toast(msg, false, cx);
+            }
+            Ok(_) => {}
+            Err(err) => {
+                eprintln!("autosave recovery failed: {err}");
+            }
+        }
+    }
+
+    fn open_compose_tab_with(
+        &mut self,
+        init: ComposeInit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tab_id = self.next_tab_id;
+        self.next_tab_id += 1;
+        let initial_title = match &init {
+            ComposeInit::Fresh(s) => ComposeView::tab_title_for(s, ""),
+            ComposeInit::Recovered { draft, from, .. } => {
+                ComposeView::tab_title_for(from, &draft.subject)
+            }
+        };
+        let view = cx.new(|cx| ComposeView::new(init, window, cx));
+        let sub = cx.subscribe_in(
+            &view,
+            window,
+            move |this, _, event: &ComposeEvent, window, cx| match event {
+                ComposeEvent::TitleChanged(title) => {
+                    if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        if let TabKind::Compose { title: t, .. } = &mut tab.kind {
+                            *t = title.clone();
+                        }
+                    }
+                    cx.notify();
+                }
+                ComposeEvent::Sent { result } => {
+                    let mut notes: Vec<String> = Vec::new();
+                    if let Some(folder) = &result.saved_to {
+                        notes.push(format!("saved to {folder}"));
+                    }
+                    let mut had_warn = false;
+                    if let Some(e) = &result.save_error {
+                        notes.push(format!("Sent copy failed: {e}"));
+                        had_warn = true;
+                    }
+                    if let Some(e) = &result.draft_error {
+                        notes.push(format!("old draft stayed: {e}"));
+                        had_warn = true;
+                    }
+                    if let Some(e) = &result.tag_error {
+                        notes.push(format!("tag update failed: {e}"));
+                        had_warn = true;
+                    }
+                    let msg = if notes.is_empty() {
+                        "Message sent".to_string()
+                    } else {
+                        format!("Message sent ({})", notes.join("; "))
+                    };
+                    this.show_toast(msg, had_warn, cx);
+                    this.force_close_tab_by_id(tab_id, window, cx);
+                    this.check_db_revision(cx);
+                }
+                ComposeEvent::DraftSaved {
+                    folder,
+                    cleanup_error,
+                } => {
+                    if let Some(err) = cleanup_error {
+                        this.show_toast(
+                            format!("Draft saved in {folder}, but old copy stayed: {err}"),
+                            true,
+                            cx,
+                        );
+                    } else {
+                        this.show_toast(format!("Draft saved in {folder}"), false, cx);
+                    }
+                    this.check_db_revision(cx);
+                }
+                ComposeEvent::Status(msg) => {
+                    this.show_toast(msg.clone(), false, cx);
+                }
+                ComposeEvent::ConfirmedClose => {
+                    this.force_close_tab_by_id(tab_id, window, cx);
+                }
+            },
+        );
+        self.tabs.push(WorkspaceTab {
+            id: tab_id,
+            kind: TabKind::Compose {
+                view,
+                title: initial_title,
+                _sub: sub,
+            },
+        });
+        self.active_tab = self.tabs.len() - 1;
+        self.sync_sidebar_active_query(cx);
+        self.focus_active_tab(window, cx);
+        cx.notify();
     }
 
     fn show_toast(&mut self, message: String, is_error: bool, cx: &mut Context<Self>) {
@@ -1188,6 +1386,7 @@ impl AppView {
                             TabKind::Thread { view, .. } => {
                                 view.update(cx, |t, cx| t.apply_tag_update(update, cx));
                             }
+                            TabKind::Compose { .. } => {}
                         }
                     }
                 }
@@ -1758,6 +1957,9 @@ impl AppView {
                         cx,
                     );
                 }
+                ThreadViewEvent::OpenCompose(start) => {
+                    this.open_compose_tab(start.clone(), window, cx);
+                }
             },
         );
         Ok(TabKind::Thread {
@@ -1935,6 +2137,7 @@ impl AppView {
                         view.update(cx, |_, cx| cx.notify());
                     }
                 }
+                TabKind::Compose { view, .. } => view.update(cx, |_, cx| cx.notify()),
             }
         }
 
@@ -1964,6 +2167,7 @@ impl AppView {
             match &tab.kind {
                 TabKind::Search { view, .. } => view.update(cx, |_, cx| cx.notify()),
                 TabKind::Thread { view, .. } => view.update(cx, |_, cx| cx.notify()),
+                TabKind::Compose { view, .. } => view.update(cx, |_, cx| cx.notify()),
             }
         }
         cx.notify();
@@ -2984,6 +3188,7 @@ impl AppView {
                     TabKind::Thread { view, .. } => {
                         view.update(cx, |t, cx| t.on_zoom_changed(cx));
                     }
+                    TabKind::Compose { view, .. } => view.update(cx, |_, cx| cx.notify()),
                 }
             }
             cx.notify();
@@ -3046,6 +3251,15 @@ impl AppView {
                 (
                     display_name,
                     lucide_icon(icon_name)
+                        .size_4()
+                        .flex_shrink_0()
+                        .text_color(if active { fg } else { muted_fg })
+                        .into_any_element(),
+                )
+            } else if tab.is_compose() {
+                (
+                    raw_title,
+                    lucide_icon("pen-line")
                         .size_4()
                         .flex_shrink_0()
                         .text_color(if active { fg } else { muted_fg })
@@ -3172,11 +3386,30 @@ impl AppView {
                     .text_color(muted_fg)
                     .hover(move |s| s.bg(bg_inactive_hover).text_color(fg))
                     .cursor_pointer()
+                    .tooltip(|window, cx| Tooltip::new("New search tab (Ctrl+t)").build(window, cx))
                     .on_click(cx.listener(|this, _, window, cx| {
                         let q = this.default_new_tab_query(cx);
                         this.open_search_tab(q, true, window, cx);
                     }))
                     .child(Icon::new(IconName::Plus).size_4()),
+            )
+            .child(
+                div()
+                    .id("new-compose-tab")
+                    .mb_1()
+                    .p_1p5()
+                    .rounded_md()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(muted_fg)
+                    .hover(move |s| s.bg(bg_inactive_hover).text_color(fg))
+                    .cursor_pointer()
+                    .tooltip(|window, cx| Tooltip::new("Compose new message (m)").build(window, cx))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_compose_tab(ComposeStart::New, window, cx);
+                    }))
+                    .child(lucide_icon("square-pen").size_4()),
             )
     }
 
@@ -4957,6 +5190,9 @@ impl Render for AppView {
             Some(TabKind::Thread { view, .. }) => {
                 div().flex_1().min_h_0().size_full().child(view.clone()).into_any_element()
             }
+            Some(TabKind::Compose { view, .. }) => {
+                div().flex_1().min_h_0().size_full().child(view.clone()).into_any_element()
+            }
             None => div().flex_1().into_any_element(),
         };
 
@@ -5039,6 +5275,9 @@ impl Render for AppView {
             .on_action(cx.listener(|this, _: &NewSearchTab, window, cx| {
                 let q = this.default_new_tab_query(cx);
                 this.open_search_tab(q, true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ComposeNew, window, cx| {
+                this.open_compose_tab(ComposeStart::New, window, cx);
             }))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 let ix = this.active_tab;

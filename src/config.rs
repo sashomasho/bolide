@@ -105,6 +105,35 @@ pub enum TagColor {
     Exact { bg_rgb: u32, dark_text: bool },
 }
 
+/// Compose / send / draft / signature / external-editor settings from `[compose]`.
+///
+/// Mirrors `notmuch-tauri`'s `[compose]` schema so both clients can share the
+/// same configuration verbatim.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ComposeConfig {
+    /// Command mail is piped to (recipients passed after `--`).
+    /// Default when `None`: `"msmtp --read-envelope-from"`.
+    pub sendmail: Option<String>,
+    /// Default folder for copies of sent mail (`notmuch insert --folder=...`).
+    /// `None` or `""` skips saving a Sent copy.
+    pub sent_folder: Option<String>,
+    /// Per-From-address Sent folder overrides (lowercased email -> folder, `""` = skip).
+    pub sent_folders: BTreeMap<String, String>,
+    /// Default folder for saved drafts (`notmuch insert --folder=...`).
+    pub drafts_folder: Option<String>,
+    /// Per-From-address Drafts folder overrides (lowercased email -> folder).
+    pub drafts_folders: BTreeMap<String, String>,
+    /// Default signature text (from `signature` or loaded from `signature-file`).
+    pub signature: Option<String>,
+    /// Per-From-address signature overrides (lowercased email -> text, `""` = none).
+    pub signatures: BTreeMap<String, String>,
+    /// Start new messages, replies, and forwards with the signature inserted (default `false`).
+    pub signature_on: bool,
+    /// External editor command (`%f` replaced with file path, else appended).
+    /// When `None`, uses `$VISUAL` / `$EDITOR` (or `vi`) in `$TERMINAL` or a detected terminal.
+    pub editor: Option<String>,
+}
+
 /// Resolved application configuration.
 #[derive(Clone, Debug)]
 pub struct AppConfig {
@@ -154,7 +183,9 @@ pub struct AppConfig {
     pub save_dir: Option<String>,
     /// Interval in seconds to poll notmuch for external changes (`[database] poll-seconds`; `0` disables).
     pub poll_seconds: u32,
-    /// Keybinding overrides: `scope ("global"|"list"|"thread"|"sidebar") -> action -> keys`.
+    /// Compose / reply / forward / draft / signature / external editor settings (`[compose]`).
+    pub compose: ComposeConfig,
+    /// Keybinding overrides: `scope ("global"|"list"|"thread"|"sidebar"|"compose") -> action -> keys`.
     pub keys: BTreeMap<String, BTreeMap<String, Vec<String>>>,
     /// Non-fatal validation warnings for individual entries.
     pub errors: Vec<String>,
@@ -193,6 +224,7 @@ impl Default for AppConfig {
             tag_icons: BTreeMap::new(),
             save_dir: None,
             poll_seconds: DEFAULT_POLL_SECONDS,
+            compose: ComposeConfig::default(),
             keys: BTreeMap::new(),
             errors: Vec::new(),
         }
@@ -449,7 +481,14 @@ pub fn parse_config_str(src: &str, path: PathBuf) -> AppConfig {
     for key in table.keys() {
         if !matches!(
             key.as_str(),
-            "searches" | "display" | "tag-colors" | "tag-icons" | "attachments" | "database" | "keys"
+            "searches"
+                | "display"
+                | "tag-colors"
+                | "tag-icons"
+                | "attachments"
+                | "database"
+                | "compose"
+                | "keys"
         ) {
             cfg.errors.push(format!("Unknown config section `[{key}]`"));
         }
@@ -473,11 +512,156 @@ pub fn parse_config_str(src: &str, path: PathBuf) -> AppConfig {
     if let Some(val) = table.get("database") {
         parse_database(val, &mut cfg);
     }
+    if let Some(val) = table.get("compose") {
+        parse_compose(val, &mut cfg);
+    }
     if let Some(val) = table.get("keys") {
         parse_keys(val, &mut cfg);
     }
 
     cfg
+}
+
+fn expand_tilde_path(raw: &str) -> PathBuf {
+    if let Some(rest) = raw.strip_prefix("~/") {
+        if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+            return PathBuf::from(home).join(rest);
+        }
+    }
+    PathBuf::from(raw)
+}
+
+fn parse_compose(val: &toml::Value, cfg: &mut AppConfig) {
+    let Some(t) = val.as_table() else {
+        cfg.errors
+            .push("`[compose]` must be a TOML table".to_string());
+        return;
+    };
+
+    let mut sig_inline: Option<String> = None;
+    let mut sig_file: Option<String> = None;
+
+    for (key, v) in t {
+        match key.as_str() {
+            "sendmail" => match v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(s) => cfg.compose.sendmail = Some(s.to_string()),
+                None => cfg
+                    .errors
+                    .push("`[compose] sendmail` must be a non-empty command string".to_string()),
+            },
+            "sent-folder" => match v.as_str() {
+                Some(s) => {
+                    let s = s.trim();
+                    cfg.compose.sent_folder = if s.is_empty() {
+                        None
+                    } else {
+                        Some(s.to_string())
+                    };
+                }
+                None => cfg
+                    .errors
+                    .push("`[compose] sent-folder` must be a folder path string".to_string()),
+            },
+            "sent-folders" => parse_addr_map(
+                v,
+                "[compose.sent-folders]",
+                &mut cfg.compose.sent_folders,
+                &mut cfg.errors,
+            ),
+            "drafts-folder" => match v.as_str() {
+                Some(s) => {
+                    let s = s.trim();
+                    cfg.compose.drafts_folder = if s.is_empty() {
+                        None
+                    } else {
+                        Some(s.to_string())
+                    };
+                }
+                None => cfg
+                    .errors
+                    .push("`[compose] drafts-folder` must be a folder path string".to_string()),
+            },
+            "drafts-folders" => parse_addr_map(
+                v,
+                "[compose.drafts-folders]",
+                &mut cfg.compose.drafts_folders,
+                &mut cfg.errors,
+            ),
+            "signature" => match v.as_str() {
+                Some(s) => sig_inline = Some(s.to_string()),
+                None => cfg
+                    .errors
+                    .push("`[compose] signature` must be a string".to_string()),
+            },
+            "signature-file" => match v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(s) => sig_file = Some(s.to_string()),
+                None => cfg
+                    .errors
+                    .push("`[compose] signature-file` must be a file path string".to_string()),
+            },
+            "signatures" => parse_addr_map(
+                v,
+                "[compose.signatures]",
+                &mut cfg.compose.signatures,
+                &mut cfg.errors,
+            ),
+            "signature-on" => match v.as_bool() {
+                Some(b) => cfg.compose.signature_on = b,
+                None => cfg
+                    .errors
+                    .push("`[compose] signature-on` must be a boolean".to_string()),
+            },
+            "editor" => match v.as_str().map(str::trim) {
+                Some("") => cfg.compose.editor = None,
+                Some(s) => cfg.compose.editor = Some(s.to_string()),
+                None => cfg
+                    .errors
+                    .push("`[compose] editor` must be a command string".to_string()),
+            },
+            other => cfg
+                .errors
+                .push(format!("Unknown key `[compose] {other}`")),
+        }
+    }
+
+    if let Some(inline) = sig_inline {
+        if sig_file.is_some() {
+            cfg.errors.push(
+                "`[compose]` has both `signature` and `signature-file`; using `signature`"
+                    .to_string(),
+            );
+        }
+        cfg.compose.signature = Some(inline);
+    } else if let Some(path_str) = sig_file {
+        let path = expand_tilde_path(&path_str);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => cfg.compose.signature = Some(text),
+            Err(err) => cfg.errors.push(format!(
+                "`[compose] signature-file` ({}): {err}",
+                path.display()
+            )),
+        }
+    }
+}
+
+fn parse_addr_map(
+    val: &toml::Value,
+    label: &str,
+    out: &mut BTreeMap<String, String>,
+    errors: &mut Vec<String>,
+) {
+    let Some(t) = val.as_table() else {
+        errors.push(format!("`{label}` must be a TOML table"));
+        return;
+    };
+    for (addr, v) in t {
+        match v.as_str() {
+            Some(s) => {
+                out.insert(addr.trim().to_ascii_lowercase(), s.to_string());
+            }
+            None => errors.push(format!("`{label} {addr}` must be a string")),
+        }
+    }
 }
 
 fn parse_database(val: &toml::Value, cfg: &mut AppConfig) {
@@ -837,9 +1021,12 @@ fn parse_keys(val: &toml::Value, cfg: &mut AppConfig) {
     };
 
     for (scope, actions_val) in scopes {
-        if !matches!(scope.as_str(), "global" | "list" | "thread" | "sidebar") {
+        if !matches!(
+            scope.as_str(),
+            "global" | "list" | "thread" | "sidebar" | "compose"
+        ) {
             cfg.errors.push(format!(
-                "Unknown `[keys.{scope}]` scope (expected global, list, thread, or sidebar)"
+                "Unknown `[keys.{scope}]` scope (expected global, list, thread, sidebar, or compose)"
             ));
             continue;
         }
@@ -1435,6 +1622,68 @@ query = "tag:flagged"
                 None,
                 Some(("unknown-tag", "tag")),
             ]
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn parses_compose_config_and_key_scope() {
+        let cfg = parse_config_str(
+            r##"
+            [compose]
+            sendmail = "msmtp --read-envelope-from"
+            sent-folder = "Sent"
+            drafts-folder = "Drafts"
+            signature = "Best,\nAlex"
+            signature-on = true
+            editor = "kitty -- nvim %f"
+
+            [compose.sent-folders]
+            "Me@Gmail.com" = ""
+            "me@work.com" = "work/Sent Items"
+
+            [compose.drafts-folders]
+            "me@work.com" = "work/Drafts"
+
+            [compose.signatures]
+            "me@work.com" = "Alex\nWork"
+
+            [keys.compose]
+            send = "C-Enter"
+            "##,
+            PathBuf::from("compose.toml"),
+        );
+        assert!(cfg.errors.is_empty(), "errors: {:?}", cfg.errors);
+        assert_eq!(
+            cfg.compose.sendmail.as_deref(),
+            Some("msmtp --read-envelope-from")
+        );
+        assert_eq!(cfg.compose.sent_folder.as_deref(), Some("Sent"));
+        assert_eq!(cfg.compose.drafts_folder.as_deref(), Some("Drafts"));
+        assert_eq!(cfg.compose.signature.as_deref(), Some("Best,\nAlex"));
+        assert!(cfg.compose.signature_on);
+        assert_eq!(cfg.compose.editor.as_deref(), Some("kitty -- nvim %f"));
+        assert_eq!(
+            cfg.compose.sent_folders.get("me@gmail.com").map(String::as_str),
+            Some("")
+        );
+        assert_eq!(
+            cfg.compose.sent_folders.get("me@work.com").map(String::as_str),
+            Some("work/Sent Items")
+        );
+        assert_eq!(
+            cfg.compose.drafts_folders.get("me@work.com").map(String::as_str),
+            Some("work/Drafts")
+        );
+        assert_eq!(
+            cfg.compose.signatures.get("me@work.com").map(String::as_str),
+            Some("Alex\nWork")
+        );
+        assert_eq!(
+            cfg.keys
+                .get("compose")
+                .and_then(|m| m.get("send"))
+                .cloned(),
+            Some(vec!["C-Enter".to_string()])
         );
     }
 }

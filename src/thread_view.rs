@@ -13,14 +13,16 @@ use crate::attachments::{
     list_attachments_from_file, render_attachment_name,
 };
 use crate::blitz_view::{BlitzMailView, BlitzSizing, BlitzViewEvent};
+use crate::compose::ComposeStart;
 use crate::config::AppConfig;
 use crate::find::{count_matches_in_text, find_matches_in_text, highlight_html_matches};
 use crate::icons::lucide_icon;
 use crate::keymap::{
     FindEscape, ThreadArchive, ThreadAttachments, ThreadBottom, ThreadClose, ThreadDelete,
-    ThreadEditTags, ThreadFind, ThreadHalfPageDown, ThreadHalfPageUp, ThreadMarkAll,
-    ThreadNextMessage, ThreadNextThread, ThreadNextUnread, ThreadPageDown, ThreadPageUp,
-    ThreadPrevMessage, ThreadPrevThread, ThreadPrevUnread, ThreadRemoteImages, ThreadScrollDown,
+    ThreadEditDraft, ThreadEditTags, ThreadFind, ThreadForward, ThreadForwardAttached,
+    ThreadHalfPageDown, ThreadHalfPageUp, ThreadMarkAll, ThreadNextMessage, ThreadNextThread,
+    ThreadNextUnread, ThreadPageDown, ThreadPageUp, ThreadPrevMessage, ThreadPrevThread,
+    ThreadPrevUnread, ThreadRemoteImages, ThreadReply, ThreadReplyAll, ThreadScrollDown,
     ThreadScrollUp, ThreadSender, ThreadSpam, ThreadToggleAll, ThreadToggleFlag, ThreadToggleHtml,
     ThreadToggleMark, ThreadToggleMessage, ThreadToggleUnread, ThreadTop, ThreadVisual, UndoTag,
     ZoomReset,
@@ -97,6 +99,8 @@ pub enum ThreadViewEvent {
         items: Vec<AttachmentMeta>,
         error: Option<String>,
     },
+    /// Open a compose tab (reply, reply-all, forward, or edit draft).
+    OpenCompose(ComposeStart),
 }
 
 struct LoadedMessage {
@@ -1228,6 +1232,41 @@ impl ThreadView {
         }
     }
 
+    fn reply_focused(&self, all: bool, cx: &mut Context<Self>) {
+        let Some(slot) = self.messages.get(self.focused_index) else {
+            return;
+        };
+        cx.emit(ThreadViewEvent::OpenCompose(ComposeStart::Reply {
+            message_id: slot.meta.id.clone(),
+            thread_id: self.thread_id.clone(),
+            all,
+        }));
+    }
+
+    fn forward_focused(&self, attached: bool, cx: &mut Context<Self>) {
+        let Some(slot) = self.messages.get(self.focused_index) else {
+            return;
+        };
+        cx.emit(ThreadViewEvent::OpenCompose(ComposeStart::Forward {
+            message_id: slot.meta.id.clone(),
+            thread_id: self.thread_id.clone(),
+            attached,
+        }));
+    }
+
+    fn edit_focused_draft(&self, cx: &mut Context<Self>) {
+        let Some(slot) = self.messages.get(self.focused_index) else {
+            return;
+        };
+        if !slot.meta.tags.iter().any(|t| t == "draft") {
+            return;
+        }
+        cx.emit(ThreadViewEvent::OpenCompose(ComposeStart::Draft {
+            message_id: slot.meta.id.clone(),
+            thread_id: self.thread_id.clone(),
+        }));
+    }
+
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let border = theme.border;
@@ -1456,6 +1495,73 @@ impl ThreadView {
                 .when(has_msg, |el| {
                     el.on_click(cx.listener(|this, _, _, cx| {
                         this.edit_tags_on_target_messages(cx);
+                    }))
+                }),
+            )
+            .child(sep());
+
+        let focused_is_draft = self
+            .messages
+            .get(self.focused_index)
+            .is_some_and(|m| m.meta.tags.iter().any(|t| t == "draft"));
+
+        if focused_is_draft {
+            toolbar = toolbar.child(
+                tool_btn(
+                    "tv-edit-draft",
+                    "file-pen-line",
+                    "Edit draft (e)".to_string(),
+                    false,
+                    has_msg,
+                )
+                .when(has_msg, |el| {
+                    el.on_click(cx.listener(|this, _, _, cx| {
+                        this.edit_focused_draft(cx);
+                    }))
+                }),
+            );
+        }
+
+        toolbar = toolbar
+            .child(
+                tool_btn(
+                    "tv-reply",
+                    "reply",
+                    "Reply (r)".to_string(),
+                    false,
+                    has_msg,
+                )
+                .when(has_msg, |el| {
+                    el.on_click(cx.listener(|this, _, _, cx| {
+                        this.reply_focused(false, cx);
+                    }))
+                }),
+            )
+            .child(
+                tool_btn(
+                    "tv-reply-all",
+                    "reply-all",
+                    "Reply all (R)".to_string(),
+                    false,
+                    has_msg,
+                )
+                .when(has_msg, |el| {
+                    el.on_click(cx.listener(|this, _, _, cx| {
+                        this.reply_focused(true, cx);
+                    }))
+                }),
+            )
+            .child(
+                tool_btn(
+                    "tv-forward",
+                    "forward",
+                    "Forward (f · Alt+f as attachment)".to_string(),
+                    false,
+                    has_msg,
+                )
+                .when(has_msg, |el| {
+                    el.on_click(cx.listener(|this, _, _, cx| {
+                        this.forward_focused(false, cx);
                     }))
                 }),
             )
@@ -2537,6 +2643,21 @@ impl Render for ThreadView {
                         cx.emit(ThreadViewEvent::OpenSearchNewTab(q));
                     }
                 }
+            }))
+            .on_action(cx.listener(|this, _: &ThreadReply, _, cx| {
+                this.reply_focused(false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ThreadReplyAll, _, cx| {
+                this.reply_focused(true, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ThreadForward, _, cx| {
+                this.forward_focused(false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ThreadForwardAttached, _, cx| {
+                this.forward_focused(true, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ThreadEditDraft, _, cx| {
+                this.edit_focused_draft(cx);
             }))
             .on_action(cx.listener(|_this, _: &ThreadNextThread, _, cx| {
                 cx.emit(ThreadViewEvent::StepThread(1));

@@ -142,6 +142,33 @@
 # Window focus also triggers an immediate check. Set to 0 to disable periodic polling (5..3600).
 # poll-seconds = 30
 
+# Composing, sending, drafts, signatures, and external editor (same schema as notmuch-tauri).
+[compose]
+# Command mail is piped to (recipients passed after `--`).
+# sendmail = "msmtp --read-envelope-from"
+# Folder for copies of sent mail (`notmuch insert --folder=...`; "" disables).
+# sent-folder = "Sent"
+# Folder for saved drafts (`notmuch insert --folder=...`).
+# drafts-folder = "Drafts"
+# Default signature text (or load from `signature-file = "~/.signature"`).
+# signature = "Best,\nAlex"
+# Start new messages/replies/forwards with the signature inserted (default false; toggle with S).
+# signature-on = false
+# External editor command (`%f` replaced with file path, else appended).
+# Defaults to $VISUAL / $EDITOR (or vi) inside $TERMINAL or a detected terminal.
+# editor = "kitty -- nvim %f"
+#
+# Per-From-address overrides ("" for sent-folders skips saving, e.g. Gmail auto-saves Sent):
+# [compose.sent-folders]
+# "me@gmail.com" = ""
+# "me@work.com"  = "work/Sent Items"
+#
+# [compose.drafts-folders]
+# "me@work.com"  = "work/Drafts"
+#
+# [compose.signatures]
+# "me@work.com"  = "Alex\nSenior Engineer"
+
 # Keybinding overrides. Each action takes a single key string or a list;
 # setting an action replaces its defaults, and `[]` unbinds it.
 #

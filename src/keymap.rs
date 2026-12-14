@@ -50,6 +50,7 @@ actions!(
         FocusSidebar,
         ToggleSidebar,
         SaveCurrentSearch,
+        ComposeNew,
     ]
 );
 
@@ -132,6 +133,11 @@ actions!(
         ThreadAttachments,
         ThreadFind,
         FindEscape,
+        ThreadReply,
+        ThreadReplyAll,
+        ThreadForward,
+        ThreadForwardAttached,
+        ThreadEditDraft,
         ThreadNextThread,
         ThreadPrevThread,
         ThreadClose,
@@ -151,6 +157,21 @@ actions!(
         AttachSelect7,
         AttachSelect8,
         AttachSelect9,
+    ]
+);
+
+actions!(
+    compose,
+    [
+        ComposeSend,
+        ComposeSaveDraft,
+        ComposeAttach,
+        ComposeEditBody,
+        ComposeToggleSignature,
+        ComposeExternalEditor,
+        ComposeEscape,
+        ComposeNextField,
+        ComposePrevField,
     ]
 );
 
@@ -209,6 +230,9 @@ pub const HELP_SECTIONS: &[HelpSection] = &[
             HelpEntry { keys: "F", description: "More from focused sender (new search tab)" },
             HelpEntry { keys: "/  or  Ctrl+f", description: "Find in thread (n/p step matches, Esc clears)" },
             HelpEntry { keys: "A", description: "Attachments bar (j/k/1-9 choose, Enter open, s save, a save as, S save all)" },
+            HelpEntry { keys: "r / R", description: "Reply to sender / reply to all" },
+            HelpEntry { keys: "f / Alt+f", description: "Forward inline / forward as .eml attachment" },
+            HelpEntry { keys: "e", description: "Edit focused message (when tagged draft)" },
             HelpEntry { keys: "t / T / v", description: "Mark message / mark all / visual range (Esc clears)" },
             HelpEntry { keys: "u", description: "Undo last tag change" },
             HelpEntry { keys: "J / K", description: "Open next / previous thread in list" },
@@ -228,6 +252,21 @@ pub const HELP_SECTIONS: &[HelpSection] = &[
             HelpEntry { keys: "J / K", description: "Move search or group down / up" },
             HelpEntry { keys: "Right-click", description: "Open search context menu" },
             HelpEntry { keys: "Esc / q", description: "Return focus from sidebar" },
+        ],
+    },
+    HelpSection {
+        title: "Compose",
+        entries: &[
+            HelpEntry { keys: "m", description: "Compose a new message (new tab)" },
+            HelpEntry { keys: "Ctrl+Enter", description: "Send message (asks confirmation first)" },
+            HelpEntry { keys: "Ctrl+s", description: "Save draft to Drafts folder" },
+            HelpEntry { keys: "Tab / Shift+Tab", description: "Complete address or move between header fields" },
+            HelpEntry { keys: "Esc", description: "Leave text field for single-key compose commands" },
+            HelpEntry { keys: "i / Enter", description: "Return focus to message body (outside fields)" },
+            HelpEntry { keys: "a", description: "Attach files (outside fields)" },
+            HelpEntry { keys: "S", description: "Toggle signature on / off (outside fields)" },
+            HelpEntry { keys: "E", description: "Edit body in external $EDITOR (outside fields)" },
+            HelpEntry { keys: "q", description: "Close compose tab (asks if unsaved, outside fields)" },
         ],
     },
     HelpSection {
@@ -354,8 +393,15 @@ fn configurable_specs() -> Vec<BindSpec> {
     const LIST: &[Option<&str>] = &[Some("ThreadList")];
     const THREAD: &[Option<&str>] = &[Some("ThreadView")];
     const SIDEBAR: &[Option<&str>] = &[Some("Sidebar")];
+    const COMPOSE_NORMAL: &[Option<&str>] = &[Some("ComposeNormal")];
+    const COMPOSE_ANY: &[Option<&str>] = &[Some("ComposeView"), Some("ComposeView > Input")];
     const LIST_AND_THREAD: &[Option<&str>] = &[Some("ThreadList"), Some("ThreadView")];
-    const ALL_PANES: &[Option<&str>] = &[Some("ThreadList"), Some("ThreadView"), Some("Sidebar")];
+    const ALL_PANES: &[Option<&str>] = &[
+        Some("ThreadList"),
+        Some("ThreadView"),
+        Some("Sidebar"),
+        Some("ComposeNormal"),
+    ];
 
     macro_rules! spec {
         ($scope:expr, $name:expr, $contexts:expr, $defaults:expr, $action:ident) => {
@@ -393,6 +439,7 @@ fn configurable_specs() -> Vec<BindSpec> {
         spec!("global", "focus-sidebar", LIST_AND_THREAD, &["s"], FocusSidebar),
         spec!("global", "toggle-sidebar", ALL_PANES, &["shift-b"], ToggleSidebar),
         spec!("global", "save-search", LIST, &["shift-w"], SaveCurrentSearch),
+        spec!("global", "compose", ALL_PANES, &["m"], ComposeNew),
         // Sidebar (`[keys.sidebar]`)
         spec!("sidebar", "down", SIDEBAR, &["j", "down"], SidebarDown),
         spec!("sidebar", "up", SIDEBAR, &["k", "up"], SidebarUp),
@@ -459,9 +506,22 @@ fn configurable_specs() -> Vec<BindSpec> {
         spec!("thread", "visual", THREAD, &["v"], ThreadVisual),
         spec!("thread", "attachments", THREAD, &["shift-a"], ThreadAttachments),
         spec!("thread", "find", THREAD, &["/", "ctrl-f", "cmd-f"], ThreadFind),
+        spec!("thread", "reply", THREAD, &["r"], ThreadReply),
+        spec!("thread", "reply-all", THREAD, &["shift-r"], ThreadReplyAll),
+        spec!("thread", "forward", THREAD, &["f"], ThreadForward),
+        spec!("thread", "forward-attached", THREAD, &["alt-f"], ThreadForwardAttached),
+        spec!("thread", "edit-draft", THREAD, &["e"], ThreadEditDraft),
         spec!("thread", "next-thread", THREAD, &["shift-j"], ThreadNextThread),
         spec!("thread", "prev-thread", THREAD, &["shift-k"], ThreadPrevThread),
         spec!("thread", "close", THREAD, &["q", "escape"], ThreadClose),
+        // Compose view (`[keys.compose]`)
+        spec!("compose", "send", COMPOSE_ANY, &["ctrl-enter", "cmd-enter"], ComposeSend),
+        spec!("compose", "save", COMPOSE_ANY, &["ctrl-s", "cmd-s"], ComposeSaveDraft),
+        spec!("compose", "attach", COMPOSE_NORMAL, &["a"], ComposeAttach),
+        spec!("compose", "edit", COMPOSE_NORMAL, &["i", "enter"], ComposeEditBody),
+        spec!("compose", "signature", COMPOSE_NORMAL, &["shift-s"], ComposeToggleSignature),
+        spec!("compose", "external-editor", COMPOSE_NORMAL, &["shift-e"], ComposeExternalEditor),
+        spec!("compose", "close-tab", COMPOSE_NORMAL, &["q"], CloseTab),
     ]
 }
 
@@ -531,10 +591,12 @@ pub fn bind_keys_with_config(cx: &mut App, config: &AppConfig) -> Vec<String> {
     if config.keys.get("global").and_then(|m| m.get("next-tab")).is_none() {
         bindings.push(KeyBinding::new("g t", NextTab, Some("ThreadList")));
         bindings.push(KeyBinding::new("g t", NextTab, Some("ThreadView")));
+        bindings.push(KeyBinding::new("g t", NextTab, Some("ComposeNormal")));
     }
     if config.keys.get("global").and_then(|m| m.get("prev-tab")).is_none() {
         bindings.push(KeyBinding::new("g shift-t", PrevTab, Some("ThreadList")));
         bindings.push(KeyBinding::new("g shift-t", PrevTab, Some("ThreadView")));
+        bindings.push(KeyBinding::new("g shift-t", PrevTab, Some("ComposeNormal")));
     }
 
     // Fixed modal, query-bar, and selection bindings (always active).
@@ -612,6 +674,21 @@ pub fn bind_keys_with_config(cx: &mut App, config: &AppConfig) -> Vec<String> {
         KeyBinding::new("escape", FindEscape, Some("FindBar")),
         KeyBinding::new("ctrl-f", ThreadFind, Some("FindBar")),
         KeyBinding::new("cmd-f", ThreadFind, Some("FindBar")),
+        // Compose input/field navigation, address completion, and confirm modals.
+        KeyBinding::new("escape", ComposeEscape, Some("ComposeView > Input")),
+        KeyBinding::new("tab", ComposeNextField, Some("ComposeHeaderField > Input")),
+        KeyBinding::new("shift-tab", ComposePrevField, Some("ComposeHeaderField > Input")),
+        KeyBinding::new("tab", CompleteAccept, Some("ComposeAddressField > Input")),
+        KeyBinding::new("shift-tab", ComposePrevField, Some("ComposeAddressField > Input")),
+        KeyBinding::new("down", CompleteNext, Some("ComposeAddressField > Input")),
+        KeyBinding::new("ctrl-n", CompleteNext, Some("ComposeAddressField > Input")),
+        KeyBinding::new("up", CompletePrev, Some("ComposeAddressField > Input")),
+        KeyBinding::new("ctrl-p", CompletePrev, Some("ComposeAddressField > Input")),
+        KeyBinding::new("enter", ConfirmOverlay, Some("ConfirmCompose")),
+        KeyBinding::new("y", ConfirmOverlay, Some("ConfirmCompose")),
+        KeyBinding::new("escape", DismissOverlay, Some("ConfirmCompose")),
+        KeyBinding::new("n", DismissOverlay, Some("ConfirmCompose")),
+        KeyBinding::new("q", DismissOverlay, Some("ConfirmCompose")),
     ]);
 
     cx.bind_keys(bindings);

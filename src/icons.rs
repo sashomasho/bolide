@@ -410,6 +410,15 @@ mod tests {
             "file-code",
             "contact",
             "file",
+            "send",
+            "signature",
+            "terminal",
+            "reply",
+            "reply-all",
+            "forward",
+            "file-pen-line",
+            "square-pen",
+            "pen-line",
         ] {
             assert_eq!(
                 resolve_icon_name(toolbar_icon),
