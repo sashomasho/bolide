@@ -10,7 +10,7 @@
 
 use crate::attachments::{
     AttachmentMeta, AttachmentOp, attachment_icon, attachment_kind, format_size,
-    list_attachments_from_file,
+    list_attachments_from_file, render_attachment_name,
 };
 use crate::blitz_view::{BlitzMailView, BlitzSizing, BlitzViewEvent};
 use crate::config::AppConfig;
@@ -2079,13 +2079,10 @@ impl ThreadView {
                             .text_color(theme.muted_foreground),
                     )
                     .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
+                        render_attachment_name(&att.name)
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.foreground)
-                            .child(att.name.clone()),
+                            .text_color(theme.foreground),
                     )
                     .child(
                         div()

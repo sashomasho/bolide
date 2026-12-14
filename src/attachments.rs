@@ -5,6 +5,8 @@
 use crate::config::AppConfig;
 use crate::mail::attachment_parts;
 use anyhow::{Context, Result, anyhow, bail};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
 use mail_parser::MessageParser;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -223,6 +225,42 @@ pub fn safe_name(name: &str) -> String {
         s = format!("{}{ext}", &stem[..cut]);
     }
     s
+}
+
+/// Split a filename into `(stem, extension)` so UI labels can truncate the stem
+/// with `…` while keeping the extension (including `.tar.gz` etc.) always visible.
+pub fn split_name_ext(name: &str) -> (&str, &str) {
+    let Some(last_dot) = name.rfind('.') else {
+        return (name, "");
+    };
+    if last_dot == 0 || name.len() - last_dot > 16 {
+        return (name, "");
+    }
+    // Keep common compound archive extensions together (e.g. `.tar.gz`).
+    let before = &name[..last_dot];
+    if let Some(prev_dot) = before.rfind('.') {
+        let mid = &before[prev_dot + 1..];
+        if prev_dot > 0 && mid.eq_ignore_ascii_case("tar") && name.len() - prev_dot <= 16 {
+            return (&name[..prev_dot], &name[prev_dot..]);
+        }
+    }
+    (&name[..last_dot], &name[last_dot..])
+}
+
+/// Render an attachment filename whose stem truncates with `…` while the file
+/// extension stays intact and unclipped.
+pub fn render_attachment_name(name: &str) -> Div {
+    let (stem, ext) = split_name_ext(name);
+    div()
+        .min_w_0()
+        .flex()
+        .flex_row()
+        .items_center()
+        .overflow_hidden()
+        .child(div().min_w_0().truncate().child(stem.to_string()))
+        .when(!ext.is_empty(), |el| {
+            el.child(div().flex_shrink_0().whitespace_nowrap().child(ext.to_string()))
+        })
 }
 
 /// Human-readable file size (`842 B`, `14.2 KB`, `3.1 MB`, `1.2 GB`).
@@ -528,5 +566,9 @@ mod tests {
         assert_eq!(attachment_kind("doc.docx", "application/octet-stream"), "DOCX file");
         assert_eq!(format_size(512), "512 B");
         assert_eq!(format_size(2048), "2.0 KB");
+        assert_eq!(split_name_ext("quarterly-report.pdf"), ("quarterly-report", ".pdf"));
+        assert_eq!(split_name_ext("backup.tar.gz"), ("backup", ".tar.gz"));
+        assert_eq!(split_name_ext("README"), ("README", ""));
+        assert_eq!(split_name_ext(".hidden"), (".hidden", ""));
     }
 }

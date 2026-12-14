@@ -15,6 +15,7 @@ mod zoom;
 
 use attachments::{
     AttachmentMeta, AttachmentOp, OpenOutcome, attachment_icon, attachment_kind, format_size,
+    render_attachment_name,
 };
 use blitz_view::{BlitzMailView, BlitzSizing};
 use clap::{Parser, ValueEnum};
@@ -4574,16 +4575,14 @@ impl AppView {
                                 .flex_col()
                                 .gap_0p5()
                                 .child(
-                                    div()
+                                    render_attachment_name(&att.name)
                                         .text_sm()
                                         .font_weight(if selected {
                                             FontWeight::SEMIBOLD
                                         } else {
                                             FontWeight::MEDIUM
                                         })
-                                        .text_color(fg)
-                                        .truncate()
-                                        .child(att.name.clone()),
+                                        .text_color(fg),
                                 )
                                 .child(
                                     div()
@@ -4890,12 +4889,10 @@ impl AppView {
                             .bg(theme.secondary)
                             .text_xs()
                             .child(
-                                div()
+                                render_attachment_name(&confirm.name)
                                     .text_sm()
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.foreground)
-                                    .truncate()
-                                    .child(confirm.name.clone()),
+                                    .text_color(theme.foreground),
                             )
                             .child(
                                 div()
