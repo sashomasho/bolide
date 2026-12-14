@@ -40,8 +40,8 @@ use keymap::{
 use mail::{ParsedEmail, load_email, sample_email};
 use notmuch_db::{BatchTagUpdate, DbRevision, TagChange, TagUpdate, parse_tag_ops};
 use sidebar::{SidebarEvent, SidebarMenuTarget, SidebarView};
-use std::path::PathBuf;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 use thread_list::{ThreadListEvent, ThreadListView, tag_colors};
 use thread_view::{ThreadView, ThreadViewEvent};
 use zoom::{AppZoom, ZOOM_STEP};
@@ -667,8 +667,28 @@ struct AppView {
     sidebar_drag: Option<(Pixels, u32)>,
     last_db_rev: Option<DbRevision>,
     checking_db_rev: bool,
+    config_stamp: Option<ConfigStamp>,
     _poll_task: Task<()>,
+    _config_watch_task: Task<()>,
     _activation_sub: Subscription,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ConfigStamp {
+    modified: Option<SystemTime>,
+    len: u64,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+fn config_file_stamp(path: &Path) -> Option<ConfigStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some(ConfigStamp {
+        modified: meta.modified().ok(),
+        len: meta.len(),
+        #[cfg(unix)]
+        ino: std::os::unix::fs::MetadataExt::ino(&meta),
+    })
 }
 
 impl AppView {
@@ -730,9 +750,28 @@ impl AppView {
 
         let activation_sub = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
+                this.check_config_reload(window, cx);
                 this.check_db_revision(cx);
             }
         });
+
+        let config_watch_task = cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(2))
+                    .await;
+                let alive = this
+                    .update_in(cx, |this, window, cx| {
+                        this.check_config_reload(window, cx);
+                    })
+                    .is_ok();
+                if !alive {
+                    break;
+                }
+            }
+        });
+
+        let initial_config_stamp = config_file_stamp(&AppConfig::global(cx).path);
 
         let poll_task = cx.spawn(async move |this, cx| {
             loop {
@@ -784,7 +823,9 @@ impl AppView {
             sidebar_drag: None,
             last_db_rev: None,
             checking_db_rev: false,
+            config_stamp: initial_config_stamp,
             _poll_task: poll_task,
+            _config_watch_task: config_watch_task,
             _activation_sub: activation_sub,
         };
         this.open_search_tab(initial_query, false, window, cx);
@@ -1751,8 +1792,98 @@ impl AppView {
         cx.notify();
     }
 
+    fn check_config_reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = AppConfig::global(cx).path.clone();
+        let next_stamp = config_file_stamp(&path);
+        if next_stamp == self.config_stamp {
+            return;
+        }
+        self.config_stamp = next_stamp;
+        self.reload_config_live(window, cx);
+    }
+
+    /// Hot-reload `config.toml` from disk and apply every section live:
+    /// display theme/font/zoom/html-zoom/row styling, tag colors & icons,
+    /// saved searches, attachment/database settings, and `[keys.*]` bindings.
+    fn reload_config_live(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (path, old_theme, old_font, old_zoom, old_html_zoom, old_keys) = {
+            let old = AppConfig::global(cx);
+            (
+                old.path.clone(),
+                old.theme,
+                old.font_family.clone(),
+                old.zoom,
+                old.html_zoom,
+                old.keys.clone(),
+            )
+        };
+
+        let mut reloaded = load_config(Some(&path));
+        let keys_changed = reloaded.keys != old_keys;
+        let appearance_changed =
+            reloaded.theme != old_theme || reloaded.font_family != old_font || keys_changed;
+        let zoom_changed = reloaded.zoom != old_zoom;
+        let html_zoom_changed = (reloaded.html_zoom - old_html_zoom).abs() > 0.001;
+
+        self.default_use_textview = reloaded.body == BodyPref::Text;
+        self.allow_remote_images = reloaded.allow_remote_images;
+
+        if keys_changed {
+            cx.clear_key_bindings();
+            gpui_kit::init(cx);
+            let key_errors = keymap::bind_keys_with_config(cx, &reloaded);
+            reloaded.errors.extend(key_errors);
+            cx.bind_keys([
+                KeyBinding::new("escape", BackToList, Some("MailViewer")),
+                KeyBinding::new("q", BackToList, Some("MailViewer")),
+            ]);
+        }
+
+        let errors = reloaded.errors.clone();
+        cx.set_global(reloaded);
+
+        if appearance_changed || zoom_changed {
+            let target_zoom = if zoom_changed {
+                AppConfig::global(cx).zoom.unwrap_or(1.0)
+            } else {
+                AppZoom::factor(cx)
+            };
+            apply_window_appearance_and_zoom(target_zoom, window, cx);
+        }
+
+        self.sidebar.update(cx, |s, cx| s.reload_from_config(cx));
+        for tab in &self.tabs {
+            match &tab.kind {
+                TabKind::Search { view, .. } => view.update(cx, |_, cx| cx.notify()),
+                TabKind::Thread { view, .. } => {
+                    if zoom_changed || html_zoom_changed {
+                        view.update(cx, |t, cx| t.on_zoom_changed(cx));
+                    } else {
+                        view.update(cx, |_, cx| cx.notify());
+                    }
+                }
+            }
+        }
+
+        if !errors.is_empty() {
+            for err in &errors {
+                eprintln!("config warning: {err}");
+            }
+            let summary = if errors.len() == 1 {
+                format!("Config warning: {}", errors[0])
+            } else {
+                format!("Config warning ({} issues): {}", errors.len(), errors[0])
+            };
+            self.show_toast(summary, true, cx);
+        } else {
+            self.show_toast("Reloaded config.toml".to_string(), false, cx);
+        }
+        cx.notify();
+    }
+
     fn reload_config_and_notify(&mut self, cx: &mut Context<Self>) {
         let path = AppConfig::global(cx).path.clone();
+        self.config_stamp = config_file_stamp(&path);
         let reloaded = load_config(Some(&path));
         cx.set_global(reloaded);
         self.sidebar.update(cx, |s, cx| s.reload_from_config(cx));
@@ -1963,6 +2094,8 @@ impl AppView {
         let path = AppConfig::global(cx).path.clone();
         if let Err(err) = config::set_display_u32_on_disk(&path, key, width_px) {
             self.show_toast(format!("Could not save layout width: {err:#}"), true, cx);
+        } else {
+            self.config_stamp = config_file_stamp(&path);
         }
         for tab in &self.tabs {
             if let TabKind::Search { view, .. } = &tab.kind {
