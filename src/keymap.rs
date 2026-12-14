@@ -27,6 +27,9 @@ actions!(
         MenuDown,
         MenuUp,
         MenuSelect,
+        CompleteAccept,
+        CompleteNext,
+        CompletePrev,
         UndoTag,
         ZoomIn,
         ZoomOut,
@@ -171,14 +174,14 @@ pub const HELP_SECTIONS: &[HelpSection] = &[
             HelpEntry { keys: "Ctrl+f / Ctrl+b", description: "Page down / up (or PgDn / PgUp)" },
             HelpEntry { keys: "Tab / Shift+Tab", description: "Next / previous unread thread (wraps)" },
             HelpEntry { keys: "Enter", description: "Open selected thread" },
-            HelpEntry { keys: "/  or  Ctrl+l", description: "Focus query bar (Esc returns to list)" },
+            HelpEntry { keys: "/  or  Ctrl+l", description: "Focus query bar (tag:/is: Tab completes, Esc returns)" },
             HelpEntry { keys: "$  or  r", description: "Refresh current query" },
             HelpEntry { keys: "a", description: "Archive / unarchive thread (-/+inbox)" },
             HelpEntry { keys: "S", description: "Mark spam / not spam (+spam -inbox)" },
             HelpEntry { keys: "D", description: "Mark deleted / undelete (+deleted -inbox)" },
             HelpEntry { keys: "N", description: "Toggle unread on thread" },
             HelpEntry { keys: "*", description: "Toggle flagged on thread" },
-            HelpEntry { keys: "l", description: "Edit tags on thread (+add -remove)" },
+            HelpEntry { keys: "l", description: "Edit tags (+add -remove · Tab complete, ↑/↓ choose)" },
             HelpEntry { keys: "F", description: "More from this sender (new search tab)" },
             HelpEntry { keys: "t / T / v", description: "Mark thread / mark all / visual range (Esc clears)" },
             HelpEntry { keys: "u", description: "Undo last tag change" },
@@ -540,6 +543,12 @@ pub fn bind_keys_with_config(cx: &mut App, config: &AppConfig) -> Vec<String> {
         KeyBinding::new("q", DismissOverlay, Some("HelpOverlay")),
         KeyBinding::new("?", DismissOverlay, Some("HelpOverlay")),
         KeyBinding::new("escape", DismissOverlay, Some("TagPrompt")),
+        KeyBinding::new("tab", CompleteAccept, Some("TagPrompt > Input")),
+        KeyBinding::new("down", CompleteNext, Some("TagPrompt > Input")),
+        KeyBinding::new("ctrl-n", CompleteNext, Some("TagPrompt > Input")),
+        KeyBinding::new("up", CompletePrev, Some("TagPrompt > Input")),
+        KeyBinding::new("ctrl-p", CompletePrev, Some("TagPrompt > Input")),
+        KeyBinding::new("shift-tab", CompletePrev, Some("TagPrompt > Input")),
         KeyBinding::new("escape", DismissOverlay, Some("SearchEditor")),
         KeyBinding::new("j", MenuDown, Some("ContextMenu")),
         KeyBinding::new("down", MenuDown, Some("ContextMenu")),
@@ -594,6 +603,12 @@ pub fn bind_keys_with_config(cx: &mut App, config: &AppConfig) -> Vec<String> {
         KeyBinding::new("escape", QueryEscape, Some("QueryBar")),
         KeyBinding::new("ctrl-l", ListSearch, Some("QueryBar")),
         KeyBinding::new("cmd-l", ListSearch, Some("QueryBar")),
+        KeyBinding::new("tab", CompleteAccept, Some("QueryBar > Input")),
+        KeyBinding::new("down", CompleteNext, Some("QueryBar > Input")),
+        KeyBinding::new("ctrl-n", CompleteNext, Some("QueryBar > Input")),
+        KeyBinding::new("up", CompletePrev, Some("QueryBar > Input")),
+        KeyBinding::new("ctrl-p", CompletePrev, Some("QueryBar > Input")),
+        KeyBinding::new("shift-tab", CompletePrev, Some("QueryBar > Input")),
         KeyBinding::new("escape", FindEscape, Some("FindBar")),
         KeyBinding::new("ctrl-f", ThreadFind, Some("FindBar")),
         KeyBinding::new("cmd-f", ThreadFind, Some("FindBar")),
@@ -636,5 +651,24 @@ mod tests {
         assert_eq!(normalize_key_sequence("*").unwrap(), "*");
         assert_eq!(normalize_key_sequence("$").unwrap(), "$");
         assert_eq!(normalize_key_sequence("ctrl-shift-=").unwrap(), "ctrl-shift-=");
+    }
+
+    #[::core::prelude::v1::test]
+    fn descendant_context_predicates_match_nested_input() {
+        let mut tag_prompt = KeyContext::default();
+        tag_prompt.add("TagPrompt");
+        let mut query_bar = KeyContext::default();
+        query_bar.add("QueryBar");
+        let mut input = KeyContext::default();
+        input.add("Input");
+
+        let tag_pred = KeyBindingContextPredicate::parse("TagPrompt > Input").unwrap();
+        assert!(tag_pred.eval(&[tag_prompt.clone(), input.clone()]));
+        assert!(!tag_pred.eval(&[query_bar.clone(), input.clone()]));
+        assert!(!tag_pred.eval(&[input.clone()]));
+
+        let query_pred = KeyBindingContextPredicate::parse("QueryBar > Input").unwrap();
+        assert!(query_pred.eval(&[query_bar, input.clone()]));
+        assert!(!query_pred.eval(&[tag_prompt, input]));
     }
 }

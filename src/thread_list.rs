@@ -14,19 +14,21 @@ use crate::config::{
 };
 use crate::icons::{lucide_icon, tag_icon_tooltip};
 use crate::keymap::{
-    ListArchive, ListBottom, ListClearMarks, ListDelete, ListDown, ListEditTags, ListHalfPageDown,
-    ListHalfPageUp, ListMarkAll, ListNextUnread, ListOpen, ListPageDown, ListPageUp,
-    ListPrevUnread, ListRefresh, ListSearch, ListSender, ListSpam, ListToggleFlag, ListToggleMark,
-    ListToggleUnread, ListTop, ListUp, ListVisual, QueryEscape, SaveCurrentSearch, UndoTag,
-    ZoomReset,
+    CompleteAccept, CompleteNext, CompletePrev, ListArchive, ListBottom, ListClearMarks,
+    ListDelete, ListDown, ListEditTags, ListHalfPageDown, ListHalfPageUp, ListMarkAll,
+    ListNextUnread, ListOpen, ListPageDown, ListPageUp, ListPrevUnread, ListRefresh, ListSearch,
+    ListSender, ListSpam, ListToggleFlag, ListToggleMark, ListToggleUnread, ListTop, ListUp,
+    ListVisual, QueryEscape, SaveCurrentSearch, UndoTag, ZoomReset,
 };
 use crate::notmuch_db::{
-    DbRevision, SearchChanges, SearchEvent, TagUpdate, ThreadRow, changes_since, spawn_search,
+    DbRevision, SearchChanges, SearchEvent, TagUpdate, ThreadRow, all_tags as load_all_tags,
+    changes_since, spawn_search,
 };
+use crate::tag_complete::{QueryTagTerm, accept_query_tag, complete_query_tags, query_tag_term};
 use crate::zoom::AppZoom;
 use gpui_kit::component::{
     ActiveTheme, Sizable,
-    input::{Input, InputEvent, InputState},
+    input::{Input, InputEvent, InputState, Position},
     tooltip::Tooltip,
 };
 use gpui_kit::prelude::FluentBuilder;
@@ -151,6 +153,11 @@ pub struct ThreadListView {
     syncing: bool,
     pending_sync_rev: Option<DbRevision>,
     sync_task: Option<Task<()>>,
+    /// Cached list of all notmuch tags for query-bar `tag:` / `is:` completion.
+    all_tags: Vec<String>,
+    /// Only show query-bar tag suggestions after the user starts editing.
+    query_edited: bool,
+    complete_sel: usize,
     status: SearchStatus,
     active_drag: Option<ColumnDrag>,
 }
@@ -174,9 +181,26 @@ impl ThreadListView {
         let sub = cx.subscribe_in(
             &query_input,
             window,
-            |this, _input, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
+            |this, _input, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    this.query_edited = false;
+                    this.complete_sel = 0;
                     this.submit_query(window, cx);
+                }
+                InputEvent::Change => {
+                    this.query_edited = true;
+                    this.complete_sel = 0;
+                    this.refresh_all_tags(cx);
+                    cx.notify();
+                }
+                InputEvent::Focus => {
+                    this.refresh_all_tags(cx);
+                    cx.notify();
+                }
+                InputEvent::Blur => {
+                    this.query_edited = false;
+                    this.complete_sel = 0;
+                    cx.notify();
                 }
             },
         );
@@ -202,6 +226,9 @@ impl ThreadListView {
             syncing: false,
             pending_sync_rev: None,
             sync_task: None,
+            all_tags: Vec::new(),
+            query_edited: false,
+            complete_sel: 0,
             status: SearchStatus::Searching { loaded: 0 },
             active_drag: None,
         };
@@ -764,6 +791,9 @@ impl ThreadListView {
     }
 
     pub fn focus_query_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.query_edited = false;
+        self.complete_sel = 0;
+        self.refresh_all_tags(cx);
         let input_focus = self.query_input.read(cx).focus_handle(cx);
         window.focus(&input_focus, cx);
         self.query_input.update(cx, |input, cx| {
@@ -771,7 +801,79 @@ impl ThreadListView {
         });
     }
 
-    fn render_query_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn refresh_all_tags(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let tags = cx
+                .background_executor()
+                .spawn(async { load_all_tags().unwrap_or_default() })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.all_tags != tags {
+                    this.all_tags = tags;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn query_completion(&self, cx: &App) -> Option<(String, QueryTagTerm, Vec<String>)> {
+        if !self.query_edited || self.all_tags.is_empty() {
+            return None;
+        }
+        let state = self.query_input.read(cx);
+        let raw = state.value().to_string();
+        let caret = state.cursor();
+        let term = query_tag_term(&raw, caret)?;
+        let candidates = complete_query_tags(&term.stem, &self.all_tags);
+        if candidates.is_empty() {
+            None
+        } else {
+            Some((raw, term, candidates))
+        }
+    }
+
+    fn step_query_suggestion(&mut self, delta: isize, cx: &mut Context<Self>) {
+        const MAX_SHOWN: usize = 12;
+        let Some((_, _, candidates)) = self.query_completion(cx) else {
+            return;
+        };
+        let shown_len = candidates.len().min(MAX_SHOWN);
+        if shown_len == 0 {
+            return;
+        }
+        let cur = self.complete_sel.min(shown_len - 1) as isize;
+        self.complete_sel = (cur + delta).rem_euclid(shown_len as isize) as usize;
+        cx.notify();
+    }
+
+    fn accept_query_suggestion(
+        &mut self,
+        explicit_ix: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        const MAX_SHOWN: usize = 12;
+        let Some((raw, term, candidates)) = self.query_completion(cx) else {
+            return;
+        };
+        let shown_len = candidates.len().min(MAX_SHOWN);
+        if shown_len == 0 {
+            return;
+        }
+        let ix = explicit_ix.unwrap_or(self.complete_sel).min(shown_len - 1);
+        let tag = &candidates[ix];
+        let (next, caret_byte) = accept_query_tag(&raw, &term, tag);
+        let col = next[..caret_byte].encode_utf16().count() as u32;
+        self.complete_sel = 0;
+        self.query_input.update(cx, |state, cx| {
+            state.set_value(next, window, cx);
+            state.set_cursor_position(Position::new(0, col), window, cx);
+        });
+        cx.notify();
+    }
+
+    fn render_query_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let border = theme.border;
         let bg = theme.secondary;
@@ -1040,31 +1142,138 @@ impl ThreadListView {
                 }),
             );
 
+        let input_focused = self.query_input.read(cx).focus_handle(cx).is_focused(window);
+        let suggest_strip = if input_focused {
+            self.query_completion(cx).map(|(_, term, candidates)| {
+                const MAX_SHOWN: usize = 12;
+                let is_dark = theme.is_dark();
+                let cfg = AppConfig::global(cx);
+                let total = candidates.len();
+                let shown: Vec<String> = candidates.into_iter().take(MAX_SHOWN).collect();
+                let sel_ix = self.complete_sel.min(shown.len().saturating_sub(1));
+
+                let mut pills = div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1p5()
+                    .flex_1()
+                    .min_w_0();
+
+                for (ix, tag) in shown.iter().enumerate() {
+                    let (pill_bg, pill_fg) = tag_colors(tag, is_dark, cfg);
+                    let is_sel = ix == sel_ix;
+                    let label = format!("{}{tag}", term.lead);
+                    pills = pills.child(
+                        div()
+                            .id(("query-sug-tag", ix))
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded_sm()
+                            .bg(pill_bg)
+                            .text_color(pill_fg)
+                            .text_xs()
+                            .cursor_pointer()
+                            .border_2()
+                            .border_color(if is_sel {
+                                active_fg
+                            } else {
+                                transparent_black()
+                            })
+                            .when(is_sel, |el| el.font_weight(FontWeight::BOLD))
+                            .when(!is_sel, |el| el.hover(|s| s.opacity(0.85)))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.accept_query_suggestion(Some(ix), window, cx);
+                                }),
+                            )
+                            .child(label),
+                    );
+                }
+                if total > MAX_SHOWN {
+                    pills = pills.child(
+                        div()
+                            .text_xs()
+                            .text_color(muted_fg)
+                            .child(format!("+{} more", total - MAX_SHOWN)),
+                    );
+                }
+
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .px_3()
+                    .py_1p5()
+                    .bg(bg)
+                    .border_t_1()
+                    .border_color(border.opacity(0.6))
+                    .child(pills)
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(muted_fg)
+                            .child("Tab complete · ↑/↓ choose"),
+                    )
+            })
+        } else {
+            None
+        };
+
         div()
             .key_context("QueryBar")
             .on_action(cx.listener(|this, _: &QueryEscape, window, cx| {
+                this.query_edited = false;
+                this.complete_sel = 0;
                 window.focus(&this.focus_handle, cx);
+                cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ListSearch, window, cx| {
                 this.focus_query_bar(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &CompleteAccept, window, cx| {
+                this.accept_query_suggestion(None, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CompleteNext, _, cx| {
+                this.step_query_suggestion(1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CompletePrev, _, cx| {
+                this.step_query_suggestion(-1, cx);
+            }))
             .flex()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .py_1p5()
+            .flex_col()
             .bg(bg)
             .border_b_1()
             .border_color(border)
-            .child(lucide_icon("search").size_4().flex_shrink_0().text_color(muted_fg))
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(Input::new(&self.query_input).small().cleanable(true)),
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_1p5()
+                    .child(
+                        lucide_icon("search")
+                            .size_4()
+                            .flex_shrink_0()
+                            .text_color(muted_fg),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.query_input).small().cleanable(true)),
+                    )
+                    .child(toolbar),
             )
-            .child(toolbar)
+            .when_some(suggest_strip, |el, strip| el.child(strip))
     }
 
     fn render_row(
@@ -1697,7 +1906,7 @@ impl Render for ThreadListView {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.finish_column_drag(cx)),
             )
-            .child(self.render_query_bar(cx))
+            .child(self.render_query_bar(window, cx))
             .child(
                 div()
                     .id("thread-list-focus-scope")
