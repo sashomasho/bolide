@@ -23,11 +23,11 @@ use crate::keymap::{
     ThreadHalfPageDown, ThreadHalfPageUp, ThreadMarkAll, ThreadNextMessage, ThreadNextThread,
     ThreadNextUnread, ThreadPageDown, ThreadPageUp, ThreadPrevMessage, ThreadPrevThread,
     ThreadPrevUnread, ThreadRemoteImages, ThreadReply, ThreadReplyAll, ThreadScrollDown,
-    ThreadScrollUp, ThreadSender, ThreadSpam, ThreadToggleAll, ThreadToggleFlag, ThreadToggleHtml,
-    ThreadToggleMark, ThreadToggleMessage, ThreadToggleUnread, ThreadTop, ThreadVisual, UndoTag,
-    ZoomReset,
+    ThreadScrollUp, ThreadSender, ThreadSpam, ThreadToggleAll, ThreadToggleFlag,
+    ThreadToggleHeaders, ThreadToggleHtml, ThreadToggleMark, ThreadToggleMessage,
+    ThreadToggleRecipients, ThreadToggleUnread, ThreadTop, ThreadVisual, UndoTag, ZoomReset,
 };
-use crate::mail::load_email;
+use crate::mail::{HeaderField, load_email};
 use crate::notmuch_db::{
     DbRevision, TagUpdate, ThreadDetail, ThreadMessageMeta, from_sender_query,
     load_thread_messages_if_changed,
@@ -116,6 +116,8 @@ struct LoadedMessage {
     show_text: bool,
     /// Downloadable/openable MIME attachments parsed from this message.
     attachments: Vec<AttachmentMeta>,
+    /// All RFC 5322 headers in original order, for the `.` panel.
+    headers: Vec<HeaderField>,
     /// Keeps height-change observers alive for the lifetime of this loaded card.
     _subscriptions: Vec<Subscription>,
 }
@@ -130,10 +132,60 @@ impl LoadedMessage {
     }
 }
 
+/// A selectable text block in a card's meta panel, with the observer that
+/// re-measures the card once its HTML has been parsed.
+struct PanelText {
+    state: Entity<TextViewState>,
+    _sub: Subscription,
+}
+
 struct MessageSlot {
     meta: ThreadMessageMeta,
     expanded: bool,
+    /// Show all RFC 5322 headers of this message (`.` toggle).
+    show_headers: bool,
+    /// Show full wrapped To / Cc recipients instead of single-line truncated (`,` toggle).
+    wide_recipients: bool,
+    /// All Headers panel, built from `loaded` while `show_headers` is on (see `sync_panels`).
+    headers_panel: Option<PanelText>,
+    /// Full recipients panel, built from `meta` while `wide_recipients` is on (see `sync_panels`).
+    recipients_panel: Option<PanelText>,
+    /// Window Y of the card top at the last paint.
+    card_top: Rc<Cell<f32>>,
+    /// Distance from the card top to the body (header + meta panel) at the last
+    /// paint, for find-in-thread scrolling; `None` until the body was painted.
+    body_offset: Rc<Cell<Option<f32>>>,
     loaded: Option<Result<LoadedMessage, String>>,
+}
+
+impl MessageSlot {
+    fn new(meta: ThreadMessageMeta, expanded: bool) -> Self {
+        Self {
+            meta,
+            expanded,
+            show_headers: false,
+            wide_recipients: false,
+            headers_panel: None,
+            recipients_panel: None,
+            card_top: Rc::new(Cell::new(0.0)),
+            body_offset: Rc::new(Cell::new(None)),
+            loaded: None,
+        }
+    }
+
+    /// Take a refreshed meta from notmuch. A Cc that only the parsed file gave
+    /// (notmuch returned none) is kept while the file is the same.
+    fn replace_meta(&mut self, mut meta: ThreadMessageMeta) {
+        if meta.cc.is_empty() && meta.path == self.meta.path {
+            meta.cc = std::mem::take(&mut self.meta.cc);
+        }
+        self.meta = meta;
+    }
+}
+
+/// The message's own subject when it differs from the thread's.
+fn differing_subject<'a>(own: &'a str, thread: &str) -> Option<&'a str> {
+    (!own.is_empty() && !own.trim().eq_ignore_ascii_case(thread.trim())).then_some(own)
 }
 
 pub struct ThreadView {
@@ -205,17 +257,13 @@ impl ThreadView {
                 } else {
                     ix == last_ix
                 };
-                MessageSlot {
-                    meta,
-                    expanded,
-                    loaded: None,
-                }
+                MessageSlot::new(meta, expanded)
             })
             .collect();
 
-        for (ix, slot) in messages.iter_mut().enumerate() {
+        for slot in messages.iter_mut() {
             if slot.expanded {
-                Self::load_slot(ix, slot, allow_remote_images, default_use_textview, cx);
+                Self::load_slot(slot, allow_remote_images, default_use_textview, cx);
             }
         }
 
@@ -283,8 +331,16 @@ impl ThreadView {
         }
     }
 
+    /// Re-measure the card of message `id` wherever it is now in the list:
+    /// observers outlive list rebuilds that move messages.
+    fn remeasure_message(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(ix) = self.messages.iter().position(|s| s.meta.id == id) {
+            self.list_state.remeasure_items(ix..ix + 1);
+            cx.notify();
+        }
+    }
+
     fn load_slot(
-        ix: usize,
         slot: &mut MessageSlot,
         allow_remote_images: bool,
         default_use_textview: bool,
@@ -293,11 +349,19 @@ impl ThreadView {
         if slot.loaded.is_some() {
             return;
         }
+        // Built from the previous load, if any (the file moved).
+        slot.headers_panel = None;
+        let msg_id = slot.meta.id.clone();
+        let mut parsed_cc: Option<String> = None;
         let result = load_email(&slot.meta.path)
             .map(|email| {
+                if slot.meta.cc.is_empty() && !email.cc.is_empty() {
+                    parsed_cc = Some(email.cc.clone());
+                }
                 let mut subscriptions = Vec::new();
 
                 let text_state = email.text_html.as_deref().map(|text_html| {
+                    let id = msg_id.clone();
                     let state = cx.new(|cx| TextViewState::html(text_html, cx));
                     // Large (>4 KiB) bodies finish parsing on a background thread;
                     // re-measure this virtualized list item once the parsed text lands.
@@ -307,8 +371,7 @@ impl ThreadView {
                         let next_len = state.read(cx).rendered_text().as_str().len();
                         if next_len != last_rendered_len.get() {
                             last_rendered_len.set(next_len);
-                            this.list_state.remeasure_items(ix..ix + 1);
-                            cx.notify();
+                            this.remeasure_message(&id, cx);
                         }
                     }));
                     state
@@ -323,11 +386,11 @@ impl ThreadView {
                             cx,
                         )
                     });
+                    let id = msg_id.clone();
                     subscriptions.push(cx.subscribe(
                         &entity,
                         move |this, _, _: &BlitzViewEvent, cx| {
-                            this.list_state.remeasure_items(ix..ix + 1);
-                            cx.notify();
+                            this.remeasure_message(&id, cx);
                         },
                     ));
                     entity
@@ -341,10 +404,14 @@ impl ThreadView {
                     blitz,
                     show_text,
                     attachments: email.attachments,
+                    headers: email.headers,
                     _subscriptions: subscriptions,
                 }
             })
             .map_err(|err| format!("Failed to load {}: {err:#}", slot.meta.path.display()));
+        if let Some(cc) = parsed_cc {
+            slot.meta.cc = cc;
+        }
         slot.loaded = Some(result);
     }
 
@@ -362,15 +429,7 @@ impl ThreadView {
                 }
             }
         } else {
-            slot.expanded = true;
-            let allow = self.allow_remote_images;
-            let use_tv = self.default_use_textview;
-            Self::load_slot(index, slot, allow, use_tv, cx);
-            if let Some(Ok(loaded)) = &slot.loaded {
-                if let Some(blitz) = &loaded.blitz {
-                    blitz.update(cx, |b, cx| b.set_allow_remote_images(allow, cx));
-                }
-            }
+            self.expand_slot(index, cx);
         }
         self.list_state.remeasure_items(index..index + 1);
         if !self.find_query.is_empty() {
@@ -379,22 +438,38 @@ impl ThreadView {
         cx.notify();
     }
 
+    /// Expand message `ix`: load it, apply the remote-images setting and build its
+    /// open meta panels. Callers re-measure and rebuild find matches.
+    fn expand_slot(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let allow = self.allow_remote_images;
+        let use_tv = self.default_use_textview;
+        let subject = self.subject.clone();
+        let Some(slot) = self.messages.get_mut(ix) else {
+            return;
+        };
+        slot.expanded = true;
+        Self::load_slot(slot, allow, use_tv, cx);
+        if let Some(Ok(loaded)) = &slot.loaded {
+            if let Some(blitz) = &loaded.blitz {
+                blitz.update(cx, |b, cx| b.set_allow_remote_images(allow, cx));
+            }
+        }
+        Self::sync_panels(slot, &subject, cx);
+        self.collapsed_match_counts.remove(&ix);
+    }
+
     fn toggle_expand_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let all_expanded = self.messages.iter().all(|m| m.expanded);
         let target = !all_expanded;
-        let allow = self.allow_remote_images;
-        let use_tv = self.default_use_textview;
 
-        for (ix, slot) in self.messages.iter_mut().enumerate() {
-            slot.expanded = target;
+        for ix in 0..self.messages.len() {
             if target {
-                Self::load_slot(ix, slot, allow, use_tv, cx);
-                if let Some(Ok(loaded)) = &slot.loaded {
-                    if let Some(blitz) = &loaded.blitz {
-                        blitz.update(cx, |b, cx| b.set_allow_remote_images(allow, cx));
-                    }
-                }
-            } else if let Some(Ok(loaded)) = &mut slot.loaded {
+                self.expand_slot(ix, cx);
+                continue;
+            }
+            let slot = &mut self.messages[ix];
+            slot.expanded = false;
+            if let Some(Ok(loaded)) = &mut slot.loaded {
                 if let Some(blitz) = &loaded.blitz {
                     blitz.update(cx, |b, _| b.drop_cached_images(window));
                 }
@@ -704,18 +779,7 @@ impl ThreadView {
         // Auto-expand collapsed message containing the match.
         let needs_expand = self.messages.get(msg_ix).is_some_and(|s| !s.expanded);
         if needs_expand {
-            if let Some(slot) = self.messages.get_mut(msg_ix) {
-                slot.expanded = true;
-                let allow = self.allow_remote_images;
-                let use_tv = self.default_use_textview;
-                Self::load_slot(msg_ix, slot, allow, use_tv, cx);
-                if let Some(Ok(loaded)) = &slot.loaded {
-                    if let Some(blitz) = &loaded.blitz {
-                        blitz.update(cx, |b, cx| b.set_allow_remote_images(allow, cx));
-                    }
-                }
-            }
-            self.collapsed_match_counts.remove(&msg_ix);
+            self.expand_slot(msg_ix, cx);
             self.rebuild_find_matches(cx);
         } else {
             self.sync_find_highlights(cx);
@@ -725,6 +789,13 @@ impl ThreadView {
         let vh = f32::from(vb.height);
         let vw = f32::from(vb.width);
         let rem_px: f32 = window.rem_size().into();
+        // Card header + meta panel above the body, as last painted. A card expanded
+        // just now has not been painted: assume the header and a one-row meta panel.
+        let body_top = self
+            .messages
+            .get(msg_ix)
+            .and_then(|s| s.body_offset.get())
+            .unwrap_or(4.5 * rem_px);
 
         // Determine the Y offset of the active match within card `msg_ix` so we
         // scroll straight to the match instead of jumping back to the top of a tall email.
@@ -745,6 +816,7 @@ impl ThreadView {
                                 range.start,
                                 vw,
                                 rem_px,
+                                body_top,
                             )
                         });
                     (None, y)
@@ -753,10 +825,10 @@ impl ThreadView {
 
         match match_target {
             Some((Some(blitz), _)) => {
-                // Header height + top padding (~4rem) plus Blitz's laid-out match Y.
+                // Body top + top padding (~1rem) plus Blitz's laid-out match Y.
                 let match_y = blitz
                     .update(cx, |b, _| b.active_match_y_logical())
-                    .map(|y| y + 4.0 * rem_px);
+                    .map(|y| y + body_top + rem_px);
                 if let Some(y) = match_y {
                     let target_offset = (y - (vh * 0.35).max(80.0)).max(0.0);
                     self.list_state.scroll_to(ListOffset {
@@ -850,8 +922,9 @@ impl ThreadView {
 
         if same_shape {
             for (slot, meta) in self.messages.iter_mut().zip(detail.messages) {
-                slot.meta = meta;
+                slot.replace_meta(meta);
             }
+            self.refresh_panels(cx);
             cx.notify();
             return;
         }
@@ -869,26 +942,22 @@ impl ThreadView {
         let allow = self.allow_remote_images;
         let use_tv = self.default_use_textview;
         let mut rebuilt = Vec::with_capacity(detail.messages.len());
-        for (ix, meta) in detail.messages.into_iter().enumerate() {
+        for meta in detail.messages {
             if let Some(mut slot) = existing.remove(&meta.id) {
                 let path_changed = slot.meta.path != meta.path;
-                slot.meta = meta;
+                slot.replace_meta(meta);
                 if path_changed {
                     slot.loaded = None;
                     if slot.expanded {
-                        Self::load_slot(ix, &mut slot, allow, use_tv, cx);
+                        Self::load_slot(&mut slot, allow, use_tv, cx);
                     }
                 }
                 rebuilt.push(slot);
             } else {
                 let expanded = meta.unread;
-                let mut slot = MessageSlot {
-                    meta,
-                    expanded,
-                    loaded: None,
-                };
+                let mut slot = MessageSlot::new(meta, expanded);
                 if expanded {
-                    Self::load_slot(ix, &mut slot, allow, use_tv, cx);
+                    Self::load_slot(&mut slot, allow, use_tv, cx);
                 }
                 rebuilt.push(slot);
             }
@@ -908,8 +977,23 @@ impl ThreadView {
         if !self.messages.is_empty() && self.focused_index >= self.messages.len() {
             self.focused_index = self.messages.len() - 1;
         }
+        self.refresh_panels(cx);
         self.list_state.reset(self.messages.len());
         cx.notify();
+    }
+
+    /// Rebuild the open meta panels after a refresh: To, Cc and Subject (own or
+    /// the thread's) may have changed, and a reloaded message lost its headers panel.
+    fn refresh_panels(&mut self, cx: &mut Context<Self>) {
+        let subject = self.subject.clone();
+        for ix in 0..self.messages.len() {
+            let slot = &mut self.messages[ix];
+            if slot.wide_recipients || slot.show_headers {
+                slot.recipients_panel = None;
+                Self::sync_panels(slot, &subject, cx);
+                self.list_state.remeasure_items(ix..ix + 1);
+            }
+        }
     }
 
     fn toggle_archive_thread(&mut self, cx: &mut Context<Self>) {
@@ -1265,6 +1349,77 @@ impl ThreadView {
             message_id: slot.meta.id.clone(),
             thread_id: self.thread_id.clone(),
         }));
+    }
+
+    /// Selectable HTML block whose card is re-measured once the HTML is parsed.
+    fn panel_text(msg_id: &str, html: &str, cx: &mut Context<Self>) -> PanelText {
+        let state = cx.new(|cx| TextViewState::html(html, cx));
+        let last_len = Cell::new(state.read(cx).rendered_text().as_str().len());
+        let id = msg_id.to_string();
+        let sub = cx.observe(&state, move |this, state, cx| {
+            let next_len = state.read(cx).rendered_text().as_str().len();
+            if next_len != last_len.get() {
+                last_len.set(next_len);
+                this.remeasure_message(&id, cx);
+            }
+        });
+        PanelText { state, _sub: sub }
+    }
+
+    /// Build the meta panels the slot's flags turn on, drop those they turn off.
+    /// The headers panel waits for the message to load; the recipients one needs
+    /// only the notmuch meta.
+    fn sync_panels(slot: &mut MessageSlot, thread_subject: &str, cx: &mut Context<Self>) {
+        if !slot.show_headers {
+            slot.headers_panel = None;
+        } else if slot.headers_panel.is_none() {
+            if let Some(Ok(loaded)) = &slot.loaded {
+                let html = headers_to_html(&loaded.headers);
+                slot.headers_panel = Some(Self::panel_text(&slot.meta.id, &html, cx));
+            }
+        }
+        if !slot.wide_recipients {
+            slot.recipients_panel = None;
+        } else if slot.recipients_panel.is_none() {
+            let subject = differing_subject(&slot.meta.subject, thread_subject);
+            let html = recipients_to_html(&slot.meta.to, &slot.meta.cc, subject);
+            slot.recipients_panel = Some(Self::panel_text(&slot.meta.id, &html, cx));
+        }
+    }
+
+    /// Toggle a meta panel of message `ix` (`.` all headers, `,` full recipients).
+    /// On a collapsed message it expands it with the panel open.
+    fn toggle_panel_at(&mut self, ix: usize, headers: bool, cx: &mut Context<Self>) {
+        let Some(slot) = self.messages.get(ix) else {
+            return;
+        };
+        let was_collapsed = !slot.expanded;
+        self.focused_index = ix;
+        if was_collapsed {
+            self.expand_slot(ix, cx);
+        }
+        let subject = self.subject.clone();
+        let slot = &mut self.messages[ix];
+        if headers {
+            slot.show_headers = was_collapsed || !slot.show_headers;
+        } else {
+            slot.wide_recipients = was_collapsed || !slot.wide_recipients;
+            slot.show_headers = false;
+        }
+        Self::sync_panels(slot, &subject, cx);
+        self.list_state.remeasure_items(ix..ix + 1);
+        if was_collapsed && !self.find_query.is_empty() {
+            self.rebuild_find_matches(cx);
+        }
+        cx.notify();
+    }
+
+    fn toggle_headers_at(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.toggle_panel_at(ix, true, cx);
+    }
+
+    fn toggle_recipients_at(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.toggle_panel_at(ix, false, cx);
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1961,16 +2116,7 @@ impl ThreadView {
                                     .font_weight(from_weight)
                                     .truncate()
                                     .child(slot.meta.from.clone()),
-                            )
-                            .when(slot.expanded && !slot.meta.to.is_empty(), |el| {
-                                el.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .truncate()
-                                        .child(format!("To: {}", slot.meta.to)),
-                                )
-                            }),
+                            ),
                     ),
             )
             .child(
@@ -2013,9 +2159,312 @@ impl ThreadView {
                 theme.border
             })
             .bg(theme.background)
+            .child({
+                let card_top = slot.card_top.clone();
+                canvas(
+                    move |bounds, _, _| card_top.set(f32::from(bounds.origin.y)),
+                    |_, _, _, _| {},
+                )
+                .w_full()
+                .h_0()
+            })
             .child(header);
 
         if slot.expanded {
+            let meta_panel: AnyElement = if slot.show_headers {
+                let (header_count, raw_copy_text) = match &slot.loaded {
+                    Some(Ok(loaded)) => {
+                        let raw = loaded
+                            .headers
+                            .iter()
+                            .map(|h| format!("{}: {}", h.name, h.raw))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        (loaded.headers.len(), raw)
+                    }
+                    _ => (0, String::new()),
+                };
+                let headers_state = slot.headers_panel.as_ref().map(|p| p.state.clone());
+                // Shown instead of the headers when there are none to show.
+                let headers_note = match &slot.loaded {
+                    _ if headers_state.is_some() => None,
+                    Some(Err(_)) => Some("Headers unavailable: the message failed to load"),
+                    _ => Some("Loading headers…"),
+                };
+                div()
+                    .w_full()
+                    .px_3()
+                    .py_2()
+                    .bg(theme.secondary)
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .pb_1()
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.muted_foreground)
+                                    .child(format!("All headers ({header_count})")),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .id(("msg-copy-headers", ix))
+                                            .px_1p5()
+                                            .py_0p5()
+                                            .rounded_sm()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .hover(|s| {
+                                                s.bg(theme.list_hover)
+                                                    .text_color(theme.foreground)
+                                            })
+                                            .cursor_pointer()
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                move |_, _, cx| {
+                                                    cx.stop_propagation();
+                                                    cx.write_to_clipboard(
+                                                        ClipboardItem::new_string(
+                                                            raw_copy_text.clone(),
+                                                        ),
+                                                    );
+                                                },
+                                            )
+                                            .child("Copy all"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(("msg-hide-headers", ix))
+                                            .px_1p5()
+                                            .py_0p5()
+                                            .rounded_sm()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .hover(|s| {
+                                                s.bg(theme.list_hover)
+                                                    .text_color(theme.foreground)
+                                            })
+                                            .cursor_pointer()
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                window.listener_for(
+                                                    view,
+                                                    move |this, _, _, cx| {
+                                                        cx.stop_propagation();
+                                                        this.toggle_headers_at(ix, cx);
+                                                    },
+                                                ),
+                                            )
+                                            .child("Hide headers (.)"),
+                                    ),
+                            ),
+                    )
+                    .when_some(headers_note, |el, note| {
+                        el.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(note),
+                        )
+                    })
+                    .when_some(headers_state, |el, state| {
+                        el.child(
+                            div()
+                                .w_full()
+                                .text_xs()
+                                .text_color(theme.foreground)
+                                .child(
+                                    TextView::new(&state)
+                                        .scrollable(false)
+                                        .selectable(true),
+                                ),
+                        )
+                    })
+                    .into_any_element()
+            } else {
+                let wide = slot.wide_recipients;
+                let has_to = !slot.meta.to.is_empty();
+                let has_cc = !slot.meta.cc.is_empty();
+                let own_subject = differing_subject(&slot.meta.subject, &self.subject);
+                let wide_state = if wide {
+                    slot.recipients_panel.as_ref().map(|p| p.state.clone())
+                } else {
+                    None
+                };
+                // The one-line rows until the full panel exists.
+                let show_rows = wide_state.is_none();
+
+                let rcpt_row = |id_tag: &'static str, label: &'static str, value: &str| {
+                    let text = format!("{label}: {value}");
+                    div()
+                        .id((id_tag, ix))
+                        .min_w_0()
+                        .flex_1()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(theme.foreground))
+                        .tooltip(move |window, cx| {
+                            Tooltip::new("Show full recipients (,)").build(window, cx)
+                        })
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            window.listener_for(view, move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.toggle_recipients_at(ix, cx);
+                            }),
+                        )
+                        .truncate()
+                        .child(text)
+                };
+
+                div()
+                    .w_full()
+                    .px_3()
+                    .py_1p5()
+                    .bg(header_bg)
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .when_some(wide_state, |el, state| {
+                                el.child(
+                                    div()
+                                        .w_full()
+                                        .text_xs()
+                                        .text_color(theme.foreground)
+                                        .child(
+                                            TextView::new(&state)
+                                                .scrollable(false)
+                                                .selectable(true),
+                                        ),
+                                )
+                            })
+                            .when(show_rows, |el| {
+                                el.when(has_to, |el| {
+                                    el.child(rcpt_row("msg-to", "To", &slot.meta.to))
+                                })
+                                .when(has_cc, |el| {
+                                    el.child(rcpt_row("msg-cc", "Cc", &slot.meta.cc))
+                                })
+                                .when_some(own_subject, |el, subject| {
+                                    el.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .truncate()
+                                            .child(format!("Subject: {subject}")),
+                                    )
+                                })
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .when(has_to || has_cc, |el| {
+                                el.child(
+                                    div()
+                                        .id(("msg-toggle-rcpt-btn", ix))
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded_sm()
+                                        .text_xs()
+                                        .cursor_pointer()
+                                        .when(wide, |d| {
+                                            d.bg(theme.primary).text_color(theme.primary_foreground)
+                                        })
+                                        .when(!wide, |d| {
+                                            d.text_color(theme.muted_foreground)
+                                                .hover(|s| s.bg(theme.list_hover).text_color(theme.foreground))
+                                        })
+                                        .tooltip(|window, cx| {
+                                            Tooltip::new("Toggle full To/Cc recipients (,)")
+                                                .build(window, cx)
+                                        })
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            window.listener_for(view, move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.toggle_recipients_at(ix, cx);
+                                            }),
+                                        )
+                                        .child(if wide { "Less" } else { "To/Cc" }),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id(("msg-toggle-hdrs-btn", ix))
+                                    .px_1p5()
+                                    .py_0p5()
+                                    .rounded_sm()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .hover(|s| s.bg(theme.list_hover).text_color(theme.foreground))
+                                    .cursor_pointer()
+                                    .tooltip(|window, cx| {
+                                        Tooltip::new("Show all headers (.)").build(window, cx)
+                                    })
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        window.listener_for(view, move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.toggle_headers_at(ix, cx);
+                                        }),
+                                    )
+                                    .child("Headers"),
+                            ),
+                    )
+                    .into_any_element()
+            };
+
+            card = card.child(meta_panel);
+
+            // Records how far the body starts below the card top (see `card_top`
+            // canvas above the header), for find-in-thread scrolling.
+            let card_top = slot.card_top.clone();
+            let body_offset = slot.body_offset.clone();
+            card = card.child(
+                canvas(
+                    move |bounds, _, _| {
+                        body_offset.set(Some(f32::from(bounds.origin.y) - card_top.get()));
+                    },
+                    |_, _, _, _| {},
+                )
+                .w_full()
+                .h_0(),
+            );
+
             let body: AnyElement = match &slot.loaded {
                 Some(Ok(loaded)) => {
                     if !loaded.show_text {
@@ -2614,6 +3063,14 @@ impl Render for ThreadView {
                 let ix = this.focused_index;
                 this.toggle_message_renderer(ix, cx);
             }))
+            .on_action(cx.listener(|this, _: &ThreadToggleHeaders, _, cx| {
+                let ix = this.focused_index;
+                this.toggle_headers_at(ix, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ThreadToggleRecipients, _, cx| {
+                let ix = this.focused_index;
+                this.toggle_recipients_at(ix, cx);
+            }))
             .on_action(cx.listener(|this, _: &ThreadArchive, _, cx| {
                 this.toggle_archive_thread(cx);
             }))
@@ -2705,18 +3162,71 @@ impl Render for ThreadView {
     }
 }
 
+/// Escape text for safe inclusion in TextView HTML.
+fn escape_html(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Render all headers as selectable HTML (one `<p>` per header, bold name).
+fn headers_to_html(headers: &[HeaderField]) -> String {
+    let mut out = String::new();
+    for HeaderField { name, value, .. } in headers {
+        out.push_str("<p><b>");
+        out.push_str(&escape_html(name));
+        out.push_str(":</b> ");
+        out.push_str(&escape_html(value));
+        out.push_str("</p>");
+    }
+    if out.is_empty() {
+        out.push_str("<p>(no headers)</p>");
+    }
+    out
+}
+
+/// Render full To / Cc (and differing Subject) as selectable HTML.
+fn recipients_to_html(to: &str, cc: &str, subject: Option<&str>) -> String {
+    let mut out = String::new();
+    for (label, value) in [("To", to), ("Cc", cc)] {
+        if !value.trim().is_empty() {
+            out.push_str("<p><b>");
+            out.push_str(label);
+            out.push_str(":</b> ");
+            out.push_str(&escape_html(value));
+            out.push_str("</p>");
+        }
+    }
+    if let Some(s) = subject {
+        out.push_str("<p><b>Subject:</b> ");
+        out.push_str(&escape_html(s));
+        out.push_str("</p>");
+    }
+    out
+}
+
 /// Estimate the vertical offset (in logical GPUI pixels from the top of the
 /// message card) of byte offset `match_start` inside a `text_sm()` plain-text
-/// body, accounting for hard newlines and soft line wrapping.
+/// body that starts `body_top` px below the card top, accounting for hard
+/// newlines and soft line wrapping.
 fn estimate_plain_text_match_y(
     text: &str,
     match_start: usize,
     viewport_w_px: f32,
     rem_px: f32,
+    body_top: f32,
 ) -> f32 {
     let rem = rem_px.max(8.0);
-    // Card header (~3rem) + body top padding (1rem).
-    let header_and_pad = 4.0 * rem;
+    // Body top + its top padding (1rem).
+    let header_and_pad = body_top + rem;
     // GPUI `text_sm()` uses `1.25rem` line-height and ~`0.52rem` average glyph advance.
     let line_h = 1.25 * rem;
     let usable_w = (viewport_w_px - 5.0 * rem).max(200.0);

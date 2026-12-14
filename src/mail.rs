@@ -2,7 +2,7 @@ use crate::attachments::{AttachmentMeta, safe_name};
 use crate::html2text::{self, Converted, Piece};
 use anyhow::{Context, Result, bail};
 use base64::Engine;
-use mail_parser::{AddressList, Message, MessageParser, MessagePart, PartId, PartKind};
+use mail_parser::{AddressList, HeaderForm, Message, MessageParser, MessagePart, PartId, PartKind};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -14,7 +14,10 @@ pub struct ParsedEmail {
     pub subject: String,
     pub from: String,
     pub to: String,
+    pub cc: String,
     pub date: String,
+    /// Every RFC 5322 header field of the message in original order.
+    pub headers: Vec<HeaderField>,
     /// Genuine `text/html` body (with `cid:` attachments inlined), rendered by Blitz.
     pub html: Option<String>,
     /// Genuine `text/plain` body formatted as semantic HTML (`<p>`, `<br>`,
@@ -121,10 +124,12 @@ pub fn parse_rfc822(raw: &[u8], source_label: String) -> Result<ParsedEmail> {
         .to_string();
     let from = format_address(message.from()).unwrap_or_else(|| "(Unknown sender)".into());
     let to = format_address(message.to()).unwrap_or_else(|| "(No recipients)".into());
+    let cc = format_address(message.cc()).unwrap_or_default();
     let date = message
         .date()
         .map(|d| d.to_rfc3339())
         .unwrap_or_else(|| "(Unknown date)".into());
+    let headers = extract_headers(&message);
 
     // Inspect actual MIME part kinds instead of `message.body_html(0)`:
     // `mail-parser 1.0` includes `PartKind::Text` stand-ins in `html_body()`
@@ -186,12 +191,50 @@ pub fn parse_rfc822(raw: &[u8], source_label: String) -> Result<ParsedEmail> {
         subject,
         from,
         to,
+        cc,
         date,
+        headers,
         html,
         text_html,
         plain_text,
         attachments,
     })
+}
+
+/// One header field of a message.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HeaderField {
+    /// The name as written in the message.
+    pub name: String,
+    /// RFC 2047-decoded and unfolded, for display.
+    pub value: String,
+    /// The value as written (folding kept, `\n` line breaks), for copying.
+    pub raw: String,
+}
+
+/// Extract every header field in original order, keeping the raw value next to a
+/// decoded (RFC 2047) and unfolded one.
+pub fn extract_headers(msg: &Message<'_>) -> Vec<HeaderField> {
+    msg.headers()
+        .iter()
+        .map(|h| {
+            let raw_bytes = String::from_utf8_lossy(h.raw_value());
+            let raw = raw_bytes
+                .trim_start_matches([' ', '\t'])
+                .trim_end()
+                .replace("\r\n", "\n");
+            let parsed = h.parse_as(HeaderForm::Text);
+            let value = match parsed.value().as_text() {
+                Some(t) => t.to_string(),
+                None => raw.split_whitespace().collect::<Vec<_>>().join(" "),
+            };
+            HeaderField {
+                name: h.raw_name().to_string(),
+                value,
+                raw,
+            }
+        })
+        .collect()
 }
 
 /// Lowercased `type/subtype` MIME string for a parsed MIME part.
@@ -563,7 +606,21 @@ pub fn sample_email() -> ParsedEmail {
         subject: "Weekly Release Digest — Comparing TextView vs Blitz".to_string(),
         from: "GPUI Mail Bot <bot@example.com>".to_string(),
         to: "Alex <alex@example.com>".to_string(),
+        cc: String::new(),
         date: "2026-12-11T01:00:00Z".to_string(),
+        headers: [
+            ("From", "GPUI Mail Bot <bot@example.com>"),
+            ("To", "Alex <alex@example.com>"),
+            ("Subject", "Weekly Release Digest — Comparing TextView vs Blitz"),
+            ("Date", "2026-12-11T01:00:00Z"),
+        ]
+        .into_iter()
+        .map(|(name, value)| HeaderField {
+            name: name.into(),
+            value: value.into(),
+            raw: value.into(),
+        })
+        .collect(),
         text_html: Some(plain_text_to_rich_html(sample_plain)),
         plain_text: sample_plain.to_string(),
         html: Some(
@@ -837,5 +894,31 @@ mod tests {
         assert_eq!(parsed.attachments[0].name, "report.pdf");
         assert_eq!(parsed.attachments[0].mime, "application/pdf");
         assert_eq!(parsed.attachments[0].size, 9);
+    }
+
+    #[test]
+    fn extracts_all_headers_in_order_and_decodes_rfc2047() {
+        let raw = concat!(
+            "Received: from a.example\r\n\tby b.example\r\n",
+            "From: Alice <alice@example.com>\r\n",
+            "To: Bob <bob@example.com>, Carol <carol@example.com>\r\n",
+            "Cc: Dave <dave@example.com>\r\n",
+            "Subject: =?UTF-8?B?0JfQtNGA0LDQstC10Lk=?=\r\n",
+            "X-Custom-Tag: hello\r\n",
+            "\r\n",
+            "Body\r\n"
+        );
+        let parsed = parse_rfc822(raw.as_bytes(), "hdrs.eml".into()).unwrap();
+        assert_eq!(parsed.cc, "Dave <dave@example.com>");
+        let names: Vec<&str> = parsed.headers.iter().map(|h| h.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["Received", "From", "To", "Cc", "Subject", "X-Custom-Tag"]
+        );
+        assert_eq!(parsed.headers[4].value, "Здравей");
+        assert_eq!(parsed.headers[4].raw, "=?UTF-8?B?0JfQtNGA0LDQstC10Lk=?=");
+        assert_eq!(parsed.headers[0].value, "from a.example by b.example");
+        assert_eq!(parsed.headers[0].raw, "from a.example\n\tby b.example");
+        assert_eq!(parsed.headers[5].value, "hello");
     }
 }

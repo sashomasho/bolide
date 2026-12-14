@@ -356,6 +356,7 @@ pub struct ThreadMessageMeta {
     pub depth: usize,
     pub from: String,
     pub to: String,
+    pub cc: String,
     pub date_label: String,
     pub subject: String,
     pub tags: Vec<String>,
@@ -501,6 +502,7 @@ fn collect_message_tree(
     };
     let from = header("From").unwrap_or_else(|| "(Unknown sender)".to_string());
     let to = header("To").unwrap_or_default();
+    let cc = header("Cc").unwrap_or_default();
     let subject = header("Subject").unwrap_or_else(|| "(No subject)".to_string());
 
     out.push(ThreadMessageMeta {
@@ -509,6 +511,7 @@ fn collect_message_tree(
         depth,
         from,
         to,
+        cc,
         date_label: format_thread_date(msg.date(), now, tz),
         subject,
         tags,
