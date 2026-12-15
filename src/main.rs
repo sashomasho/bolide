@@ -8,6 +8,7 @@ mod compose_view;
 mod config;
 mod dates;
 mod editor;
+mod menu;
 mod event_card;
 mod find;
 mod html2text;
@@ -50,6 +51,7 @@ use keymap::{
     ToggleSidebar, UndoTag, ZoomIn, ZoomOut, ZoomReset,
 };
 use mail::{ParsedEmail, load_email, sample_email};
+use menu::{MenuItem, MenuRequest, MenuRun};
 use notmuch_db::{BatchTagUpdate, DbRevision, TagChange, TagUpdate, parse_tag_ops};
 use sidebar::{SidebarEvent, SidebarMenuTarget, SidebarView};
 use std::path::{Path, PathBuf};
@@ -641,6 +643,15 @@ enum ContextMenuAction {
         name: String,
         op: AttachmentOp,
     },
+    /// An item of a menu a view asked for (`menu::MenuRequest`).
+    Run(MenuRun),
+    CloseTab(u64),
+    /// Close every tab but `keep` (only those right of it with `right_only`);
+    /// compose tabs stay.
+    CloseOtherTabs { keep: u64, right_only: bool },
+    Copy { text: String, what: &'static str },
+    NewSearchTab,
+    ComposeNew,
 }
 
 #[derive(Clone, Debug)]
@@ -648,7 +659,7 @@ enum ContextMenuEntry {
     Item {
         icon: &'static str,
         label: String,
-        shortcut: Option<&'static str>,
+        shortcut: Option<SharedString>,
         enabled: bool,
         action: ContextMenuAction,
     },
@@ -1059,6 +1070,12 @@ impl AppView {
                 }
                 ThreadListEvent::SearchSender { thread_id } => {
                     this.open_sender_search_for_thread(thread_id.clone(), window, cx);
+                }
+                ThreadListEvent::OpenContextMenu(req) => {
+                    this.open_requested_menu(req, window, cx);
+                }
+                ThreadListEvent::Toast(text, is_error) => {
+                    this.show_toast(text.clone(), *is_error, cx);
                 }
                 ThreadListEvent::PersistDisplayWidth { key, width_px } => {
                     this.persist_display_width(key, *width_px, cx);
@@ -1913,6 +1930,12 @@ impl AppView {
                 ThreadViewEvent::OpenSearchNewTab(query) => {
                     this.open_search_tab(query.clone(), false, window, cx);
                 }
+                ThreadViewEvent::OpenContextMenu(req) => {
+                    this.open_requested_menu(req, window, cx);
+                }
+                ThreadViewEvent::Toast(text, is_error) => {
+                    this.show_toast(text.clone(), *is_error, cx);
+                }
                 ThreadViewEvent::AttachmentAction {
                     message_path,
                     index,
@@ -2495,7 +2518,7 @@ impl AppView {
             } else {
                 "Collapse sidebar".to_string()
             },
-            shortcut: Some("B"),
+            shortcut: Some("B".into()),
             enabled: true,
             action: ContextMenuAction::ToggleSidebar,
         };
@@ -2511,7 +2534,7 @@ impl AppView {
                     ContextMenuEntry::Item {
                         icon: "list-filter",
                         label: "Open".to_string(),
-                        shortcut: Some("Enter"),
+                        shortcut: Some("Enter".into()),
                         enabled: true,
                         action: ContextMenuAction::OpenSearch {
                             query: entry.query.clone(),
@@ -2532,21 +2555,21 @@ impl AppView {
                     ContextMenuEntry::Item {
                         icon: "pencil",
                         label: "Edit…".to_string(),
-                        shortcut: Some("E"),
+                        shortcut: Some("E".into()),
                         enabled: true,
                         action: ContextMenuAction::EditSearch(entry.clone()),
                     },
                     ContextMenuEntry::Item {
                         icon: "trash",
                         label: "Delete…".to_string(),
-                        shortcut: Some("D"),
+                        shortcut: Some("D".into()),
                         enabled: true,
                         action: ContextMenuAction::RequestDeleteSearch(entry.name.clone()),
                     },
                     ContextMenuEntry::Item {
                         icon: "arrow-up",
                         label: "Move up".to_string(),
-                        shortcut: Some("K"),
+                        shortcut: Some("K".into()),
                         enabled: *can_move_up,
                         action: ContextMenuAction::MoveEntry {
                             name: entry.name.clone(),
@@ -2556,7 +2579,7 @@ impl AppView {
                     ContextMenuEntry::Item {
                         icon: "arrow-down",
                         label: "Move down".to_string(),
-                        shortcut: Some("J"),
+                        shortcut: Some("J".into()),
                         enabled: *can_move_down,
                         action: ContextMenuAction::MoveEntry {
                             name: entry.name.clone(),
@@ -2603,7 +2626,7 @@ impl AppView {
                         } else {
                             "Collapse group".to_string()
                         },
-                        shortcut: Some("Enter"),
+                        shortcut: Some("Enter".into()),
                         enabled: true,
                         action: ContextMenuAction::ToggleGroup(name.clone()),
                     },
@@ -2620,7 +2643,7 @@ impl AppView {
                     ContextMenuEntry::Item {
                         icon: "arrow-up",
                         label: "Move group up".to_string(),
-                        shortcut: Some("K"),
+                        shortcut: Some("K".into()),
                         enabled: *can_move_up,
                         action: ContextMenuAction::MoveGroup {
                             name: name.clone(),
@@ -2630,7 +2653,7 @@ impl AppView {
                     ContextMenuEntry::Item {
                         icon: "arrow-down",
                         label: "Move group down".to_string(),
-                        shortcut: Some("J"),
+                        shortcut: Some("J".into()),
                         enabled: *can_move_down,
                         action: ContextMenuAction::MoveGroup {
                             name: name.clone(),
@@ -2647,7 +2670,7 @@ impl AppView {
                     ContextMenuEntry::Item {
                         icon: "plus",
                         label: "New saved search…".to_string(),
-                        shortcut: Some("a"),
+                        shortcut: Some("a".into()),
                         enabled: true,
                         action: ContextMenuAction::NewSearch { group: None },
                     },
@@ -2669,6 +2692,168 @@ impl AppView {
             selected,
             focus,
         });
+        cx.notify();
+    }
+
+    /// Open a menu (closing the other overlays), its first enabled item chosen.
+    fn show_context_menu(
+        &mut self,
+        position: Point<Pixels>,
+        header: Option<String>,
+        entries: Vec<ContextMenuEntry>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.help_open = false;
+        self.undo_confirm_open = false;
+        self.tag_prompt = None;
+        self.search_editor = None;
+        self.delete_confirm_target = None;
+        self.bulk_confirm = None;
+        self.attachment_confirm = None;
+        let selected = entries
+            .iter()
+            .position(|e| matches!(e, ContextMenuEntry::Item { enabled: true, .. }))
+            .unwrap_or(0);
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        self.context_menu = Some(ContextMenuState {
+            position,
+            header,
+            entries,
+            selected,
+            focus,
+        });
+        cx.notify();
+    }
+
+    /// A menu a view asked for (thread list rows, ...).
+    fn open_requested_menu(&mut self, req: &MenuRequest, window: &mut Window, cx: &mut Context<Self>) {
+        let entries = req
+            .items
+            .iter()
+            .map(|it| match it {
+                MenuItem::Item {
+                    icon,
+                    label,
+                    shortcut,
+                    enabled,
+                    run,
+                } => ContextMenuEntry::Item {
+                    icon,
+                    label: label.clone(),
+                    shortcut: shortcut.clone(),
+                    enabled: *enabled,
+                    action: ContextMenuAction::Run(run.clone()),
+                },
+                MenuItem::Separator => ContextMenuEntry::Separator,
+            })
+            .collect();
+        self.show_context_menu(req.position, req.header.clone(), entries, window, cx);
+    }
+
+    /// Right-click on a tab.
+    fn open_tab_context_menu(
+        &mut self,
+        ix: usize,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tabs.get(ix) else {
+            return;
+        };
+        let (id, n) = (tab.id, self.tabs.len());
+        let key = |action: &dyn Action| menu::shortcut(window, action, None);
+        let item = |icon, label: &str, shortcut, enabled, action| ContextMenuEntry::Item {
+            icon,
+            label: label.to_string(),
+            shortcut,
+            enabled,
+            action,
+        };
+        let mut entries = vec![
+            item("x", "Close tab", key(&CloseTab), n > 1, ContextMenuAction::CloseTab(id)),
+            item(
+                "copy-x",
+                "Close other tabs",
+                None,
+                n > 1,
+                ContextMenuAction::CloseOtherTabs { keep: id, right_only: false },
+            ),
+            item(
+                "arrow-right-to-line",
+                "Close tabs to the right",
+                None,
+                ix + 1 < n,
+                ContextMenuAction::CloseOtherTabs { keep: id, right_only: true },
+            ),
+            ContextMenuEntry::Separator,
+        ];
+        match &tab.kind {
+            TabKind::Search { query, .. } => entries.push(item(
+                "copy",
+                "Copy query",
+                None,
+                true,
+                ContextMenuAction::Copy { text: query.clone(), what: "query" },
+            )),
+            TabKind::Thread { thread_id, subject, .. } => {
+                entries.push(item(
+                    "copy",
+                    "Copy subject",
+                    None,
+                    true,
+                    ContextMenuAction::Copy { text: subject.clone(), what: "subject" },
+                ));
+                // As a query: ready for notmuch or the search prompt.
+                entries.push(item(
+                    "fingerprint-pattern",
+                    "Copy thread query",
+                    None,
+                    true,
+                    ContextMenuAction::Copy { text: format!("thread:{thread_id}"), what: "query" },
+                ));
+            }
+            TabKind::Compose { title, .. } => entries.push(item(
+                "copy",
+                "Copy subject",
+                None,
+                true,
+                ContextMenuAction::Copy { text: title.clone(), what: "subject" },
+            )),
+        }
+        entries.push(item("plus", "New search tab", key(&NewSearchTab), true, ContextMenuAction::NewSearchTab));
+        entries.push(item("square-pen", "New message", key(&ComposeNew), true, ContextMenuAction::ComposeNew));
+        let header = Some(tab.label());
+        self.show_context_menu(position, header, entries, window, cx);
+    }
+
+    /// Close the tabs other than `keep` (right of it only, with `right_only`).
+    /// Compose tabs stay: they may hold unsaved text.
+    fn close_other_tabs(&mut self, keep: u64, right_only: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.tabs.iter().position(|t| t.id == keep) else {
+            return;
+        };
+        let doomed: Vec<u64> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(i, t)| {
+                t.id != keep && (!right_only || *i > at) && !matches!(t.kind, TabKind::Compose { .. })
+            })
+            .map(|(_, t)| t.id)
+            .collect();
+        for id in doomed {
+            self.force_close_tab_by_id(id, window, cx);
+        }
+        if let Some(ix) = self.tabs.iter().position(|t| t.id == keep) {
+            if ix != self.active_tab {
+                self.select_tab(ix, window, cx);
+            } else {
+                self.focus_active_tab(window, cx);
+            }
+        }
         cx.notify();
     }
 
@@ -2778,6 +2963,29 @@ impl AppView {
             } => {
                 self.restore_focus(window, cx);
                 self.handle_attachment_op(message_path, index, name, op, window, cx);
+            }
+            ContextMenuAction::Run(run) => {
+                self.restore_focus(window, cx);
+                (run.0)(window, cx);
+            }
+            ContextMenuAction::CloseTab(id) => {
+                self.restore_focus(window, cx);
+                self.close_tab_by_id(id, window, cx);
+            }
+            ContextMenuAction::CloseOtherTabs { keep, right_only } => {
+                self.close_other_tabs(keep, right_only, window, cx);
+            }
+            ContextMenuAction::Copy { text, what } => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                self.show_toast(format!("Copied {what}: {text}"), false, cx);
+                self.restore_focus(window, cx);
+            }
+            ContextMenuAction::NewSearchTab => {
+                let q = self.default_new_tab_query(cx);
+                self.open_search_tab(q, true, window, cx);
+            }
+            ContextMenuAction::ComposeNew => {
+                self.open_compose_tab(ComposeStart::New, window, cx);
             }
         }
         cx.notify();
@@ -3116,7 +3324,7 @@ impl AppView {
             ContextMenuEntry::Item {
                 icon: "external-link",
                 label: "Open".to_string(),
-                shortcut: Some("Enter"),
+                shortcut: Some("Enter".into()),
                 enabled: true,
                 action: ContextMenuAction::Attachment {
                     message_path: message_path.clone(),
@@ -3128,7 +3336,7 @@ impl AppView {
             ContextMenuEntry::Item {
                 icon: "download",
                 label: "Save".to_string(),
-                shortcut: Some("s"),
+                shortcut: Some("s".into()),
                 enabled: true,
                 action: ContextMenuAction::Attachment {
                     message_path: message_path.clone(),
@@ -3140,7 +3348,7 @@ impl AppView {
             ContextMenuEntry::Item {
                 icon: "save",
                 label: "Save as…".to_string(),
-                shortcut: Some("a"),
+                shortcut: Some("a".into()),
                 enabled: true,
                 action: ContextMenuAction::Attachment {
                     message_path: message_path.clone(),
@@ -3156,7 +3364,7 @@ impl AppView {
             entries.push(ContextMenuEntry::Item {
                 icon: "download",
                 label: format!("Save all ({total_count})"),
-                shortcut: Some("S"),
+                shortcut: Some("S".into()),
                 enabled: true,
                 action: ContextMenuAction::Attachment {
                     message_path,
@@ -3315,6 +3523,13 @@ impl AppView {
                     MouseButton::Middle,
                     cx.listener(move |this, _, window, cx| {
                         this.close_tab_by_id(tab_id, window, cx);
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.open_tab_context_menu(ix, event.position, window, cx);
                     }),
                 )
                 .when_some(tab_num, |el, num| {
@@ -4340,7 +4555,7 @@ impl AppView {
                                 .flex_shrink_0()
                                 .text_xs()
                                 .text_color(key_fg)
-                                .child(*key),
+                                .child(key.clone()),
                         );
                     }
 

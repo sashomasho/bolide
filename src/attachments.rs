@@ -159,6 +159,19 @@ fn temp_dir() -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// A copy of a message's file in the private temp folder, as
+/// `message-<id>.txt`, for viewing its source.
+pub fn write_message_source(message_path: &Path, message_id: &str) -> Result<PathBuf> {
+    let bytes = fs::read(message_path)
+        .with_context(|| format!("failed to read {}", message_path.display()))?;
+    let stem: String = message_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || "-_.@".contains(*c))
+        .take(60)
+        .collect();
+    write_unique(&temp_dir()?, &safe_name(&format!("message-{stem}.txt")), &bytes, true)
+}
+
 /// Remove attachments opened in earlier runs (cannot remove at exit since the
 /// external viewer may still be reading them).
 pub fn clean_temp() {

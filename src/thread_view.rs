@@ -9,7 +9,7 @@
 //!   `e` expand/collapse all, `q`/`Esc` back to thread list).
 
 use crate::attachments::{
-    AttachmentMeta, AttachmentOp, attachment_icon, attachment_kind, format_size,
+    self, AttachmentMeta, AttachmentOp, attachment_icon, attachment_kind, format_size,
     list_attachments_from_file, render_attachment_name,
 };
 use crate::blitz_view::{BlitzMailView, BlitzSizing, BlitzViewEvent};
@@ -30,6 +30,7 @@ use crate::keymap::{
     ThreadToggleRecipients, ThreadToggleUnread, ThreadTop, ThreadVisual, UndoTag, ZoomReset,
 };
 use crate::event_card::{self, CardActions, EventEntry};
+use crate::menu::{self, MenuItem, MenuRequest, MenuRun};
 use crate::mail::{HeaderField, load_email, plain_text_to_rich_html};
 use crate::notmuch_db::{
     DbRevision, TagUpdate, ThreadDetail, ThreadMessageMeta, from_sender_query,
@@ -80,6 +81,10 @@ pub enum ThreadViewEvent {
     },
     /// Open a new search tab for a query (e.g. `F` — more from this sender).
     OpenSearchNewTab(String),
+    /// Right-click on a message header.
+    OpenContextMenu(MenuRequest),
+    /// A short message for the status toast (`is_error`).
+    Toast(String, bool),
     /// Perform an open / save / save-as / save-all action on a message's attachments.
     AttachmentAction {
         message_path: PathBuf,
@@ -224,6 +229,9 @@ pub struct ThreadView {
     sync_task: Option<Task<()>>,
     /// Re-renders every minute so relative dates ("5m ago") stay fresh.
     _clock: Task<()>,
+    /// While a context-menu item runs: the messages it acts on (the one
+    /// right-clicked, or the marked ones), instead of `target_messages`' choice.
+    menu_targets: Option<Vec<String>>,
 }
 
 impl EventEmitter<ThreadViewEvent> for ThreadView {}
@@ -336,6 +344,7 @@ impl ThreadView {
             sync_generation: 0,
             sync_task: None,
             _clock: dates::spawn_minute_tick(cx),
+            menu_targets: None,
         }
     }
 
@@ -1168,6 +1177,9 @@ impl ThreadView {
     }
 
     fn target_messages(&self) -> Vec<&MessageSlot> {
+        if let Some(ids) = &self.menu_targets {
+            return self.messages.iter().filter(|s| ids.contains(&s.meta.id)).collect();
+        }
         if !self.marked.is_empty() {
             let slots: Vec<&MessageSlot> = self
                 .messages
@@ -1448,6 +1460,299 @@ impl ThreadView {
             self.rebuild_find_matches(cx);
         }
         cx.notify();
+    }
+
+    fn toggle_unread_targets(&mut self, cx: &mut Context<Self>) {
+        self.toggle_tag_on_target_messages("unread", "Marked unread", "Marked read", cx);
+    }
+
+    fn toggle_flag_targets(&mut self, cx: &mut Context<Self>) {
+        self.toggle_tag_on_target_messages("flagged", "Flagged", "Unflagged", cx);
+    }
+
+    fn spam_thread(&mut self, cx: &mut Context<Self>) {
+        self.toggle_exclude_tag_thread("spam", "Marked thread spam", "Removed spam", cx);
+    }
+
+    fn delete_thread(&mut self, cx: &mut Context<Self>) {
+        self.toggle_exclude_tag_thread("deleted", "Marked thread deleted", "Undeleted thread", cx);
+    }
+
+    /// Open message `ix`'s file as text in the system viewer.
+    fn view_source(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(slot) = self.messages.get(ix) else {
+            return;
+        };
+        let (path, id) = (slot.meta.path.clone(), slot.meta.id.clone());
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { attachments::write_message_source(&path, &id) })
+                .await;
+            let _ = this.update(cx, |_, cx| match res {
+                Ok(file) => {
+                    cx.open_with_system(&file);
+                    cx.emit(ThreadViewEvent::Toast("Opened the message source".into(), false));
+                }
+                Err(err) => cx.emit(ThreadViewEvent::Toast(
+                    format!("Could not open the source: {err:#}"),
+                    true,
+                )),
+            });
+        })
+        .detach();
+    }
+
+    /// Right-click on message `ix`'s header: focuses it; on a marked message
+    /// the tag entries act on the marked messages, else on this one alone.
+    fn open_message_menu(
+        &mut self,
+        ix: usize,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(slot) = self.messages.get(ix) else {
+            return;
+        };
+        let m = slot.meta.clone();
+        let expanded = slot.expanded;
+        let (can_toggle_html, shows_text, has_attachments) = match &slot.loaded {
+            Some(Ok(l)) => (l.can_toggle(), l.show_text, !l.attachments.is_empty()),
+            _ => (false, false, m.tags.iter().any(|t| t == "attachment")),
+        };
+        let (wide, headers) = (slot.wide_recipients, slot.show_headers);
+        let on_marked = self.marked.contains(&m.id);
+        self.set_focus(ix, false, cx);
+
+        let targets: Vec<(String, Vec<String>)> = if on_marked {
+            self.target_messages()
+                .into_iter()
+                .map(|s| (s.meta.id.clone(), s.meta.tags.clone()))
+                .collect()
+        } else {
+            vec![(m.id.clone(), m.tags.clone())]
+        };
+        let ids: Vec<String> = targets.iter().map(|(id, _)| id.clone()).collect();
+        let has = |tag: &str| targets.iter().any(|(_, tags)| tags.iter().any(|t| t == tag));
+        let thread_has = |tag: &str| {
+            self.messages
+                .iter()
+                .any(|s| s.meta.tags.iter().any(|t| t == tag))
+        };
+        let n = if targets.len() > 1 {
+            format!(" ({} messages)", targets.len())
+        } else {
+            String::new()
+        };
+        let addr = m
+            .from
+            .split_once('<')
+            .and_then(|(_, rest)| rest.split_once('>'))
+            .map_or(m.from.trim(), |(a, _)| a.trim())
+            .to_string();
+
+        let weak = cx.entity().downgrade();
+        let focus = self.focus_handle.clone();
+        let key = |action: &dyn Action| menu::shortcut(window, action, Some(&focus));
+        // Runs `f` with the menu's messages as the targets.
+        let run = |f: fn(&mut Self, &mut Context<Self>)| {
+            let (weak, ids) = (weak.clone(), ids.clone());
+            MenuRun::new(move |_, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.menu_targets = Some(ids.clone());
+                    f(this, cx);
+                    this.menu_targets = None;
+                });
+            })
+        };
+        // Runs `f` with the right-clicked message focused (at its current index).
+        let on_msg = |f: fn(&mut Self, usize, &mut Window, &mut Context<Self>)| {
+            let (weak, id) = (weak.clone(), m.id.clone());
+            MenuRun::new(move |window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    if let Some(ix) = this.messages.iter().position(|s| s.meta.id == id) {
+                        this.focused_index = ix;
+                        f(this, ix, window, cx);
+                    }
+                });
+            })
+        };
+        let copy = |what: &'static str, text: String| {
+            let weak = weak.clone();
+            MenuRun::new(move |_, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                let _ = weak.update(cx, |_, cx| {
+                    cx.emit(ThreadViewEvent::Toast(format!("Copied {what}: {text}"), false))
+                });
+            })
+        };
+        let item = |icon, label: String, shortcut, run| MenuItem::Item {
+            icon,
+            label,
+            shortcut,
+            enabled: true,
+            run,
+        };
+
+        let mut items = Vec::new();
+        if m.tags.iter().any(|t| t == "draft") {
+            items.push(item(
+                "file-pen",
+                "Edit draft".into(),
+                key(&ThreadEditDraft),
+                on_msg(|this, _, _, cx| this.edit_focused_draft(cx)),
+            ));
+        }
+        items.extend([
+            item("reply", "Reply".into(), key(&ThreadReply), on_msg(|this, _, _, cx| this.reply_focused(false, cx))),
+            item(
+                "reply-all",
+                "Reply all".into(),
+                key(&ThreadReplyAll),
+                on_msg(|this, _, _, cx| this.reply_focused(true, cx)),
+            ),
+            item("forward", "Forward".into(), key(&ThreadForward), on_msg(|this, _, _, cx| this.forward_focused(false, cx))),
+            item(
+                "paperclip",
+                "Forward as attachment".into(),
+                key(&ThreadForwardAttached),
+                on_msg(|this, _, _, cx| this.forward_focused(true, cx)),
+            ),
+            MenuItem::Separator,
+            item(
+                if expanded { "fold-vertical" } else { "unfold-vertical" },
+                if expanded { "Collapse" } else { "Expand" }.into(),
+                key(&ThreadToggleMessage),
+                on_msg(|this, ix, window, cx| this.toggle_message(ix, window, cx)),
+            ),
+        ]);
+        if can_toggle_html {
+            items.push(item(
+                "code-xml",
+                if shows_text { "Show HTML" } else { "Show plain text" }.into(),
+                key(&ThreadToggleHtml),
+                on_msg(|this, ix, _, cx| this.toggle_message_renderer(ix, cx)),
+            ));
+        }
+        items.extend([
+            item(
+                "image",
+                if self.allow_remote_images {
+                    "Block remote content"
+                } else {
+                    "Load remote content"
+                }
+                .into(),
+                key(&ThreadRemoteImages),
+                on_msg(|this, _, _, cx| this.toggle_remote_images(cx)),
+            ),
+            item(
+                "users",
+                if wide { "Collapse recipients" } else { "Show all recipients" }.into(),
+                key(&ThreadToggleRecipients),
+                on_msg(|this, ix, _, cx| this.toggle_recipients_at(ix, cx)),
+            ),
+            item(
+                "list",
+                if headers { "Hide header fields" } else { "Show all header fields" }.into(),
+                key(&ThreadToggleHeaders),
+                on_msg(|this, ix, _, cx| this.toggle_headers_at(ix, cx)),
+            ),
+            MenuItem::Item {
+                icon: "paperclip",
+                label: "Attachments…".into(),
+                shortcut: key(&ThreadAttachments),
+                enabled: has_attachments,
+                run: on_msg(|this, _, _, cx| this.open_attachments_modal(cx)),
+            },
+            MenuItem::Separator,
+            item(
+                if has("unread") { "mail-open" } else { "mail" },
+                format!("{}{n}", if has("unread") { "Mark read" } else { "Mark unread" }),
+                key(&ThreadToggleUnread),
+                run(Self::toggle_unread_targets),
+            ),
+            item(
+                "star",
+                format!("{}{n}", if has("flagged") { "Unflag" } else { "Flag" }),
+                key(&ThreadToggleFlag),
+                run(Self::toggle_flag_targets),
+            ),
+            item("tag", format!("Edit tags…{n}"), key(&ThreadEditTags), run(Self::edit_tags_on_target_messages)),
+            MenuItem::Separator,
+            item(
+                if on_marked { "square-check" } else { "square" },
+                if on_marked { "Unmark" } else { "Mark" }.into(),
+                key(&ThreadToggleMark),
+                on_msg(|this, ix, _, cx| this.toggle_mark_at(ix, false, cx)),
+            ),
+        ]);
+        if !self.marked.is_empty() {
+            items.push(item("x", "Clear marks".into(), None, run(Self::clear_marks)));
+        }
+        let sender_query = from_sender_query(&m.from);
+        items.extend([
+            MenuItem::Separator,
+            MenuItem::Item {
+                icon: "user-search",
+                label: "More from sender".into(),
+                shortcut: key(&ThreadSender),
+                enabled: sender_query.is_some(),
+                run: {
+                    let weak = weak.clone();
+                    MenuRun::new(move |_, cx| {
+                        if let Some(q) = sender_query.clone() {
+                            let _ = weak.update(cx, |_, cx| cx.emit(ThreadViewEvent::OpenSearchNewTab(q)));
+                        }
+                    })
+                },
+            },
+            item("at-sign", "Copy sender address".into(), None, copy("address", addr)),
+            item("copy", "Copy subject".into(), None, copy("subject", m.subject.clone())),
+            item(
+                "fingerprint-pattern",
+                "Copy message query".into(),
+                None,
+                copy("query", format!("id:{}", m.id)),
+            ),
+            item(
+                "file-code",
+                "View source".into(),
+                None,
+                on_msg(|this, ix, _, cx| this.view_source(ix, cx)),
+            ),
+            MenuItem::Separator,
+            item(
+                if thread_has("inbox") { "archive" } else { "inbox" },
+                if thread_has("inbox") { "Archive thread" } else { "Thread back to inbox" }.into(),
+                key(&ThreadArchive),
+                run(Self::toggle_archive_thread),
+            ),
+            item(
+                "shield-alert",
+                if thread_has("spam") { "Thread not spam" } else { "Spam thread" }.into(),
+                key(&ThreadSpam),
+                run(Self::spam_thread),
+            ),
+            item(
+                "trash",
+                if thread_has("deleted") { "Undelete thread" } else { "Delete thread" }.into(),
+                key(&ThreadDelete),
+                run(Self::delete_thread),
+            ),
+        ]);
+
+        let header = if on_marked && targets.len() > 1 {
+            format!("{} messages marked", targets.len())
+        } else {
+            m.from.clone()
+        };
+        cx.emit(ThreadViewEvent::OpenContextMenu(MenuRequest {
+            position,
+            header: Some(header),
+            items: menu::tidy(items),
+        }));
     }
 
     /// Open or close an event card's attendee list or description.
@@ -2122,6 +2427,14 @@ impl ThreadView {
                 })
             })
             .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Right,
+                window.listener_for(view, move |this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    window.focus(&this.focus_handle, cx);
+                    this.open_message_menu(ix, event.position, window, cx);
+                }),
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 window.listener_for(view, move |this, event: &MouseDownEvent, window, cx| {
@@ -3155,23 +3468,12 @@ impl Render for ThreadView {
             .on_action(cx.listener(|this, _: &ThreadArchive, _, cx| {
                 this.toggle_archive_thread(cx);
             }))
-            .on_action(cx.listener(|this, _: &ThreadSpam, _, cx| {
-                this.toggle_exclude_tag_thread("spam", "Marked thread spam", "Removed spam", cx);
-            }))
-            .on_action(cx.listener(|this, _: &ThreadDelete, _, cx| {
-                this.toggle_exclude_tag_thread(
-                    "deleted",
-                    "Marked thread deleted",
-                    "Undeleted thread",
-                    cx,
-                );
-            }))
+            .on_action(cx.listener(|this, _: &ThreadSpam, _, cx| this.spam_thread(cx)))
+            .on_action(cx.listener(|this, _: &ThreadDelete, _, cx| this.delete_thread(cx)))
             .on_action(cx.listener(|this, _: &ThreadToggleUnread, _, cx| {
-                this.toggle_tag_on_target_messages("unread", "Marked unread", "Marked read", cx);
+                this.toggle_unread_targets(cx)
             }))
-            .on_action(cx.listener(|this, _: &ThreadToggleFlag, _, cx| {
-                this.toggle_tag_on_target_messages("flagged", "Flagged", "Unflagged", cx);
-            }))
+            .on_action(cx.listener(|this, _: &ThreadToggleFlag, _, cx| this.toggle_flag_targets(cx)))
             .on_action(cx.listener(|this, _: &ThreadEditTags, _, cx| {
                 this.edit_tags_on_target_messages(cx);
             }))
