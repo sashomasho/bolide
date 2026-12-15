@@ -94,7 +94,7 @@
 # and "Dec 3, 2025" before. Refreshed every minute.
 # relative-hours = 12   # 0 - 168
 
-# Mouse-wheel speed in the message view: 1.0 scrolls like WebKitGTK (each
+# Mouse-wheel speed in the message view and thread list: 1.0 scrolls like WebKitGTK (each
 # notch moves (visible height)^(2/3) px); raise or lower to taste.
 # scroll-speed = 1.0    # 0.25 - 5.0
 

@@ -172,7 +172,7 @@ pub struct AppConfig {
     pub relative_hours: u32,
     /// Clock for times of day (`[display] time-format = "24h" | "12h" | "locale"`).
     pub time_format: TimeFormat,
-    /// Mouse-wheel speed in the message view (`[display] scroll-speed`,
+    /// Mouse-wheel speed in the message view and thread list (`[display] scroll-speed`,
     /// `0.25..=5.0`, default 1.0 = WebKitGTK's step).
     pub scroll_speed: f32,
     /// Tags hidden from pill strips (defaults to `DEFAULT_HIDDEN_TAGS`; `[]` shows all).

@@ -1397,6 +1397,7 @@ impl ComposeView {
 
         div()
             .id("compose-confirm-backdrop")
+            .occlude()
             .track_focus(&self.confirm_focus)
             .key_context("ConfirmCompose")
             .on_action(cx.listener(|this, _: &ConfirmOverlay, window, cx| {

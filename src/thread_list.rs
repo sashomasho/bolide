@@ -10,6 +10,7 @@
 //! - `EventEmitter<OpenThreadEvent>` to decouple the list from the message viewer
 
 use crate::dates;
+use crate::wheel;
 use crate::menu::{self, MenuItem, MenuRequest, MenuRun};
 use crate::config::{
     AppConfig, DEFAULT_AUTHORS_WIDTH_PX, DEFAULT_DATE_WIDTH_PX, StatusIconsPosition,
@@ -2049,7 +2050,7 @@ impl Render for ThreadListView {
                 .child(empty_msg)
                 .into_any_element()
         } else {
-            uniform_list(
+            let list = uniform_list(
                 "notmuch-thread-list",
                 count,
                 cx.processor(|this, range: std::ops::Range<usize>, _window, cx| {
@@ -2067,9 +2068,28 @@ impl Render for ThreadListView {
                 }),
             )
             .track_scroll(&self.scroll_handle)
-            .flex_1()
-            .size_full()
-            .into_any_element()
+            .size_full();
+            let (viewport, scroll) = (self.scroll_handle.clone(), self.scroll_handle.clone());
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .size_full()
+                .child(list)
+                .child(wheel::overlay(
+                    move || f32::from(viewport.0.borrow().base_handle.bounds().size.height),
+                    move |down, _| {
+                        let handle = scroll.0.borrow().base_handle.clone();
+                        let (offset, max) = (handle.offset(), handle.max_offset());
+                        // The offset is negative once scrolled down.
+                        let y = (offset.y - px(down)).max(-max.y).min(px(0.0));
+                        handle.set_offset(point(offset.x, y));
+                    },
+                    cx.entity_id(),
+                    AppConfig::global(cx).scroll_speed,
+                    AppZoom::factor(cx),
+                ))
+                .into_any_element()
         };
 
         let date_handle = show_handles.then(|| {

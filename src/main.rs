@@ -18,6 +18,7 @@ mod mail;
 mod notmuch_db;
 mod sidebar;
 mod tag_complete;
+mod wheel;
 mod thread_list;
 mod thread_view;
 mod zoom;
@@ -3682,6 +3683,7 @@ impl AppView {
 
         div()
             .id("help-overlay-backdrop")
+            .occlude()
             .track_focus(&self.help_focus)
             .key_context("HelpOverlay")
             .on_action(cx.listener(|this, _: &DismissOverlay, window, cx| {
@@ -3779,6 +3781,7 @@ impl AppView {
 
         div()
             .id("undo-confirm-backdrop")
+            .occlude()
             .track_focus(&self.undo_confirm_focus)
             .key_context("ConfirmUndo")
             .on_action(cx.listener(|this, _: &ConfirmOverlay, window, cx| {
@@ -4013,6 +4016,7 @@ impl AppView {
 
         div()
             .id("tag-prompt-backdrop")
+            .occlude()
             .key_context("TagPrompt")
             .on_action(cx.listener(|this, _: &DismissOverlay, window, cx| {
                 this.close_tag_prompt(window, cx);
@@ -4234,6 +4238,7 @@ impl AppView {
 
         div()
             .id("search-editor-backdrop")
+            .occlude()
             .key_context("SearchEditor")
             .on_action(cx.listener(|this, _: &DismissOverlay, window, cx| {
                 this.close_search_editor(window, cx);
@@ -4566,6 +4571,7 @@ impl AppView {
 
         div()
             .id("sidebar-context-menu-backdrop")
+            .occlude()
             .track_focus(&menu.focus)
             .key_context("ContextMenu")
             .on_action(cx.listener(|this, _: &DismissOverlay, window, cx| {
@@ -4613,6 +4619,7 @@ impl AppView {
 
         div()
             .id("delete-confirm-backdrop")
+            .occlude()
             .track_focus(&self.delete_confirm_focus)
             .key_context("ConfirmDelete")
             .on_action(cx.listener(|this, _: &ConfirmOverlay, window, cx| {
@@ -4749,6 +4756,7 @@ impl AppView {
 
         div()
             .id("bulk-confirm-backdrop")
+            .occlude()
             .track_focus(&self.bulk_confirm_focus)
             .key_context("ConfirmBulk")
             .on_action(cx.listener(|this, _: &ConfirmOverlay, window, cx| {
@@ -5079,6 +5087,7 @@ impl AppView {
 
         div()
             .id("attachment-modal-backdrop")
+            .occlude()
             .track_focus(&modal.focus_handle)
             .key_context("AttachmentBar")
             .on_action(cx.listener(|this, _: &AttachDown, _, cx| {
@@ -5278,6 +5287,7 @@ impl AppView {
         let theme = cx.theme();
         div()
             .id("attach-confirm-backdrop")
+            .occlude()
             .track_focus(&self.attachment_confirm_focus)
             .key_context("ConfirmAttachment")
             .on_action(cx.listener(|this, _: &ConfirmOverlay, window, cx| {
