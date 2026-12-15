@@ -36,6 +36,12 @@ actions!(blitz_view, [CopySelection]);
 const BASE_URL: &str = "https://localhost/";
 /// Maximum physical pixel height per GPU tile when rendering tall auto-height emails.
 const MAX_TILE_HEIGHT_PX: u32 = 1024;
+/// Tiles drawn past each edge of the visible part, ahead of scrolling.
+const OVERSCAN_TILES: u32 = 1;
+/// Tiles kept (as textures) past each edge of the visible part; farther ones are freed.
+const KEEP_TILES: u32 = 3;
+/// Sanity limit on an auto-height email's height in logical px.
+const MAX_CONTENT_HEIGHT: f32 = 1_000_000.0;
 /// Default CSS viewport height used during auto-height layout (for `vh` units).
 const AUTO_LAYOUT_VIEWPORT_H_CSS: f32 = 800.0;
 
@@ -50,10 +56,14 @@ const MAX_NET_CACHE_ENTRIES: usize = 256;
 /// App-wide shared Blitz resources stored in GPUI's `Global` map so opening
 /// multiple HTML messages in a thread reuses a single tokio runtime, font
 /// discovery cache, and remote resource cache.
+/// The CPU rasterizer, shared: each one starts its own pool of worker threads.
+type SharedRenderer = Arc<Mutex<VelloCpuImageRenderer>>;
+
 struct BlitzGlobals {
     rt: Arc<tokio::runtime::Runtime>,
     font_ctx: FontContext,
     net_cache: NetResourceCache,
+    renderer: SharedRenderer,
 }
 
 impl Global for BlitzGlobals {}
@@ -61,7 +71,7 @@ impl Global for BlitzGlobals {}
 impl BlitzGlobals {
     fn get_or_init(
         cx: &mut App,
-    ) -> (Arc<tokio::runtime::Runtime>, FontContext, NetResourceCache) {
+    ) -> (Arc<tokio::runtime::Runtime>, FontContext, NetResourceCache, SharedRenderer) {
         if !cx.has_global::<Self>() {
             let rt = Arc::new(
                 tokio::runtime::Builder::new_multi_thread()
@@ -76,10 +86,11 @@ impl BlitzGlobals {
                 rt,
                 font_ctx,
                 net_cache,
+                renderer: Arc::new(Mutex::new(VelloCpuImageRenderer::new(600, 600))),
             });
         }
         let g = cx.global::<Self>();
-        (g.rt.clone(), g.font_ctx.clone(), g.net_cache.clone())
+        (g.rt.clone(), g.font_ctx.clone(), g.net_cache.clone(), g.renderer.clone())
     }
 }
 
@@ -184,6 +195,42 @@ struct RenderedTile {
     image: Arc<RenderImage>,
     width_px: u32,
     height_px: u32,
+    /// The `BlitzMailView::generation` it was drawn from; older ones are
+    /// shown until their redraw lands.
+    generation: u64,
+}
+
+/// Geometry of the laid-out auto-height document, in physical px.
+#[derive(Copy, Clone, PartialEq)]
+struct TileGeometry {
+    phys_w: u32,
+    total_phys_h: u32,
+    total_scale: f32,
+}
+
+impl TileGeometry {
+    fn count(&self) -> u32 {
+        self.total_phys_h.div_ceil(MAX_TILE_HEIGHT_PX)
+    }
+
+    /// Tiles overlapping logical rows `lo..hi` of the card (`scale`: px per
+    /// logical px), widened by `extra` tiles each way.
+    fn tiles_for(&self, (lo, hi): (f32, f32), scale: f32, extra: u32) -> std::ops::Range<u32> {
+        let count = self.count();
+        let top = ((lo.max(0.0) * scale) as u32 / MAX_TILE_HEIGHT_PX).min(count);
+        let bottom = if hi > lo {
+            ((hi * scale).ceil() as u32).div_ceil(MAX_TILE_HEIGHT_PX).min(count)
+        } else {
+            top
+        };
+        top.saturating_sub(extra)..(bottom + extra).min(count)
+    }
+
+    /// Top and height of tile `ix`, in physical px.
+    fn tile(&self, ix: u32) -> (u32, u32) {
+        let top = ix * MAX_TILE_HEIGHT_PX;
+        (top, (self.total_phys_h - top).min(MAX_TILE_HEIGHT_PX))
+    }
 }
 
 pub struct BlitzMailView {
@@ -202,7 +249,7 @@ pub struct BlitzMailView {
     pending_nav: Arc<Mutex<Vec<String>>>,
     start_time: Instant,
     doc: HtmlDocument,
-    renderer: VelloCpuImageRenderer,
+    renderer: SharedRenderer,
     /// Physical pixel width/height last laid out.
     rendered_size: (u32, u32),
     /// Computed logical content height in GPUI pixels (used in `AutoHeight` mode).
@@ -219,8 +266,19 @@ pub struct BlitzMailView {
     cursor_style: CursorStyle,
     hovered_href: Option<String>,
     dirty: bool,
-    tiles: Vec<RenderedTile>,
+    /// By tile index from the top (`FillViewport`: the one tile, 0).
+    tiles: HashMap<u32, RenderedTile>,
     retired_images: Vec<Arc<RenderImage>>,
+    /// Bumped whenever the document is laid out again (content, size, hover).
+    generation: u64,
+    /// `AutoHeight`: the laid-out document's tile geometry.
+    geometry: Option<TileGeometry>,
+    /// `AutoHeight`: logical rows of the card on screen, from prepaint.
+    visible: Rc<Cell<(f32, f32)>>,
+    /// `AutoHeight`: the tiles wanted for the last `visible` (with overscan).
+    wanted: Rc<Cell<(u32, u32)>>,
+    /// `AutoHeight`: tiles being rasterized on a background thread.
+    raster_job: Option<Task<()>>,
 }
 
 /// Events emitted by `BlitzMailView` to parent views (e.g. `ThreadView`).
@@ -245,7 +303,7 @@ impl BlitzMailView {
         sizing: BlitzSizing,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (rt, font_ctx, net_cache) = BlitzGlobals::get_or_init(cx);
+        let (rt, font_ctx, net_cache, renderer) = BlitzGlobals::get_or_init(cx);
         let net_version = Arc::new(AtomicU64::new(0));
         let pending_nav = Arc::new(Mutex::new(Vec::new()));
         let initial_size = (600, 600);
@@ -285,8 +343,6 @@ impl BlitzMailView {
         })
         .detach();
 
-        let renderer = VelloCpuImageRenderer::new(initial_size.0, initial_size.1);
-
         Self {
             focus_handle: cx.focus_handle(),
             sizing,
@@ -314,8 +370,14 @@ impl BlitzMailView {
             cursor_style: CursorStyle::Arrow,
             hovered_href: None,
             dirty: true,
-            tiles: Vec::new(),
+            tiles: HashMap::new(),
             retired_images: Vec::new(),
+            generation: 0,
+            geometry: None,
+            // Until the first prepaint says otherwise: the top of the card.
+            visible: Rc::new(Cell::new((0.0, 1000.0))),
+            wanted: Rc::new(Cell::new((0, 0))),
+            raster_job: None,
         }
     }
 
@@ -469,7 +531,8 @@ impl BlitzMailView {
 
     /// Release GPU textures held by this view (e.g. when collapsing a message card).
     pub fn drop_cached_images(&mut self, window: &mut Window) {
-        for tile in self.tiles.drain(..) {
+        self.raster_job = None;
+        for (_, tile) in self.tiles.drain() {
             let _ = window.drop_image(tile.image);
         }
         for old in self.retired_images.drain(..) {
@@ -508,7 +571,7 @@ impl BlitzMailView {
                 width_changed
                     || self.layout_size.0 != logical_w
                     || scale_changed
-                    || self.tiles.is_empty()
+                    || self.geometry.is_none()
             }
         };
 
@@ -631,53 +694,119 @@ impl BlitzMailView {
         }
     }
 
-    fn render_tile_image(
-        &mut self,
-        phys_w: u32,
-        tile_h: u32,
-        total_scale: f32,
-    ) -> Option<RenderedTile> {
-        self.renderer.resize(phys_w, tile_h);
-        // Critical: VelloCpuImageRenderer::render_to_vec does not clear prior draw commands;
-        // without reset(), each repaint stacks on top of the previous frame and crushes AA edges.
-        self.renderer.reset();
-
-        let mut buf = Vec::with_capacity(phys_w as usize * tile_h as usize * 4);
-        self.renderer.render_to_vec(
-            |scene| {
-                blitz_paint::paint_scene(
-                    scene,
-                    &mut self.doc,
-                    total_scale as f64,
-                    phys_w,
-                    tile_h,
-                    0,
-                    0,
-                );
-            },
-            &mut buf,
-        );
-
-        // Composite premultiplied RGBA over opaque white and convert to BGRA in-place for GPUI RenderImage.
-        for px in buf.chunks_exact_mut(4) {
-            let [r, g, b, a] = [px[0], px[1], px[2], px[3]];
-            let inv_a = 255 - a;
-            px[0] = b.saturating_add(inv_a);
-            px[1] = g.saturating_add(inv_a);
-            px[2] = r.saturating_add(inv_a);
-            px[3] = 255;
-        }
-
-        let rgba_img = RgbaImage::from_raw(phys_w, tile_h, buf)?;
-        let image = Arc::new(RenderImage::new(smallvec![Frame::new(rgba_img)]));
+    /// `FillViewport`: draw the viewport on this thread.
+    fn render_viewport_tile(&mut self, phys_w: u32, phys_h: u32, total_scale: f32) -> Option<RenderedTile> {
+        let mut scene = anyrender::recording::Scene::new();
+        blitz_paint::paint_scene(&mut scene, &mut self.doc, total_scale as f64, phys_w, phys_h, 0, 0);
+        let mut renderer = self.renderer.lock().unwrap_or_else(|e| e.into_inner());
+        let pixels = rasterize(&mut renderer, &scene, phys_w, phys_h)?;
         Some(RenderedTile {
-            image,
+            image: Arc::new(RenderImage::new(smallvec![Frame::new(pixels)])),
             width_px: phys_w,
-            height_px: tile_h,
+            height_px: phys_h,
+            generation: self.generation,
         })
     }
 
-    fn ensure_rendered(&mut self, window: &mut Window, cx: &App) -> bool {
+    /// `AutoHeight`: free tiles far from the visible part, then start drawing
+    /// the missing or outdated ones near it on a background thread (the
+    /// visible ones first). The drawing commands are recorded here, culled to
+    /// each tile; only their rasterization moves off the UI thread.
+    fn schedule_tiles(&mut self, cx: &mut Context<Self>) {
+        let Some(geom) = self.geometry else {
+            return;
+        };
+        let scale = self.scale_factor;
+        let visible = self.visible.get();
+        let wanted = geom.tiles_for(visible, scale, OVERSCAN_TILES);
+        self.wanted.set((wanted.start, wanted.end));
+
+        let keep = geom.tiles_for(visible, scale, KEEP_TILES);
+        let retired = &mut self.retired_images;
+        self.tiles.retain(|ix, tile| {
+            let ok = keep.contains(ix)
+                && tile.width_px == geom.phys_w
+                && tile.height_px == geom.tile(*ix).1;
+            if !ok {
+                retired.push(tile.image.clone());
+            }
+            ok
+        });
+
+        if self.raster_job.is_some() {
+            return;
+        }
+        let generation = self.generation;
+        let stale = |ix: &u32| self.tiles.get(ix).is_none_or(|t| t.generation != generation);
+        let mut todo: Vec<u32> = geom.tiles_for(visible, scale, 0).filter(stale).collect();
+        if todo.is_empty() {
+            todo = wanted.filter(stale).collect();
+        }
+        if todo.is_empty() {
+            return;
+        }
+
+        let _guard = self.rt.enter();
+        let jobs: Vec<(u32, u32, anyrender::recording::Scene)> = todo
+            .into_iter()
+            .map(|ix| {
+                let (top, h) = geom.tile(ix);
+                self.doc.set_viewport_scroll(DomPoint {
+                    x: 0.0,
+                    y: top as f64 / geom.total_scale as f64,
+                });
+                let mut scene = anyrender::recording::Scene::new();
+                blitz_paint::paint_scene(
+                    &mut scene,
+                    &mut self.doc,
+                    geom.total_scale as f64,
+                    geom.phys_w,
+                    h,
+                    0,
+                    0,
+                );
+                (ix, h, scene)
+            })
+            .collect();
+        // Back to the top so hit-testing coordinates match the un-scrolled card.
+        self.doc.set_viewport_scroll(DomPoint { x: 0.0, y: 0.0 });
+
+        let renderer = self.renderer.clone();
+        let phys_w = geom.phys_w;
+        self.raster_job = Some(cx.spawn(async move |this, cx| {
+            let drawn = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut renderer = renderer.lock().unwrap_or_else(|e| e.into_inner());
+                    jobs.into_iter()
+                        .filter_map(|(ix, h, scene)| {
+                            Some((ix, h, rasterize(&mut renderer, &scene, phys_w, h)?))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.raster_job = None;
+                // Drawn for an older width or scale: useless.
+                if this.geometry.is_some_and(|g| g.phys_w == phys_w) {
+                    for (ix, h, pixels) in drawn {
+                        let tile = RenderedTile {
+                            image: Arc::new(RenderImage::new(smallvec![Frame::new(pixels)])),
+                            width_px: phys_w,
+                            height_px: h,
+                            generation,
+                        };
+                        if let Some(old) = this.tiles.insert(ix, tile) {
+                            this.retired_images.push(old.image);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn ensure_rendered(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         // Free previously retired GPU textures now that we have a `&mut Window`.
         for old in self.retired_images.drain(..) {
             let _ = window.drop_image(old);
@@ -723,7 +852,14 @@ impl BlitzMailView {
             self.dirty = true;
         }
 
-        if !self.dirty && !self.doc.has_changes() && !self.tiles.is_empty() {
+        let laid_out = match self.sizing {
+            BlitzSizing::FillViewport => !self.tiles.is_empty(),
+            BlitzSizing::AutoHeight => self.geometry.is_some(),
+        };
+        if !self.dirty && !self.doc.has_changes() && laid_out {
+            if self.sizing == BlitzSizing::AutoHeight {
+                self.schedule_tiles(cx);
+            }
             return false;
         }
 
@@ -748,42 +884,33 @@ impl BlitzMailView {
         // don't re-rasterize unchanged tiles on the CPU.
         self.doc.clear_changes();
 
+        self.generation += 1;
         let mut height_changed = false;
-        let mut new_tiles = Vec::new();
         match self.sizing {
             BlitzSizing::FillViewport => {
-                if let Some(tile) = self.render_tile_image(phys_w, viewport_phys_h, total_scale) {
-                    new_tiles.push(tile);
+                if let Some(tile) = self.render_viewport_tile(phys_w, viewport_phys_h, total_scale) {
+                    if let Some(old) = self.tiles.insert(0, tile) {
+                        self.retired_images.push(old.image);
+                    }
                 }
             }
             BlitzSizing::AutoHeight => {
                 let prev_h = self.content_height_logical;
                 let content_h_css = measure_content_height_css(&self.doc);
-                let content_h_logical = (content_h_css * zoom).ceil().clamp(40.0, 32_000.0);
+                let content_h_logical = (content_h_css * zoom).ceil().clamp(40.0, MAX_CONTENT_HEIGHT);
                 self.content_height_logical = content_h_logical;
                 height_changed = (content_h_logical - prev_h).abs() > 0.5;
-                let total_phys_h = (content_h_logical * scale).round().max(1.0) as u32;
-
-                let mut top_px = 0u32;
-                while top_px < total_phys_h {
-                    let tile_h = (total_phys_h - top_px).min(MAX_TILE_HEIGHT_PX);
-                    self.doc.set_viewport_scroll(DomPoint {
-                        x: 0.0,
-                        y: (top_px as f64) / (total_scale as f64),
-                    });
-                    if let Some(tile) = self.render_tile_image(phys_w, tile_h, total_scale) {
-                        new_tiles.push(tile);
-                    }
-                    top_px += tile_h;
-                }
-                // Restore scroll to (0, 0) so hit-testing coordinates match the un-scrolled card.
-                self.doc.set_viewport_scroll(DomPoint { x: 0.0, y: 0.0 });
+                self.geometry = Some(TileGeometry {
+                    phys_w,
+                    total_phys_h: (content_h_logical * scale).round().max(1.0) as u32,
+                    total_scale,
+                });
+                // The tiles on screen stay until their redraws replace them.
+                self.dirty = false;
+                self.schedule_tiles(cx);
             }
         }
 
-        for old in std::mem::replace(&mut self.tiles, new_tiles) {
-            self.retired_images.push(old.image);
-        }
         self.dirty = false;
         height_changed
     }
@@ -978,6 +1105,32 @@ fn apply_dom_find_highlights(
     mark_nodes
 }
 
+/// Rasterize `scene` at `w` × `h` physical px into an opaque BGRA image (as
+/// GPUI's `RenderImage` wants), composited over white.
+fn rasterize(
+    renderer: &mut VelloCpuImageRenderer,
+    scene: &anyrender::recording::Scene,
+    w: u32,
+    h: u32,
+) -> Option<RgbaImage> {
+    renderer.resize(w, h);
+    // Critical: VelloCpuImageRenderer::render_to_vec does not clear prior draw commands;
+    // without reset(), each repaint stacks on top of the previous frame and crushes AA edges.
+    renderer.reset();
+    let mut buf = Vec::with_capacity(w as usize * h as usize * 4);
+    renderer.render_to_vec(|painter| scene.replay(painter, Default::default()), &mut buf);
+    // Composite premultiplied RGBA over opaque white and convert to BGRA in place.
+    for px in buf.chunks_exact_mut(4) {
+        let [r, g, b, a] = [px[0], px[1], px[2], px[3]];
+        let inv_a = 255 - a;
+        px[0] = b.saturating_add(inv_a);
+        px[1] = g.saturating_add(inv_a);
+        px[2] = r.saturating_add(inv_a);
+        px[3] = 255;
+    }
+    RgbaImage::from_raw(w, h, buf)
+}
+
 fn email_ua_stylesheets() -> Vec<UserAgentStylesheet> {
     static EMAIL_HTML5_UA: std::sync::LazyLock<UserAgentStylesheet> =
         std::sync::LazyLock::new(|| {
@@ -1084,7 +1237,7 @@ fn measure_content_height_css(doc: &HtmlDocument) -> f32 {
         h = h.max(l.location.y + l.size.height.max(l.scrollable_overflow_rect.bottom()));
     }
     // Small bottom padding prevents descenders on the last line from clipping.
-    (h + 8.0).ceil().clamp(40.0, 24_000.0)
+    (h + 8.0).ceil().max(40.0)
 }
 
 /// Work around two `blitz-dom 0.3.0-beta.7` table-layout limitations:
@@ -1272,7 +1425,8 @@ impl Render for BlitzMailView {
         }
         let origin_cell = self.origin.clone();
         let scale = window.scale_factor().max(1.0);
-        let tiles = self.tiles.clone();
+        let (visible_cell, wanted_cell) = (self.visible.clone(), self.wanted.clone());
+        let geometry = self.geometry;
         let hovered_href = self.hovered_href.clone();
         let sizing = self.sizing;
 
@@ -1304,10 +1458,14 @@ impl Render for BlitzMailView {
             BlitzSizing::AutoHeight => root.h(px(self.content_height_logical)),
         };
 
-        let mut tile_stack = div().flex().flex_col().w_full();
-        for tile in tiles {
+        // Tiles at their place; missing ones (still drawing) show the white background.
+        let mut tile_stack = div().relative().w_full().h_full();
+        for (ix, tile) in &self.tiles {
             tile_stack = tile_stack.child(
-                img(tile.image)
+                img(tile.image.clone())
+                    .absolute()
+                    .left_0()
+                    .top(px((ix * MAX_TILE_HEIGHT_PX) as f32 / scale))
                     .w(px(tile.width_px as f32 / scale))
                     .h(px(tile.height_px as f32 / scale)),
             );
@@ -1398,8 +1556,31 @@ impl Render for BlitzMailView {
                         && (f32::from(prev.pane_size.height) - f32::from(bounds.size.height)).abs()
                             > 0.5;
                     let scale_changed = (prev.scale_factor - scale).abs() > 0.01;
-                    let needs_update =
-                        width_changed || height_changed || scale_changed || prev.tiles.is_empty();
+                    let laid_out = match sizing {
+                        BlitzSizing::FillViewport => !prev.tiles.is_empty(),
+                        BlitzSizing::AutoHeight => prev.geometry.is_some(),
+                    };
+                    let needs_update = width_changed || height_changed || scale_changed || !laid_out;
+
+                    // AutoHeight: the rows on screen (the list clips its items).
+                    if let Some(geom) = geometry.filter(|_| sizing == BlitzSizing::AutoHeight) {
+                        let mask = window.content_mask().bounds;
+                        let lo = f32::from(mask.top() - bounds.top()).max(0.0);
+                        let hi = f32::from(mask.bottom() - bounds.top())
+                            .min(f32::from(bounds.size.height));
+                        visible_cell.set((lo, hi));
+                        let wanted = geom.tiles_for((lo, hi), scale, OVERSCAN_TILES);
+                        if (wanted.start, wanted.end) != wanted_cell.get() && !needs_update {
+                            wanted_cell.set((wanted.start, wanted.end));
+                            let view = view.clone();
+                            window.defer(cx, move |_window, cx| {
+                                view.update(cx, |this, cx| {
+                                    this.schedule_tiles(cx);
+                                    cx.notify();
+                                });
+                            });
+                        }
+                    }
 
                     if needs_update {
                         let view = view.clone();
@@ -1725,6 +1906,74 @@ severity = critical<br>
             left.location.x,
             right.location.x
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn tiles_cover_the_visible_rows() {
+        let g = TileGeometry {
+            phys_w: 800,
+            total_phys_h: 5000,
+            total_scale: 2.0,
+        };
+        assert_eq!(g.count(), 5);
+        assert_eq!(g.tile(4), (4096, 904));
+        // Scale 2: logical rows 0..400 are px 0..800, all in tile 0.
+        assert_eq!(g.tiles_for((0.0, 400.0), 2.0, 0), 0..1);
+        assert_eq!(g.tiles_for((0.0, 400.0), 2.0, 1), 0..2);
+        // px 1000..2100 spans tiles 0..=2.
+        assert_eq!(g.tiles_for((500.0, 1050.0), 2.0, 0), 0..3);
+        // Clamped to the document, and nothing visible gives just the overscan.
+        assert_eq!(g.tiles_for((2400.0, 9000.0), 2.0, 2), 2..5);
+        assert_eq!(g.tiles_for((1200.0, 1200.0), 2.0, 1), 1..3);
+    }
+
+    #[::core::prelude::v1::test]
+    fn recorded_tiles_match_direct_painting() {
+        let html = r#"<!DOCTYPE html><html><body style="margin:0">
+<div style="height:300px;background:linear-gradient(#f00,#00f)"></div>
+<p style="font:20px sans-serif;color:#333">Hello <b>tiles</b> &mdash; scrolled text</p>
+<table align="center" width="200" style="border:2px solid green"><tr><td>cell</td></tr></table>
+<div style="height:600px;background:#eee;border-radius:12px;box-shadow:0 0 8px #000"></div>
+</body></html>"#;
+        let mut doc = HtmlDocument::from_html(
+            html,
+            DocumentConfig {
+                viewport: Some(Viewport {
+                    window_size: (400, 800),
+                    hidpi_scale: 1.0,
+                    color_scheme: ColorScheme::Light,
+                    zoom: 1.0,
+                }),
+                ua_stylesheets: email_ua_stylesheets(),
+                ..Default::default()
+            },
+        );
+        doc.resolve_frame(Timestamp::from_duration(Duration::ZERO));
+        let (w, h, scale) = (400u32, 256u32, 1.5f64);
+        doc.set_viewport_scroll(DomPoint { x: 0.0, y: 200.0 });
+
+        let mut renderer = VelloCpuImageRenderer::new(w, h);
+        let mut direct = Vec::new();
+        renderer.render_to_vec(
+            |scene| blitz_paint::paint_scene(scene, &mut doc, scale, w, h, 0, 0),
+            &mut direct,
+        );
+
+        let mut scene = anyrender::recording::Scene::new();
+        blitz_paint::paint_scene(&mut scene, &mut doc, scale, w, h, 0, 0);
+        let replayed = rasterize(&mut renderer, &scene, w, h).unwrap().into_raw();
+
+        // `rasterize` composites over white and swaps to BGRA; do the same here.
+        let mut differing = 0;
+        for (d, r) in direct.chunks_exact(4).zip(replayed.chunks_exact(4)) {
+            let inv = 255 - d[3];
+            let want = [d[2].saturating_add(inv), d[1].saturating_add(inv), d[0].saturating_add(inv), 255];
+            if want != [r[0], r[1], r[2], r[3]] {
+                differing += 1;
+            }
+        }
+        assert!(direct.iter().any(|&b| b != 0), "nothing painted");
+        assert_eq!(differing, 0, "replayed tile differs in {differing} px");
     }
 
     #[::core::prelude::v1::test]
