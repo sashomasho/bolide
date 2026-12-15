@@ -211,6 +211,7 @@ pub const HELP_SECTIONS: &[HelpSection] = &[
             HelpEntry { keys: "Tab / Shift+Tab", description: "Next / previous unread thread (wraps)" },
             HelpEntry { keys: "Enter", description: "Open selected thread" },
             HelpEntry { keys: "/  or  Ctrl+l", description: "Focus query bar (tag:, is:, from:, to: complete: ↑/↓ or Ctrl+n/p walk, Tab accepts, Esc returns)" },
+            HelpEntry { keys: "↑ / ↓  in query bar", description: "Past queries starting with what you typed (when no suggestions show)" },
             HelpEntry { keys: "$  or  r", description: "Refresh current query" },
             HelpEntry { keys: "a", description: "Archive / unarchive thread (-/+inbox)" },
             HelpEntry { keys: "S", description: "Mark spam / not spam (+spam -inbox)" },

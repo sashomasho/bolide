@@ -10,6 +10,7 @@ mod dates;
 mod editor;
 mod menu;
 mod perf;
+mod query_history;
 mod event_card;
 mod find;
 mod html2text;

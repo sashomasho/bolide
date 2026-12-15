@@ -29,6 +29,7 @@ use crate::notmuch_db::{
     changes_since, spawn_search,
 };
 use crate::addresses;
+use crate::query_history;
 use crate::tag_complete::{
     QueryTagTerm, QueryTermKind, accept_query_tag, bare_address, complete_query_tags,
     preview_query_tag, query_tag_term,
@@ -184,6 +185,8 @@ pub struct ThreadListView {
     /// Walking the suggestions with ↑/↓ (C-n/C-p), vim-style: each one is
     /// put in the query as it is reached.
     query_walk: Option<QueryWalk>,
+    /// Walking the query history with ↑/↓ (C-p/C-n) while no suggestions show.
+    history_walk: Option<HistoryWalk>,
     /// Address suggestions for the `from:` / `to:` stem they were looked up for.
     address_sugg: Option<(String, Vec<String>)>,
     status: SearchStatus,
@@ -199,6 +202,19 @@ struct QueryWalk {
     candidates: Vec<String>,
     /// The walked-to suggestion; `None` shows what was typed.
     sel: Option<usize>,
+}
+
+/// The query history being walked, and what was typed before.
+struct HistoryWalk {
+    /// Saved queries, oldest first, as loaded when the walk started.
+    entries: Vec<String>,
+    /// Shown entry; `entries.len()` is what was typed.
+    pos: usize,
+    /// Only entries starting with this are shown.
+    prefix: String,
+    typed: String,
+    /// Caret (byte) in `typed`.
+    caret: usize,
 }
 
 /// Most suggestions the search bar shows at once.
@@ -228,12 +244,14 @@ impl ThreadListView {
                     // A walked-to suggestion is already in the query.
                     this.query_edited = false;
                     this.query_walk = None;
+                    this.history_walk = None;
                     this.submit_query(window, cx);
                 }
                 InputEvent::Change => {
                     // Typing takes the walked-to suggestion as typed text.
                     this.query_edited = true;
                     this.query_walk = None;
+                    this.history_walk = None;
                     this.refresh_all_tags(cx);
                     this.lookup_addresses(cx);
                     cx.notify();
@@ -246,6 +264,7 @@ impl ThreadListView {
                 InputEvent::Blur => {
                     this.query_edited = false;
                     this.query_walk = None;
+                    this.history_walk = None;
                     cx.notify();
                 }
             },
@@ -280,6 +299,7 @@ impl ThreadListView {
             all_tags: Vec::new(),
             query_edited: false,
             query_walk: None,
+            history_walk: None,
             address_sugg: None,
             status: SearchStatus::Searching { first_ms: None },
             active_drag: None,
@@ -296,6 +316,10 @@ impl ThreadListView {
 
     fn submit_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let query = self.query_input.read(cx).value().to_string();
+        let typed = query.clone();
+        cx.background_executor()
+            .spawn(async move { query_history::record(&typed) })
+            .detach();
         window.focus(&self.focus_handle, cx);
         self.start_search(query, false, cx);
     }
@@ -1059,6 +1083,7 @@ impl ThreadListView {
     pub fn focus_query_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.query_edited = false;
         self.query_walk = None;
+        self.history_walk = None;
         self.refresh_all_tags(cx);
         let input_focus = self.query_input.read(cx).focus_handle(cx);
         window.focus(&input_focus, cx);
@@ -1099,7 +1124,7 @@ impl ThreadListView {
     /// The query, the completable term under the caret, and its suggestions:
     /// tag names, or `Name <addr>` labels for `from:` / `to:`.
     fn query_completion(&self, cx: &App) -> Option<(String, QueryTagTerm, Vec<String>)> {
-        if !self.query_edited {
+        if !self.query_edited || self.history_walk.is_some() {
             return None;
         }
         // While walking, the list stays the one for what was typed.
@@ -1126,17 +1151,18 @@ impl ThreadListView {
 
     /// Walk the suggestions: put the next (`delta` 1) or previous (-1) one in
     /// the query, and past either end what was typed.
-    fn step_query_suggestion(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+    /// False when there are no suggestions to walk.
+    fn step_query_suggestion(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.query_walk.is_none() {
             let Some((typed, term, mut candidates)) = self.query_completion(cx) else {
-                return;
+                return false;
             };
             candidates.truncate(QUERY_SUGGESTIONS);
             let caret = self.query_input.read(cx).cursor();
             self.query_walk = Some(QueryWalk { typed, caret, term, candidates, sel: None });
         }
         let Some(walk) = self.query_walk.as_mut() else {
-            return;
+            return false;
         };
         // Positions 0..n are the suggestions, n is what was typed.
         let n = walk.candidates.len() as isize;
@@ -1154,6 +1180,53 @@ impl ThreadListView {
             None => (walk.typed.clone(), walk.caret),
         };
         self.set_query_text(text, caret, window, cx);
+        true
+    }
+
+    /// Show the next older (`dir` -1) or newer (+1) query from the history,
+    /// fish-style: only those starting with what was typed (all of them while
+    /// the query bar's text is untouched). Newer past the last one brings
+    /// back what was typed.
+    fn step_history(&mut self, dir: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.query_input.read(cx);
+        let shown = state.value().to_string();
+        let walk = match self.history_walk.take() {
+            Some(walk) => walk,
+            None => {
+                let entries = query_history::load();
+                HistoryWalk {
+                    pos: entries.len(),
+                    entries,
+                    prefix: if self.query_edited { shown.clone() } else { String::new() },
+                    typed: shown.clone(),
+                    caret: state.cursor(),
+                }
+            }
+        };
+        let Some(pos) = query_history::step(&walk.entries, walk.pos, dir, &walk.prefix, &shown)
+        else {
+            if walk.pos < walk.entries.len() {
+                self.history_walk = Some(walk);
+            }
+            return;
+        };
+        if pos == walk.entries.len() {
+            self.set_query_text(walk.typed, walk.caret, window, cx);
+            return;
+        }
+        let text = walk.entries[pos].clone();
+        let end = text.len();
+        self.history_walk = Some(HistoryWalk { pos, ..walk });
+        self.set_query_text(text, end, window, cx);
+    }
+
+    /// Put back what was typed before walking the history. False when not walking.
+    fn cancel_history_walk(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(walk) = self.history_walk.take() else {
+            return false;
+        };
+        self.set_query_text(walk.typed, walk.caret, window, cx);
+        true
     }
 
     /// Put back what was typed before walking. False when not walking.
@@ -1568,7 +1641,7 @@ impl ThreadListView {
         div()
             .key_context("QueryBar")
             .on_action(cx.listener(|this, _: &QueryEscape, window, cx| {
-                if this.cancel_query_walk(window, cx) {
+                if this.cancel_query_walk(window, cx) || this.cancel_history_walk(window, cx) {
                     return;
                 }
                 this.query_edited = false;
@@ -1582,10 +1655,14 @@ impl ThreadListView {
                 this.accept_query_suggestion(None, window, cx);
             }))
             .on_action(cx.listener(|this, _: &CompleteNext, window, cx| {
-                this.step_query_suggestion(1, window, cx);
+                if !this.step_query_suggestion(1, window, cx) {
+                    this.step_history(1, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &CompletePrev, window, cx| {
-                this.step_query_suggestion(-1, window, cx);
+                if !this.step_query_suggestion(-1, window, cx) {
+                    this.step_history(-1, window, cx);
+                }
             }))
             .flex()
             .flex_col()
