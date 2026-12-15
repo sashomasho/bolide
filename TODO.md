@@ -26,5 +26,5 @@ Features notmuch-tauri (taurid) has that this app does not yet.
 
 - [x] **`[display] date-position`**: the date at the `"start"` (default) or
   `"end"` of thread-list rows.
-- [ ] **Hovered link in the thread status bar**: show the URL under the
+- [x] **Hovered link in the thread status bar**: show the URL under the
   pointer in HTML mail, like a browser.

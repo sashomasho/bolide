@@ -204,6 +204,9 @@ fn differing_subject<'a>(own: &'a str, thread: &str) -> Option<&'a str> {
 
 pub struct ThreadView {
     focus_handle: FocusHandle,
+    /// Link under the pointer in an HTML message, shown in the status bar,
+    /// with the view it is in (see `shown_link`).
+    hovered_link: Option<(EntityId, String)>,
     list_state: ListState,
     thread_id: String,
     subject: String,
@@ -329,6 +332,7 @@ impl ThreadView {
 
         Self {
             focus_handle,
+            hovered_link: None,
             list_state,
             thread_id: detail.thread_id,
             subject: detail.subject,
@@ -418,8 +422,16 @@ impl ThreadView {
                     let id = msg_id.clone();
                     subscriptions.push(cx.subscribe(
                         &entity,
-                        move |this, _, _: &BlitzViewEvent, cx| {
-                            this.remeasure_message(&id, cx);
+                        move |this, view, event: &BlitzViewEvent, cx| match event {
+                            BlitzViewEvent::HeightChanged => this.remeasure_message(&id, cx),
+                            BlitzViewEvent::LinkHovered(link) => {
+                                this.hovered_link =
+                                    link.clone().map(|l| (view.entity_id(), l));
+                                cx.notify();
+                            }
+                            BlitzViewEvent::LinkMenu { href, position } => {
+                                this.open_link_menu(href.clone(), *position, cx);
+                            }
                         },
                     ));
                     entity
@@ -1781,6 +1793,48 @@ impl ThreadView {
             position,
             header: Some(header),
             items: menu::tidy(items),
+        }));
+    }
+
+    /// The right-click menu of a link in an HTML message: open it, copy it
+    /// (a `mailto:` link's address without the scheme and parameters).
+    fn open_link_menu(&mut self, href: String, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let weak = cx.entity().downgrade();
+        let mail = href
+            .get(..7)
+            .filter(|s| s.eq_ignore_ascii_case("mailto:"))
+            .map(|_| href[7..].split('?').next().unwrap_or_default().to_string())
+            .filter(|a| !a.is_empty());
+        let (label, what, text) = match mail {
+            Some(addr) => ("Copy email address", "address", addr),
+            None => ("Copy link address", "link", href.clone()),
+        };
+        let open_url = href.clone();
+        let items = vec![
+            MenuItem::Item {
+                icon: "external-link",
+                label: "Open link".into(),
+                shortcut: None,
+                enabled: true,
+                run: MenuRun::new(move |_, cx| cx.open_url(&open_url)),
+            },
+            MenuItem::Item {
+                icon: "copy",
+                label: label.into(),
+                shortcut: None,
+                enabled: true,
+                run: MenuRun::new(move |_, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                    let _ = weak.update(cx, |_, cx| {
+                        cx.emit(ThreadViewEvent::Toast(format!("Copied {what}: {text}"), false))
+                    });
+                }),
+            },
+        ];
+        cx.emit(ThreadViewEvent::OpenContextMenu(MenuRequest {
+            position,
+            header: Some(href),
+            items,
         }));
     }
 
@@ -3346,6 +3400,18 @@ impl ThreadView {
         (!parts.is_empty()).then(|| parts.join(" · "))
     }
 
+    /// The hovered link, while the HTML view it is in is still shown: one
+    /// collapsed or switched to plain text under the pointer says nothing.
+    fn shown_link(&self) -> Option<&str> {
+        let (view, link) = self.hovered_link.as_ref()?;
+        self.messages
+            .iter()
+            .filter(|m| m.expanded)
+            .filter_map(|m| m.loaded.as_ref()?.as_ref().ok())
+            .any(|l| !l.show_text && l.blitz.as_ref().is_some_and(|b| b.entity_id() == *view))
+            .then_some(link.as_str())
+    }
+
     fn render_status_bar(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let zoom_pct = AppZoom::percent(cx);
@@ -3390,7 +3456,19 @@ impl ThreadView {
                                 .child(badge),
                         )
                     })
-                    .when_some(self.perf_text(cx), |el, text| el.child("·").child(text)),
+                    // Like a browser, the hovered link takes the place of the rest.
+                    .map(|el| match self.shown_link() {
+                        Some(link) => el.child("·").child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(theme.link)
+                                .child(link.to_string()),
+                        ),
+                        None => el.when_some(self.perf_text(cx), |el, text| {
+                            el.child("·").child(text)
+                        }),
+                    }),
             )
             .child(
                 div()

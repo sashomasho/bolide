@@ -301,6 +301,18 @@ pub enum BlitzViewEvent {
     /// Emitted in `AutoHeight` mode whenever the laid-out document height changes,
     /// so virtualized outer lists can re-measure this card.
     HeightChanged,
+    /// The link under the pointer changed (`None`: off any link). Only web,
+    /// mail and phone links (http, https, mailto, tel) are reported.
+    LinkHovered(Option<String>),
+    /// Right-click on such a link, at `position` (window coordinates).
+    LinkMenu { href: String, position: Point<Pixels> },
+}
+
+/// `href` when it is worth showing (http, https, mailto, tel), else `None`.
+fn shown_link(href: Option<&str>) -> Option<String> {
+    let href = href?.trim();
+    let scheme = href.split_once(':')?.0.to_ascii_lowercase();
+    matches!(scheme.as_str(), "http" | "https" | "mailto" | "tel").then(|| href.to_string())
 }
 
 impl EventEmitter<BlitzViewEvent> for BlitzMailView {}
@@ -1512,6 +1524,9 @@ impl Render for BlitzMailView {
         root.on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
             if !*hovered && (this.hovered_href.is_some() || this.cursor_style != CursorStyle::Arrow)
             {
+                if shown_link(this.hovered_href.as_deref()).is_some() {
+                    cx.emit(BlitzViewEvent::LinkHovered(None));
+                }
                 this.hovered_href = None;
                 this.cursor_style = CursorStyle::Arrow;
                 cx.notify();
@@ -1528,6 +1543,16 @@ impl Render for BlitzMailView {
                     event.modifiers,
                 );
                 this.dispatch_pointer(UiEventData::PointerDown(ptr), cx);
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|this, event: &MouseDownEvent, _window, cx| {
+                // On a link: its menu. Elsewhere the click goes on (message menu…).
+                if let Some(href) = shown_link(this.hovered_href.as_deref()) {
+                    cx.stop_propagation();
+                    cx.emit(BlitzViewEvent::LinkMenu { href, position: event.position });
+                }
             }),
         )
         .on_mouse_up(
@@ -1567,6 +1592,13 @@ impl Render for BlitzMailView {
             this.refresh_hover_state();
 
             let dragging = !buttons.is_empty();
+            let (prev_link, link) = (
+                shown_link(prev_href.as_deref()),
+                shown_link(this.hovered_href.as_deref()),
+            );
+            if link != prev_link {
+                cx.emit(BlitzViewEvent::LinkHovered(link));
+            }
             let changed = dragging
                 || this.doc.has_changes()
                 || this.doc.has_text_selection() != had_selection
@@ -1638,7 +1670,8 @@ impl Render for BlitzMailView {
             .size_full(),
         )
         .child(tile_stack)
-        .when_some(hovered_href, |el, href| {
+        // A thread shows the link in its status bar; a standalone view here.
+        .when_some(hovered_href.filter(|_| sizing == BlitzSizing::FillViewport), |el, href| {
             el.child(
                 div()
                     .absolute()
@@ -1692,6 +1725,17 @@ fn map_cursor_icon(icon: CursorIcon) -> CursorStyle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn only_web_mail_and_phone_links_are_shown() {
+        assert_eq!(shown_link(Some(" https://x.org/a ")).as_deref(), Some("https://x.org/a"));
+        assert_eq!(shown_link(Some("MAILTO:a@b.c")).as_deref(), Some("MAILTO:a@b.c"));
+        assert_eq!(shown_link(Some("tel:+1555")).as_deref(), Some("tel:+1555"));
+        assert_eq!(shown_link(Some("#top")), None);
+        assert_eq!(shown_link(Some("javascript:void(0)")), None);
+        assert_eq!(shown_link(Some("cid:part1")), None);
+        assert_eq!(shown_link(None), None);
+    }
 
     #[::core::prelude::v1::test]
     fn rescues_display_block_table_cells_without_unhiding_display_none() {
