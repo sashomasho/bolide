@@ -981,13 +981,15 @@ fn apply_dom_find_highlights(
 fn email_ua_stylesheets() -> Vec<UserAgentStylesheet> {
     static EMAIL_HTML5_UA: std::sync::LazyLock<UserAgentStylesheet> =
         std::sync::LazyLock::new(|| {
-            // Standard HTML5 §15.3.9 / §15.3.10 presentational float rules missing
-            // from blitz-dom 0.3.0-beta.7's default UA sheet. Keeping them in the
+            // Standard HTML5 §15.3.9 / §15.3.10 presentational float and centering
+            // rules missing from blitz-dom 0.3.0-beta.7's default UA sheet (newsletter
+            // wrappers are `<table width="640" align="center">`). Keeping them in the
             // UA origin lets responsive author CSS (`float: none !important`) win.
             UserAgentStylesheet::parse(
                 r#"
                 table[align="left" i]  { float: left; }
                 table[align="right" i] { float: right; }
+                table[align="center" i] { margin-left: auto; margin-right: auto; }
                 img[align="left" i]    { float: left; }
                 img[align="right" i]   { float: right; }
                 mark.gpui-find {
@@ -1723,6 +1725,43 @@ severity = critical<br>
             left.location.x,
             right.location.x
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn centers_align_center_tables() {
+        // Newsletter wrappers: `<table width="640" align="center">`, no `margin: auto`.
+        let html = r#"<!DOCTYPE html>
+<html>
+<body style="margin: 0;">
+<table id="wrap" width="640" cellpadding="0" cellspacing="0" align="center">
+  <tr><td>
+    <table id="inner" width="600" align="CENTER"><tr><td height="40">Hi</td></tr></table>
+  </td></tr>
+</table>
+</body>
+</html>"#;
+
+        let mut doc = HtmlDocument::from_html(
+            html,
+            DocumentConfig {
+                viewport: Some(Viewport {
+                    window_size: (900, 600),
+                    hidpi_scale: 1.0,
+                    color_scheme: ColorScheme::Light,
+                    zoom: 1.0,
+                }),
+                ua_stylesheets: email_ua_stylesheets(),
+                ..Default::default()
+            },
+        );
+        doc.resolve_frame(Timestamp::from_duration(Duration::ZERO));
+
+        let x = |sel: &str| {
+            let id = doc.query_selector(sel).unwrap().unwrap();
+            doc.get_node(id).unwrap().final_layout().location.x
+        };
+        assert!((x("#wrap") - 130.0).abs() < 2.0, "wrap x = {}", x("#wrap"));
+        assert!((x("#inner") - 20.0).abs() < 2.0, "inner x = {} (in its cell)", x("#inner"));
     }
 
     #[::core::prelude::v1::test]
