@@ -238,6 +238,8 @@ pub struct ThreadView {
     menu_targets: Option<Vec<String>>,
     /// How long notmuch took to load the thread (set by the opener; perf stats).
     pub load_ms: Option<f32>,
+    /// Eased wheel and key scrolling of the message list.
+    smooth: wheel::Smooth,
 }
 
 impl EventEmitter<ThreadViewEvent> for ThreadView {}
@@ -352,6 +354,7 @@ impl ThreadView {
             _clock: dates::spawn_minute_tick(cx),
             menu_targets: None,
             load_ms: None,
+            smooth: wheel::Smooth::default(),
         }
     }
 
@@ -886,22 +889,26 @@ impl ThreadView {
                     .map(|y| y + body_top + rem_px);
                 if let Some(y) = match_y {
                     let target_offset = (y - (vh * 0.35).max(80.0)).max(0.0);
+                    self.smooth.stop();
                     self.list_state.scroll_to(ListOffset {
                         item_ix: msg_ix,
                         offset_in_item: px(target_offset),
                     });
                 } else {
+                    self.smooth.stop();
                     self.list_state.scroll_to_reveal_item(msg_ix);
                 }
             }
             Some((None, Some(match_y))) => {
                 let target_offset = (match_y - (vh * 0.35).max(80.0)).max(0.0);
+                self.smooth.stop();
                 self.list_state.scroll_to(ListOffset {
                     item_ix: msg_ix,
                     offset_in_item: px(target_offset),
                 });
             }
             _ => {
+                self.smooth.stop();
                 self.list_state.scroll_to_reveal_item(msg_ix);
             }
         }
@@ -1133,6 +1140,7 @@ impl ThreadView {
             self.mark_range(anchor, clamped, &base);
         }
         if reveal {
+            self.smooth.stop();
             self.list_state.scroll_to_reveal_item(clamped);
         }
         cx.notify();
@@ -1292,17 +1300,27 @@ impl ThreadView {
         cx.notify();
     }
 
-    fn scroll_by_px(&mut self, delta_down_px: f32, cx: &mut Context<Self>) {
-        self.list_state.scroll_by(px(delta_down_px));
-        cx.notify();
+    /// Scrolls the message list by px (positive: down) and redraws.
+    fn apply_scroll(&self, cx: &Context<Self>) -> wheel::ApplyScroll {
+        let (list, view) = (self.list_state.clone(), cx.entity_id());
+        Rc::new(move |down, cx| {
+            list.scroll_by(px(down));
+            cx.notify(view);
+        })
     }
 
-    fn scroll_by_viewport_fraction(&mut self, fraction: f32, cx: &mut Context<Self>) {
+    fn scroll_by_px(&mut self, delta_down_px: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let apply = self.apply_scroll(cx);
+        self.smooth.scroll(delta_down_px, apply, window, cx);
+    }
+
+    fn scroll_by_viewport_fraction(&mut self, fraction: f32, window: &mut Window, cx: &mut Context<Self>) {
         let viewport_h = f32::from(self.list_state.viewport_bounds().size.height).max(200.0);
-        self.scroll_by_px(viewport_h * fraction, cx);
+        self.scroll_by_px(viewport_h * fraction, window, cx);
     }
 
     fn scroll_to_top(&mut self, cx: &mut Context<Self>) {
+        self.smooth.stop();
         self.list_state.scroll_to(ListOffset {
             item_ix: 0,
             offset_in_item: px(0.0),
@@ -1311,6 +1329,7 @@ impl ThreadView {
     }
 
     fn scroll_to_bottom(&mut self, cx: &mut Context<Self>) {
+        self.smooth.stop();
         self.list_state.scroll_to_end();
         let last = self.messages.len().saturating_sub(1);
         self.set_focus(last, false, cx);
@@ -3438,23 +3457,23 @@ impl Render for ThreadView {
             .on_action(cx.listener(|this, _: &ThreadFind, window, cx| {
                 this.open_find(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ThreadScrollDown, _, cx| {
-                this.scroll_by_px(72.0, cx);
+            .on_action(cx.listener(|this, _: &ThreadScrollDown, window, cx| {
+                this.scroll_by_px(72.0, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ThreadScrollUp, _, cx| {
-                this.scroll_by_px(-72.0, cx);
+            .on_action(cx.listener(|this, _: &ThreadScrollUp, window, cx| {
+                this.scroll_by_px(-72.0, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ThreadHalfPageDown, _, cx| {
-                this.scroll_by_viewport_fraction(0.5, cx);
+            .on_action(cx.listener(|this, _: &ThreadHalfPageDown, window, cx| {
+                this.scroll_by_viewport_fraction(0.5, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ThreadHalfPageUp, _, cx| {
-                this.scroll_by_viewport_fraction(-0.5, cx);
+            .on_action(cx.listener(|this, _: &ThreadHalfPageUp, window, cx| {
+                this.scroll_by_viewport_fraction(-0.5, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ThreadPageDown, _, cx| {
-                this.scroll_by_viewport_fraction(0.85, cx);
+            .on_action(cx.listener(|this, _: &ThreadPageDown, window, cx| {
+                this.scroll_by_viewport_fraction(0.85, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ThreadPageUp, _, cx| {
-                this.scroll_by_viewport_fraction(-0.85, cx);
+            .on_action(cx.listener(|this, _: &ThreadPageUp, window, cx| {
+                this.scroll_by_viewport_fraction(-0.85, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ThreadTop, _, cx| {
                 this.scroll_to_top(cx);
@@ -3564,11 +3583,11 @@ impl Render for ThreadView {
                 .size_full(),
             )
             .child({
-                let (viewport, scroll) = (self.list_state.clone(), self.list_state.clone());
+                let viewport = self.list_state.clone();
                 wheel::overlay(
                     move || f32::from(viewport.viewport_bounds().size.height),
-                    move |down, _| scroll.scroll_by(px(down)),
-                    cx.entity_id(),
+                    self.apply_scroll(cx),
+                    self.smooth.clone(),
                     AppConfig::global(cx).scroll_speed,
                     AppZoom::factor(cx),
                 )

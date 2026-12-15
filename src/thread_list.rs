@@ -159,6 +159,8 @@ pub struct ThreadListView {
     visual: Option<(usize, HashSet<String>)>,
     selected_index: usize,
     scroll_handle: UniformListScrollHandle,
+    /// Eased wheel scrolling (keys move the selection instead).
+    smooth: wheel::Smooth,
     search_generation: Arc<AtomicU64>,
     search_task: Option<Task<()>>,
     /// Database revision this list currently reflects (for incremental auto-refresh).
@@ -236,6 +238,7 @@ impl ThreadListView {
             visual: None,
             selected_index: 0,
             scroll_handle: UniformListScrollHandle::new(),
+            smooth: wheel::Smooth::default(),
             search_generation: Arc::new(AtomicU64::new(0)),
             search_task: None,
             seen_rev: None,
@@ -288,6 +291,7 @@ impl ThreadListView {
         if !preserve_selection {
             self.marked.clear();
             self.selected_index = 0;
+            self.smooth.stop();
             self.scroll_handle.scroll_to_item(0, ScrollStrategy::Top);
         }
         self.visual = None;
@@ -560,6 +564,7 @@ impl ThreadListView {
         if let Some((anchor, base)) = self.visual.clone() {
             self.mark_range(anchor, clamped, &base);
         }
+        self.smooth.stop();
         self.scroll_handle
             .scroll_to_item(clamped, ScrollStrategy::Nearest);
         cx.notify();
@@ -2106,6 +2111,7 @@ impl Render for ThreadListView {
             .track_scroll(&self.scroll_handle)
             .size_full();
             let (viewport, scroll) = (self.scroll_handle.clone(), self.scroll_handle.clone());
+            let view = cx.entity_id();
             div()
                 .relative()
                 .flex_1()
@@ -2114,14 +2120,15 @@ impl Render for ThreadListView {
                 .child(list)
                 .child(wheel::overlay(
                     move || f32::from(viewport.0.borrow().base_handle.bounds().size.height),
-                    move |down, _| {
+                    std::rc::Rc::new(move |down, cx| {
                         let handle = scroll.0.borrow().base_handle.clone();
                         let (offset, max) = (handle.offset(), handle.max_offset());
                         // The offset is negative once scrolled down.
                         let y = (offset.y - px(down)).max(-max.y).min(px(0.0));
                         handle.set_offset(point(offset.x, y));
-                    },
-                    cx.entity_id(),
+                        cx.notify(view);
+                    }),
+                    self.smooth.clone(),
                     AppConfig::global(cx).scroll_speed,
                     AppZoom::factor(cx),
                 ))

@@ -175,6 +175,8 @@ pub struct AppConfig {
     /// Mouse-wheel speed in the message view and thread list (`[display] scroll-speed`,
     /// `0.25..=5.0`, default 1.0 = WebKitGTK's step).
     pub scroll_speed: f32,
+    /// Ease wheel and key scrolling over a few frames (`[display] smooth-scroll`).
+    pub smooth_scroll: bool,
     /// Performance stats in the status bars (`[display] show-perf`, toggled with `P`).
     pub show_perf: bool,
     /// Tags hidden from pill strips (defaults to `DEFAULT_HIDDEN_TAGS`; `[]` shows all).
@@ -224,6 +226,7 @@ impl Default for AppConfig {
             relative_hours: DEFAULT_RELATIVE_HOURS,
             time_format: TimeFormat::Locale,
             scroll_speed: 1.0,
+            smooth_scroll: true,
             show_perf: false,
             hidden_tags: DEFAULT_HIDDEN_TAGS
                 .iter()
@@ -891,6 +894,10 @@ fn parse_display(val: &toml::Value, cfg: &mut AppConfig) {
                 _ => cfg.errors.push(
                     "`[display] date-width` must be an integer between 48 and 200".to_string(),
                 ),
+            },
+            "smooth-scroll" => match v.as_bool() {
+                Some(b) => cfg.smooth_scroll = b,
+                None => cfg.errors.push("`[display] smooth-scroll` must be true or false".to_string()),
             },
             "show-perf" => match v.as_bool() {
                 Some(b) => cfg.show_perf = b,
