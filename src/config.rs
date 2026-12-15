@@ -172,6 +172,9 @@ pub struct AppConfig {
     pub relative_hours: u32,
     /// Clock for times of day (`[display] time-format = "24h" | "12h" | "locale"`).
     pub time_format: TimeFormat,
+    /// Mouse-wheel speed in the message view (`[display] scroll-speed`,
+    /// `0.25..=5.0`, default 1.0 = WebKitGTK's step).
+    pub scroll_speed: f32,
     /// Tags hidden from pill strips (defaults to `DEFAULT_HIDDEN_TAGS`; `[]` shows all).
     pub hidden_tags: HashSet<String>,
     /// Fixed-width status icon slots before tags (`[display] status-icons`).
@@ -218,6 +221,7 @@ impl Default for AppConfig {
             authors_width_px: DEFAULT_AUTHORS_WIDTH_PX,
             relative_hours: DEFAULT_RELATIVE_HOURS,
             time_format: TimeFormat::Locale,
+            scroll_speed: 1.0,
             hidden_tags: DEFAULT_HIDDEN_TAGS
                 .iter()
                 .map(|s| (*s).to_string())
@@ -883,6 +887,12 @@ fn parse_display(val: &toml::Value, cfg: &mut AppConfig) {
                 Some(n) if (48..=200).contains(&n) => cfg.date_width_px = n as u32,
                 _ => cfg.errors.push(
                     "`[display] date-width` must be an integer between 48 and 200".to_string(),
+                ),
+            },
+            "scroll-speed" => match v.as_float().or_else(|| v.as_integer().map(|n| n as f64)) {
+                Some(f) if (0.25..=5.0).contains(&f) => cfg.scroll_speed = f as f32,
+                _ => cfg.errors.push(
+                    "`[display] scroll-speed` must be a number between 0.25 and 5.0".to_string(),
                 ),
             },
             "relative-hours" => match v.as_integer() {

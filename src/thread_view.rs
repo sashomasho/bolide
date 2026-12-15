@@ -3522,6 +3522,12 @@ impl Render for ThreadView {
                 })
                 .size_full(),
             )
+            .child(wheel_scroller(
+                self.list_state.clone(),
+                cx.entity_id(),
+                AppConfig::global(cx).scroll_speed * AppZoom::factor(cx),
+                AppZoom::factor(cx),
+            ))
             .child(
                 div().absolute().inset_0().child(
                     Scrollbar::vertical(&self.list_state)
@@ -3543,6 +3549,48 @@ impl Render for ThreadView {
             .child(stack)
             .child(self.render_status_bar(cx))
     }
+}
+
+/// Mouse-wheel steps for the message list, like WebKitGTK: a notch scrolls
+/// (visible height)^(2/3) page px, page zoom enlarging it on screen (GPUI's
+/// list moves a fixed 3 × 20 px), times `[display] scroll-speed`. `speed` has
+/// the zoom in; `zoom` alone sizes the page. Touchpad (pixel) scrolling stays
+/// GPUI's. An overlay canvas taking wheel events in the capture phase, before
+/// the list.
+fn wheel_scroller(list_state: ListState, view_id: EntityId, speed: f32, zoom: f32) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let list_state = list_state.clone();
+            window.on_mouse_event(move |event: &ScrollEvent, phase, _window, cx| {
+                let ScrollDelta::Lines(lines) = event.delta else {
+                    return;
+                };
+                if phase != DispatchPhase::Capture
+                    || lines.y == 0.0
+                    || !bounds.contains(&event.position)
+                {
+                    return;
+                }
+                cx.stop_propagation();
+                // The viewport in page px (as if unzoomed), the step back on screen.
+                let page_h = f32::from(list_state.viewport_bounds().size.height) / zoom.max(0.1);
+                let step = wheel_step_px(page_h) * speed;
+                // GPUI reports 3 lines per notch; positive y scrolls up.
+                list_state.scroll_by(px(-lines.y / 3.0 * step));
+                cx.notify(view_id);
+            });
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+/// Pixels per wheel notch for a viewport `viewport_h` px tall (GTK's rule).
+fn wheel_step_px(viewport_h: f32) -> f32 {
+    viewport_h.max(0.0).powf(2.0 / 3.0).max(60.0)
 }
 
 /// Escape text for safe inclusion in TextView HTML.
@@ -3630,4 +3678,16 @@ fn estimate_plain_text_match_y(
     }
 
     header_and_pad + (visual_lines as f32) * line_h
+}
+
+#[cfg(test)]
+mod wheel_tests {
+    use super::wheel_step_px;
+
+    #[::core::prelude::v1::test]
+    fn wheel_steps_grow_with_the_viewport() {
+        assert_eq!(wheel_step_px(100.0), 60.0, "never below GPUI's own step");
+        assert!((wheel_step_px(1000.0) - 100.0).abs() < 0.01);
+        assert!((wheel_step_px(1500.0) - 131.0).abs() < 0.5);
+    }
 }
