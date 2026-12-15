@@ -47,7 +47,9 @@ use keymap::{
     AttachClose, AttachDown, AttachOpen, AttachSave, AttachSaveAll, AttachSaveAs, AttachSelect1,
     AttachSelect2, AttachSelect3, AttachSelect4, AttachSelect5, AttachSelect6, AttachSelect7,
     AttachSelect8, AttachSelect9, AttachUp, CloseTab, CompleteAccept, CompleteNext, CompletePrev,
-    ComposeNew, ConfirmOverlay, DismissOverlay, FocusSidebar, HELP_SECTIONS, MenuDown, MenuSelect,
+    ComposeNew, ConfirmOverlay, DismissOverlay, FocusSidebar, HELP_SECTIONS, HelpFilterDone,
+    HelpFilterEscape, HelpFocusFilter, HelpPageDown, HelpPageUp, HelpScrollDown, HelpScrollUp,
+    MenuDown, MenuSelect,
     MenuUp, NewSearchTab, NextTab, PrevTab, Quit, SaveCurrentSearch, SelectTab1, SelectTab2,
     SelectTab3, SelectTab4, SelectTab5, SelectTab6, SelectTab7, SelectTab8, SelectTab9, ToggleHelp,
     ToggleSidebar, TogglePerf, UndoTag, ZoomIn, ZoomOut, ZoomReset,
@@ -687,6 +689,9 @@ struct AppView {
     next_tab_id: u64,
     help_open: bool,
     help_focus: FocusHandle,
+    /// The help screen's filter (new each time it opens) and list scroll.
+    help_filter: Option<(Entity<InputState>, Subscription)>,
+    help_scroll: ScrollHandle,
     undo_confirm_open: bool,
     undo_confirm_focus: FocusHandle,
     delete_confirm_target: Option<String>,
@@ -857,6 +862,8 @@ impl AppView {
             next_tab_id: 1,
             help_open: false,
             help_focus: cx.focus_handle(),
+            help_filter: None,
+            help_scroll: ScrollHandle::new(),
             undo_confirm_open: false,
             undo_confirm_focus: cx.focus_handle(),
             delete_confirm_target: None,
@@ -2085,8 +2092,55 @@ impl AppView {
         self.attachment_confirm = None;
         self.attachment_modal = None;
         self.help_open = true;
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter  /"));
+        let sub = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+            match event {
+                // Back to the list, where j/k scroll the matches.
+                InputEvent::PressEnter { .. } => window.focus(&this.help_focus, cx),
+                InputEvent::Change => {
+                    this.help_scroll.set_offset(point(px(0.0), px(0.0)));
+                    cx.notify();
+                }
+                _ => {}
+            }
+        });
+        self.help_filter = Some((input, sub));
+        self.help_scroll.set_offset(point(px(0.0), px(0.0)));
         window.focus(&self.help_focus, cx);
         cx.notify();
+    }
+
+    fn help_filter_text(&self, cx: &App) -> String {
+        self.help_filter
+            .as_ref()
+            .map(|(input, _)| input.read(cx).value().to_string())
+            .unwrap_or_default()
+    }
+
+    /// Esc in the filter: clear it, or close help when it is already empty.
+    fn help_filter_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.help_filter_text(cx).is_empty() {
+            self.close_help(window, cx);
+            return;
+        }
+        if let Some((input, _)) = &self.help_filter {
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        window.focus(&self.help_focus, cx);
+        cx.notify();
+    }
+
+    fn scroll_help(&mut self, delta: f32, cx: &mut Context<Self>) {
+        let (offset, max) = (self.help_scroll.offset(), self.help_scroll.max_offset());
+        // The offset is negative once scrolled down.
+        let y = (offset.y - px(delta)).max(-max.y).min(px(0.0));
+        self.help_scroll.set_offset(point(offset.x, y));
+        cx.notify();
+    }
+
+    fn page_help(&mut self, direction: f32, cx: &mut Context<Self>) {
+        let page = f32::from(self.help_scroll.bounds().size.height) - 60.0;
+        self.scroll_help(direction * page.max(60.0), cx);
     }
 
     fn close_help(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2094,6 +2148,7 @@ impl AppView {
             return;
         }
         self.help_open = false;
+        self.help_filter = None;
         self.restore_focus(window, cx);
         cx.notify();
     }
@@ -3650,11 +3705,22 @@ impl AppView {
 
     fn render_help_overlay(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let filter = self.help_filter_text(cx);
         let mut sections = div().flex().flex_col().gap_4();
+        let mut any_match = false;
 
         for section in HELP_SECTIONS {
+            let entries: Vec<_> = section
+                .entries
+                .iter()
+                .filter(|e| keymap::help_entry_matches(&filter, section.title, e))
+                .collect();
+            if entries.is_empty() {
+                continue;
+            }
+            any_match = true;
             let mut rows = div().flex().flex_col().gap_1();
-            for entry in section.entries {
+            for entry in entries {
                 rows = rows.child(
                     div()
                         .flex()
@@ -3696,15 +3762,20 @@ impl AppView {
                     .child(rows),
             );
         }
+        if !any_match {
+            sections = sections.child(
+                div()
+                    .py_4()
+                    .text_sm()
+                    .text_center()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("No shortcut matches “{}”", filter.trim())),
+            );
+        }
 
         div()
             .id("help-overlay-backdrop")
             .occlude()
-            .track_focus(&self.help_focus)
-            .key_context("HelpOverlay")
-            .on_action(cx.listener(|this, _: &DismissOverlay, window, cx| {
-                this.close_help(window, cx);
-            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
@@ -3724,10 +3795,9 @@ impl AppView {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .w(rems(35.0))
                     .max_h(rems(42.5))
-                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .gap_4()
+                    .gap_3()
                     .p_5()
                     .rounded_lg()
                     .bg(theme.background)
@@ -3738,12 +3808,29 @@ impl AppView {
                             .flex()
                             .flex_row()
                             .items_center()
-                            .justify_between()
+                            .gap_3()
                             .child(
                                 div()
+                                    .flex_shrink_0()
                                     .text_base()
                                     .font_weight(FontWeight::BOLD)
                                     .child("Keyboard Shortcuts"),
+                            )
+                            .child(
+                                // Its own key context: q / ? / j typed here are text.
+                                div()
+                                    .key_context("HelpFilter")
+                                    .on_action(cx.listener(|this, _: &HelpFilterEscape, window, cx| {
+                                        this.help_filter_escape(window, cx)
+                                    }))
+                                    .on_action(cx.listener(|this, _: &HelpFilterDone, window, cx| {
+                                        window.focus(&this.help_focus, cx)
+                                    }))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .when_some(self.help_filter.as_ref(), |el, (input, _)| {
+                                        el.child(Input::new(input).small().cleanable(true))
+                                    }),
                             )
                             .child(
                                 Button::new("close-help")
@@ -3755,7 +3842,30 @@ impl AppView {
                                     })),
                             ),
                     )
-                    .child(sections)
+                    .child(
+                        div()
+                            .id("help-overlay-list")
+                            .track_focus(&self.help_focus)
+                            .key_context("HelpOverlay")
+                            .on_action(cx.listener(|this, _: &DismissOverlay, window, cx| {
+                                this.close_help(window, cx);
+                            }))
+                            .on_action(cx.listener(|this, _: &HelpFocusFilter, window, cx| {
+                                if let Some((input, _)) = &this.help_filter {
+                                    let focus = input.read(cx).focus_handle(cx);
+                                    window.focus(&focus, cx);
+                                }
+                            }))
+                            .on_action(cx.listener(|this, _: &HelpScrollDown, _, cx| this.scroll_help(60.0, cx)))
+                            .on_action(cx.listener(|this, _: &HelpScrollUp, _, cx| this.scroll_help(-60.0, cx)))
+                            .on_action(cx.listener(|this, _: &HelpPageDown, _, cx| this.page_help(1.0, cx)))
+                            .on_action(cx.listener(|this, _: &HelpPageUp, _, cx| this.page_help(-1.0, cx)))
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.help_scroll)
+                            .child(sections),
+                    )
                     .child(
                         div()
                             .pt_2()

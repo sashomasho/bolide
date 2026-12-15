@@ -178,6 +178,18 @@ actions!(
     ]
 );
 
+actions!(
+    help,
+    [HelpFocusFilter, HelpFilterEscape, HelpFilterDone, HelpScrollDown, HelpScrollUp, HelpPageDown, HelpPageUp]
+);
+
+/// Whether a help row matches the filter: every word of it appears in the
+/// row's keys, description or section title (any case), as in notmuch-tauri.
+pub fn help_entry_matches(filter: &str, section: &str, entry: &HelpEntry) -> bool {
+    let hay = format!("{} {} {}", entry.keys, entry.description, section).to_lowercase();
+    filter.to_lowercase().split_whitespace().all(|w| hay.contains(w))
+}
+
 pub struct HelpEntry {
     pub keys: &'static str,
     pub description: &'static str,
@@ -610,9 +622,21 @@ pub fn bind_keys_with_config(cx: &mut App, config: &AppConfig) -> Vec<String> {
 
     // Fixed modal, query-bar, and selection bindings (always active).
     bindings.extend([
+        // `HelpOverlay` is the list only, so letters typed in the filter stay text.
         KeyBinding::new("escape", DismissOverlay, Some("HelpOverlay")),
         KeyBinding::new("q", DismissOverlay, Some("HelpOverlay")),
         KeyBinding::new("?", DismissOverlay, Some("HelpOverlay")),
+        KeyBinding::new("/", HelpFocusFilter, Some("HelpOverlay")),
+        KeyBinding::new("j", HelpScrollDown, Some("HelpOverlay")),
+        KeyBinding::new("down", HelpScrollDown, Some("HelpOverlay")),
+        KeyBinding::new("k", HelpScrollUp, Some("HelpOverlay")),
+        KeyBinding::new("up", HelpScrollUp, Some("HelpOverlay")),
+        KeyBinding::new("space", HelpPageDown, Some("HelpOverlay")),
+        KeyBinding::new("pagedown", HelpPageDown, Some("HelpOverlay")),
+        KeyBinding::new("shift-space", HelpPageUp, Some("HelpOverlay")),
+        KeyBinding::new("pageup", HelpPageUp, Some("HelpOverlay")),
+        KeyBinding::new("escape", HelpFilterEscape, Some("HelpFilter")),
+        KeyBinding::new("down", HelpFilterDone, Some("HelpFilter > Input")),
         KeyBinding::new("escape", DismissOverlay, Some("TagPrompt")),
         KeyBinding::new("tab", CompleteAccept, Some("TagPrompt > Input")),
         KeyBinding::new("down", CompleteNext, Some("TagPrompt > Input")),
@@ -737,6 +761,16 @@ mod tests {
         assert_eq!(normalize_key_sequence("*").unwrap(), "*");
         assert_eq!(normalize_key_sequence("$").unwrap(), "$");
         assert_eq!(normalize_key_sequence("ctrl-shift-=").unwrap(), "ctrl-shift-=");
+    }
+
+    #[::core::prelude::v1::test]
+    fn help_filter_needs_every_word_somewhere_in_the_row() {
+        let e = HelpEntry { keys: "S", description: "Mark spam / not spam (+spam -inbox)" };
+        assert!(help_entry_matches("", "Thread List", &e));
+        assert!(help_entry_matches("SPAM", "Thread List", &e));
+        assert!(help_entry_matches("spam list", "Thread List", &e), "section title counts");
+        assert!(help_entry_matches("s", "Thread List", &e), "keys count");
+        assert!(!help_entry_matches("spam compose", "Thread List", &e));
     }
 
     #[::core::prelude::v1::test]
