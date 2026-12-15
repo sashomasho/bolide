@@ -5768,7 +5768,26 @@ fn apply_window_appearance_and_zoom(initial_zoom: f32, window: &mut Window, cx: 
     AppZoom::apply_initial(initial_zoom, window, cx);
 }
 
+/// Make glibc give every allocation of 1 MiB or more its own mapping, handed
+/// back to the system on free. By default glibc raises this threshold to the
+/// size of each large block freed, so HTML tile bitmaps (6-12 MiB, drawn on
+/// many background threads) end up in per-thread arenas that keep their
+/// memory after the tiles are gone: hundreds of MiB after some reading.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn fix_large_allocations() {
+    unsafe extern "C" {
+        fn mallopt(param: i32, value: i32) -> i32;
+    }
+    const M_MMAP_THRESHOLD: i32 = -3;
+    // Setting it also turns off glibc's dynamic adjustment.
+    unsafe { mallopt(M_MMAP_THRESHOLD, 1 << 20) };
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn fix_large_allocations() {}
+
 fn main() {
+    fix_large_allocations();
     attachments::clean_temp();
     let cli = Cli::parse();
     let mut cfg = load_config(cli.config.as_deref());
