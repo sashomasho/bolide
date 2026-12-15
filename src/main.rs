@@ -51,7 +51,7 @@ use keymap::{
     ComposeNew, ConfirmOverlay, DismissOverlay, FocusSidebar, HELP_SECTIONS, HelpFilterDone,
     HelpFilterEscape, HelpFocusFilter, HelpPageDown, HelpPageUp, HelpScrollDown, HelpScrollUp,
     MenuDown, MenuSelect,
-    MenuUp, NewSearchTab, NextTab, PrevTab, Quit, SaveCurrentSearch, SelectTab1, SelectTab2,
+    MenuUp, NewSearchTab, NextTab, OpenSavedSearch, PrevTab, Quit, SaveCurrentSearch, SelectTab1, SelectTab2,
     SelectTab3, SelectTab4, SelectTab5, SelectTab6, SelectTab7, SelectTab8, SelectTab9, ToggleHelp,
     ToggleSidebar, TogglePerf, UndoTag, ZoomIn, ZoomOut, ZoomReset,
 };
@@ -2444,6 +2444,15 @@ impl AppView {
             self.show_toast("Name and query are required".to_string(), true, cx);
             return;
         }
+        let old_name = editor.old_name.clone();
+        let cfg = AppConfig::global(cx);
+        // The editor has no key field: keep the one set in config.toml.
+        let key = old_name.as_deref().and_then(|old| {
+            cfg.searches
+                .iter()
+                .find(|s| s.name == old)
+                .and_then(|s| s.key.clone())
+        });
         let entry = SavedSearch {
             name: name.clone(),
             query,
@@ -2453,9 +2462,8 @@ impl AppView {
             } else {
                 Some(group_raw)
             },
+            key,
         };
-        let old_name = editor.old_name.clone();
-        let cfg = AppConfig::global(cx);
         let path = cfg.path.clone();
         let seed = if cfg.searches.is_empty() {
             cfg.effective_searches()
@@ -3769,18 +3777,39 @@ impl AppView {
         let mut sections = div().flex().flex_col().gap_4();
         let mut any_match = false;
 
-        for section in HELP_SECTIONS {
-            let entries: Vec<_> = section
-                .entries
-                .iter()
-                .filter(|e| keymap::help_entry_matches(&filter, section.title, e))
+        // The fixed sections, then the saved searches' keys from the config.
+        let search_rows: Vec<(SharedString, SharedString)> =
+            keymap::saved_search_keys(AppConfig::global(cx), &[])
+                .0
+                .into_iter()
+                .map(|k| (k.key.into(), format!("Open “{}” ({})", k.name, k.query).into()))
+                .collect();
+        let mut all: Vec<(SharedString, Vec<(SharedString, SharedString)>)> = HELP_SECTIONS
+            .iter()
+            .map(|s| {
+                let rows = s
+                    .entries
+                    .iter()
+                    .map(|e| (e.keys.into(), e.description.into()))
+                    .collect();
+                (s.title.into(), rows)
+            })
+            .collect();
+        if !search_rows.is_empty() {
+            all.push(("Saved searches".into(), search_rows));
+        }
+
+        for (title, rows_all) in all {
+            let entries: Vec<_> = rows_all
+                .into_iter()
+                .filter(|(keys, desc)| keymap::help_entry_matches(&filter, &title, keys, desc))
                 .collect();
             if entries.is_empty() {
                 continue;
             }
             any_match = true;
             let mut rows = div().flex().flex_col().gap_1();
-            for entry in entries {
+            for (keys, description) in entries {
                 rows = rows.child(
                     div()
                         .flex()
@@ -3798,12 +3827,12 @@ impl AppView {
                                 .bg(theme.muted)
                                 .text_color(theme.foreground)
                                 .font_weight(FontWeight::MEDIUM)
-                                .child(entry.keys),
+                                .child(keys),
                         )
                         .child(
                             div()
                                 .text_color(theme.muted_foreground)
-                                .child(entry.description),
+                                .child(description),
                         ),
                 );
             }
@@ -3817,7 +3846,7 @@ impl AppView {
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.foreground)
-                            .child(section.title),
+                            .child(title),
                     )
                     .child(rows),
             );
@@ -5687,6 +5716,9 @@ impl Render for AppView {
             }))
             .on_action(cx.listener(|this, _: &SaveCurrentSearch, window, cx| {
                 this.open_save_current_search(window, cx);
+            }))
+            .on_action(cx.listener(|this, action: &OpenSavedSearch, window, cx| {
+                this.open_saved_search(action.query.clone(), false, window, cx);
             }))
             .on_action(cx.listener(|this, _: &NewSearchTab, window, cx| {
                 let q = this.default_new_tab_query(cx);

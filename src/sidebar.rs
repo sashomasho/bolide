@@ -1175,6 +1175,7 @@ mod tests {
             query: format!("tag:{name}"),
             icon: None,
             group: group.map(str::to_string),
+            key: None,
         };
         let ordered = order_entries_by_group(vec![
             mk("Inbox", None),

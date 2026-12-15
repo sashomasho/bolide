@@ -185,9 +185,64 @@ actions!(
 
 /// Whether a help row matches the filter: every word of it appears in the
 /// row's keys, description or section title (any case), as in notmuch-tauri.
-pub fn help_entry_matches(filter: &str, section: &str, entry: &HelpEntry) -> bool {
-    let hay = format!("{} {} {}", entry.keys, entry.description, section).to_lowercase();
+pub fn help_entry_matches(filter: &str, section: &str, keys: &str, description: &str) -> bool {
+    let hay = format!("{keys} {description} {section}").to_lowercase();
     filter.to_lowercase().split_whitespace().all(|w| hay.contains(w))
+}
+
+/// Opens the saved search `query` (bound to the search's `key`).
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = keymap, no_json)]
+pub struct OpenSavedSearch {
+    pub query: String,
+}
+
+/// A saved search's shortcut, as bound.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SearchKey {
+    /// Normalized key sequence (`KeyBinding::load` syntax).
+    pub key: String,
+    pub name: String,
+    pub query: String,
+}
+
+/// The saved searches' shortcuts that can be bound, and problems with the
+/// others: an invalid key, one two searches share, or one clashing with a
+/// key in `taken` (the same keys, or one starting the other, as `g` and
+/// `g i`, which would leave the longer one waiting on a timeout).
+pub fn saved_search_keys(
+    config: &AppConfig,
+    taken: &[(String, String)],
+) -> (Vec<SearchKey>, Vec<String>) {
+    let clash = |a: &str, b: &str| a == b || b.starts_with(&format!("{a} ")) || a.starts_with(&format!("{b} "));
+    let mut keys: Vec<SearchKey> = Vec::new();
+    let mut errors = Vec::new();
+    for s in &config.searches {
+        let Some(raw) = s.key.as_deref() else {
+            continue;
+        };
+        let key = match normalize_key_sequence(raw) {
+            Ok(k) => k,
+            Err(e) => {
+                errors.push(format!("searches \"{}\" key `{raw}`: {e}", s.name));
+                continue;
+            }
+        };
+        if let Some(other) = keys.iter().find(|k| clash(&k.key, &key)) {
+            errors.push(format!(
+                "searches \"{}\" key `{raw}` clashes with the key of \"{}\"",
+                s.name, other.name
+            ));
+        } else if let Some((_, action)) = taken.iter().find(|(k, _)| clash(k, &key)) {
+            errors.push(format!(
+                "searches \"{}\" key `{raw}` clashes with `{action}`",
+                s.name
+            ));
+        } else {
+            keys.push(SearchKey { key, name: s.name.clone(), query: s.query.clone() });
+        }
+    }
+    (keys, errors)
 }
 
 pub struct HelpEntry {
@@ -553,6 +608,8 @@ pub fn bind_keys_with_config(cx: &mut App, config: &AppConfig) -> Vec<String> {
     let specs = configurable_specs();
     let mut errors = Vec::new();
     let mut bindings = Vec::new();
+    // Keys of the configurable actions, for saved-search key clashes.
+    let mut taken: Vec<(String, String)> = Vec::new();
 
     // Check for unknown action names in `[keys.<scope>]` so typos are reported.
     let known: HashSet<(&str, &str)> = specs.iter().map(|s| (s.scope, s.name)).collect();
@@ -588,6 +645,7 @@ pub fn bind_keys_with_config(cx: &mut App, config: &AppConfig) -> Vec<String> {
         };
 
         for key in keys {
+            taken.push((key.clone(), format!("[keys.{}] {}", spec.scope, spec.name)));
             for &context in spec.contexts {
                 let predicate = context.map(|ctx| {
                     Rc::new(
@@ -619,6 +677,26 @@ pub fn bind_keys_with_config(cx: &mut App, config: &AppConfig) -> Vec<String> {
         bindings.push(KeyBinding::new("g shift-t", PrevTab, Some("ThreadList")));
         bindings.push(KeyBinding::new("g shift-t", PrevTab, Some("ThreadView")));
         bindings.push(KeyBinding::new("g shift-t", PrevTab, Some("ComposeNormal")));
+    }
+
+    // Saved-search keys, in the panes (not while typing in a text field).
+    for (key, action) in [("g t", "next-tab"), ("g shift-t", "prev-tab")] {
+        taken.push((key.to_string(), format!("[keys.global] {action}")));
+    }
+    let (search_keys, search_errors) = saved_search_keys(config, &taken);
+    errors.extend(search_errors);
+    for sk in search_keys {
+        for ctx in ["ThreadList", "ThreadView", "Sidebar", "ComposeNormal"] {
+            let predicate = KeyBindingContextPredicate::parse(ctx).map(Rc::new).ok();
+            let action = Box::new(OpenSavedSearch { query: sk.query.clone() });
+            match KeyBinding::load(&sk.key, action, predicate, false, None, cx) {
+                Ok(binding) => bindings.push(binding),
+                Err(err) => {
+                    errors.push(format!("searches \"{}\" key `{}`: {err}", sk.name, sk.key));
+                    break;
+                }
+            }
+        }
     }
 
     // Fixed modal, query-bar, and selection bindings (always active).
@@ -765,13 +843,44 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn saved_search_keys_skip_invalid_shared_and_taken_keys() {
+        use crate::config::SavedSearch;
+        let search = |name: &str, key: &str| SavedSearch {
+            name: name.to_string(),
+            query: format!("tag:{name}"),
+            icon: None,
+            group: None,
+            key: Some(key.to_string()),
+        };
+        let mut config = AppConfig::default();
+        config.searches = vec![
+            search("inbox", "g i"),
+            search("todo", "g i"),
+            search("top", "g"),
+            search("spam", "g g"),
+            search("work", "g w"),
+            search("sent", "G s"),
+        ];
+        let taken = vec![("g g".to_string(), "[keys.list] top".to_string())];
+        let (keys, errors) = saved_search_keys(&config, &taken);
+        let bound: Vec<(&str, &str)> =
+            keys.iter().map(|k| (k.key.as_str(), k.name.as_str())).collect();
+        assert_eq!(bound, vec![("g i", "inbox"), ("g w", "work"), ("shift-g s", "sent")]);
+        assert_eq!(errors.len(), 3, "{errors:?}");
+        assert!(errors[0].contains("\"todo\"") && errors[0].contains("\"inbox\""));
+        assert!(errors[1].contains("\"top\""));
+        assert!(errors[2].contains("\"spam\"") && errors[2].contains("[keys.list] top"));
+    }
+
+    #[::core::prelude::v1::test]
     fn help_filter_needs_every_word_somewhere_in_the_row() {
         let e = HelpEntry { keys: "S", description: "Mark spam / not spam (+spam -inbox)" };
-        assert!(help_entry_matches("", "Thread List", &e));
-        assert!(help_entry_matches("SPAM", "Thread List", &e));
-        assert!(help_entry_matches("spam list", "Thread List", &e), "section title counts");
-        assert!(help_entry_matches("s", "Thread List", &e), "keys count");
-        assert!(!help_entry_matches("spam compose", "Thread List", &e));
+        let m = |f: &str| help_entry_matches(f, "Thread List", e.keys, e.description);
+        assert!(m(""));
+        assert!(m("SPAM"));
+        assert!(m("spam list"), "section title counts");
+        assert!(m("s"), "keys count");
+        assert!(!m("spam compose"));
     }
 
     #[::core::prelude::v1::test]

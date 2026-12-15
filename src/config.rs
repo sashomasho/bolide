@@ -95,6 +95,9 @@ pub struct SavedSearch {
     pub icon: Option<String>,
     /// Optional collapsible sidebar group name.
     pub group: Option<String>,
+    /// Optional key (sequence) opening it from anywhere, e.g. `"g i"`. Only
+    /// set in config.toml by hand; editing the search keeps it.
+    pub key: Option<String>,
 }
 
 /// Custom tag pill color from `[tag-colors]`.
@@ -266,24 +269,28 @@ impl AppConfig {
                 query: "tag:inbox".to_string(),
                 icon: Some("inbox".to_string()),
                 group: None,
+                key: None,
             },
             SavedSearch {
                 name: "Unread".to_string(),
                 query: "tag:unread".to_string(),
                 icon: Some("mail".to_string()),
                 group: None,
+                key: None,
             },
             SavedSearch {
                 name: "Flagged".to_string(),
                 query: "tag:flagged".to_string(),
                 icon: Some("star".to_string()),
                 group: None,
+                key: None,
             },
             SavedSearch {
                 name: "All Mail".to_string(),
                 query: "*".to_string(),
                 icon: Some("mails".to_string()),
                 group: None,
+                key: None,
             },
         ]
     }
@@ -773,11 +780,18 @@ fn parse_searches(val: &toml::Value, cfg: &mut AppConfig) {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
+        let key = t
+            .get("key")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         cfg.searches.push(SavedSearch {
             name: name.to_string(),
             query: query.to_string(),
             icon,
             group,
+            key,
         });
     }
 }
@@ -1147,6 +1161,7 @@ pub fn upsert_saved_search_on_disk(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string),
+        key: entry.key.clone(),
     };
 
     edit_config_file(path, |doc| {
@@ -1303,6 +1318,9 @@ fn saved_search_to_table(s: &SavedSearch) -> toml_edit::Table {
     }
     if let Some(group) = &s.group {
         t["group"] = toml_edit::value(group.as_str());
+    }
+    if let Some(key) = &s.key {
+        t["key"] = toml_edit::value(key.as_str());
     }
     t
 }
@@ -1532,6 +1550,7 @@ theme = "dark" # inline comment
 [[searches]]
 name = "Inbox"
 query = "tag:inbox"
+key = "g i"
 "##;
         let mut doc: toml_edit::DocumentMut = initial.parse().unwrap();
         let edited = SavedSearch {
@@ -1539,6 +1558,7 @@ query = "tag:inbox"
             query: "tag:inbox and not tag:muted".to_string(),
             icon: Some("inbox".to_string()),
             group: Some("Primary".to_string()),
+            key: Some("g i".to_string()),
         };
         apply_upsert_search(&mut doc, Some("Inbox"), &edited, &[]).unwrap();
         let added = SavedSearch {
@@ -1546,6 +1566,7 @@ query = "tag:inbox"
             query: "tag:alerts".to_string(),
             icon: Some("bell".to_string()),
             group: Some("Work".to_string()),
+            key: Some("g a".to_string()),
         };
         apply_upsert_search(&mut doc, None, &added, &[]).unwrap();
 

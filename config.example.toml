@@ -14,10 +14,16 @@
 # as well as common Material Symbols aliases (e.g. "bug_report", "work",
 # "notifications", "delete").
 #
+# `key` (optional) opens the search from the list, a thread, the sidebar or a
+# compose tab's normal mode, e.g. "g i" (a sequence) or "C-1". A key two
+# searches share, or one clashing with another shortcut (including "g" against
+# "g g"), is skipped with a warning. Saved-search keys show in the help (?).
+#
 # [[searches]]
 # name = "Inbox"
 # query = "tag:inbox"
 # icon = "inbox"
+# key = "g i"
 #
 # [[searches]]
 # name = "Unread"
