@@ -200,6 +200,20 @@ struct RenderedTile {
     generation: u64,
 }
 
+/// Timings of the last layout and tile drawing, for the perf stats.
+#[derive(Copy, Clone, Default)]
+pub struct RenderStats {
+    /// Last full layout (style, layout, table rescue).
+    pub layout_ms: Option<f32>,
+    /// Last batch of tiles: recording (UI thread) and rasterizing (background).
+    pub record_ms: f32,
+    pub raster_ms: Option<f32>,
+    pub drawn: usize,
+    /// Tiles held now, and in the whole document.
+    pub kept: usize,
+    pub total: u32,
+}
+
 /// Geometry of the laid-out auto-height document, in physical px.
 #[derive(Copy, Clone, PartialEq)]
 struct TileGeometry {
@@ -279,6 +293,7 @@ pub struct BlitzMailView {
     wanted: Rc<Cell<(u32, u32)>>,
     /// `AutoHeight`: tiles being rasterized on a background thread.
     raster_job: Option<Task<()>>,
+    stats: RenderStats,
 }
 
 /// Events emitted by `BlitzMailView` to parent views (e.g. `ThreadView`).
@@ -378,6 +393,7 @@ impl BlitzMailView {
             visible: Rc::new(Cell::new((0.0, 1000.0))),
             wanted: Rc::new(Cell::new((0, 0))),
             raster_job: None,
+            stats: RenderStats::default(),
         }
     }
 
@@ -527,6 +543,14 @@ impl BlitzMailView {
             }
         }
         Some(y_css * self.zoom.max(0.1))
+    }
+
+    pub fn stats(&self) -> RenderStats {
+        RenderStats {
+            kept: self.tiles.len(),
+            total: self.geometry.map_or(1, |g| g.count()),
+            ..self.stats
+        }
     }
 
     /// Release GPU textures held by this view (e.g. when collapsing a message card).
@@ -696,10 +720,13 @@ impl BlitzMailView {
 
     /// `FillViewport`: draw the viewport on this thread.
     fn render_viewport_tile(&mut self, phys_w: u32, phys_h: u32, total_scale: f32) -> Option<RenderedTile> {
+        let t0 = Instant::now();
         let mut scene = anyrender::recording::Scene::new();
         blitz_paint::paint_scene(&mut scene, &mut self.doc, total_scale as f64, phys_w, phys_h, 0, 0);
         let mut renderer = self.renderer.lock().unwrap_or_else(|e| e.into_inner());
         let pixels = rasterize(&mut renderer, &scene, phys_w, phys_h)?;
+        self.stats.raster_ms = Some(t0.elapsed().as_secs_f32() * 1000.0);
+        self.stats.drawn = 1;
         Some(RenderedTile {
             image: Arc::new(RenderImage::new(smallvec![Frame::new(pixels)])),
             width_px: phys_w,
@@ -747,6 +774,7 @@ impl BlitzMailView {
         }
 
         let _guard = self.rt.enter();
+        let t0 = Instant::now();
         let jobs: Vec<(u32, u32, anyrender::recording::Scene)> = todo
             .into_iter()
             .map(|ix| {
@@ -770,6 +798,7 @@ impl BlitzMailView {
             .collect();
         // Back to the top so hit-testing coordinates match the un-scrolled card.
         self.doc.set_viewport_scroll(DomPoint { x: 0.0, y: 0.0 });
+        let record_ms = t0.elapsed().as_secs_f32() * 1000.0;
 
         let renderer = self.renderer.clone();
         let phys_w = geom.phys_w;
@@ -778,15 +807,22 @@ impl BlitzMailView {
                 .background_executor()
                 .spawn(async move {
                     let mut renderer = renderer.lock().unwrap_or_else(|e| e.into_inner());
-                    jobs.into_iter()
+                    let t0 = Instant::now();
+                    let drawn = jobs
+                        .into_iter()
                         .filter_map(|(ix, h, scene)| {
                             Some((ix, h, rasterize(&mut renderer, &scene, phys_w, h)?))
                         })
-                        .collect::<Vec<_>>()
+                        .collect::<Vec<_>>();
+                    (drawn, t0.elapsed().as_secs_f32() * 1000.0)
                 })
                 .await;
+            let (drawn, raster_ms) = drawn;
             let _ = this.update(cx, |this, cx| {
                 this.raster_job = None;
+                this.stats.record_ms = record_ms;
+                this.stats.raster_ms = Some(raster_ms);
+                this.stats.drawn = drawn.len();
                 // Drawn for an older width or scale: useless.
                 if this.geometry.is_some_and(|g| g.phys_w == phys_w) {
                     for (ix, h, pixels) in drawn {
@@ -864,6 +900,7 @@ impl BlitzMailView {
         }
 
         let now = self.now_timestamp();
+        let layout_t0 = Instant::now();
         self.doc.resolve_frame(now);
         // Work around blitz-dom 0.3.0-beta.7 silently dropping non-`table-cell` /
         // non-`table-row` children inside tables (common in Alertmanager, Mailgun,
@@ -884,6 +921,7 @@ impl BlitzMailView {
         // don't re-rasterize unchanged tiles on the CPU.
         self.doc.clear_changes();
 
+        self.stats.layout_ms = Some(layout_t0.elapsed().as_secs_f32() * 1000.0);
         self.generation += 1;
         let mut height_changed = false;
         match self.sizing {

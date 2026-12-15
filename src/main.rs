@@ -9,6 +9,7 @@ mod config;
 mod dates;
 mod editor;
 mod menu;
+mod perf;
 mod event_card;
 mod find;
 mod html2text;
@@ -49,7 +50,7 @@ use keymap::{
     ComposeNew, ConfirmOverlay, DismissOverlay, FocusSidebar, HELP_SECTIONS, MenuDown, MenuSelect,
     MenuUp, NewSearchTab, NextTab, PrevTab, Quit, SaveCurrentSearch, SelectTab1, SelectTab2,
     SelectTab3, SelectTab4, SelectTab5, SelectTab6, SelectTab7, SelectTab8, SelectTab9, ToggleHelp,
-    ToggleSidebar, UndoTag, ZoomIn, ZoomOut, ZoomReset,
+    ToggleSidebar, TogglePerf, UndoTag, ZoomIn, ZoomOut, ZoomReset,
 };
 use mail::{ParsedEmail, load_email, sample_email};
 use menu::{MenuItem, MenuRequest, MenuRun};
@@ -1862,12 +1863,15 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<TabKind> {
+        let t0 = std::time::Instant::now();
         let detail = notmuch_db::load_thread_messages(thread_id)?;
+        let load_ms = perf::ms_since(t0);
         let had_unread = detail.messages.iter().any(|m| m.unread);
         let subject = detail.subject.clone();
         let allow_remote = self.allow_remote_images;
         let use_tv = self.default_use_textview;
         let view = cx.new(|cx| ThreadView::new(detail, allow_remote, use_tv, window, cx));
+        view.update(cx, |v, _| v.load_ms = Some(load_ms));
         if had_unread {
             self.mark_thread_read_silently(thread_id.to_string(), cx);
         }
@@ -2392,6 +2396,18 @@ impl AppView {
                 self.show_toast(format!("Could not reorder searches: {err:#}"), true, cx);
             }
         }
+    }
+
+    fn toggle_perf(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let show = !perf::shown(cx);
+        cx.update_global::<AppConfig, _>(|c, _| c.show_perf = show);
+        let path = AppConfig::global(cx).path.clone();
+        if let Err(err) = config::set_display_bool_on_disk(&path, "show-perf", show) {
+            self.show_toast(format!("Could not save show-perf: {err:#}"), true, cx);
+        } else {
+            self.config_stamp = config_file_stamp(&path);
+        }
+        window.refresh();
     }
 
     fn persist_display_width(&mut self, key: &str, width_px: u32, cx: &mut Context<Self>) {
@@ -5407,6 +5423,7 @@ fn format_tag_label(add: &[String], remove: &[String]) -> String {
 
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        perf::on_frame(window, cx);
         let bg = cx.theme().background;
         let fg = cx.theme().foreground;
         let danger = cx.theme().danger;
@@ -5526,6 +5543,7 @@ impl Render for AppView {
             .on_action(cx.listener(|this, _: &SelectTab7, window, cx| this.select_tab(6, window, cx)))
             .on_action(cx.listener(|this, _: &SelectTab8, window, cx| this.select_tab(7, window, cx)))
             .on_action(cx.listener(|this, _: &SelectTab9, window, cx| this.select_tab(8, window, cx)))
+            .on_action(cx.listener(|this, _: &TogglePerf, window, cx| this.toggle_perf(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleHelp, window, cx| {
                 if this.help_open {
                     this.close_help(window, cx);

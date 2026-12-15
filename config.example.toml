@@ -98,6 +98,10 @@
 # notch moves (visible height)^(2/3) px); raise or lower to taste.
 # scroll-speed = 1.0    # 0.25 - 5.0
 
+# Performance stats in the status bars: frame meter (fps, slowest frame,
+# frames over 25 ms) and search / thread / HTML timings. P toggles it.
+# show-perf = false
+
 # Clock for times of day: "24h", "12h", or "locale" (default: 12h for en_US,
 # en_CA, en_AU, en_NZ, en_PH and en_IN in LC_ALL / LC_TIME / LANG, else 24h).
 # time-format = "locale"

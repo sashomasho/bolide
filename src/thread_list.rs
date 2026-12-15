@@ -10,6 +10,7 @@
 //! - `EventEmitter<OpenThreadEvent>` to decouple the list from the message viewer
 
 use crate::dates;
+use crate::perf;
 use crate::wheel;
 use crate::menu::{self, MenuItem, MenuRequest, MenuRun};
 use crate::config::{
@@ -134,8 +135,9 @@ struct ColumnDrag {
 
 #[derive(Clone, Debug)]
 enum SearchStatus {
-    Searching { loaded: usize },
-    Done { count: usize, elapsed_ms: f64 },
+    /// `first_ms`: when the first batch arrived (for the perf stats).
+    Searching { loaded: usize, first_ms: Option<f32> },
+    Done { count: usize, elapsed_ms: f64, first_ms: Option<f32>, total_ms: f32 },
     Error(String),
 }
 
@@ -244,7 +246,7 @@ impl ThreadListView {
             all_tags: Vec::new(),
             query_edited: false,
             complete_sel: 0,
-            status: SearchStatus::Searching { loaded: 0 },
+            status: SearchStatus::Searching { loaded: 0, first_ms: None },
             active_drag: None,
         };
 
@@ -293,7 +295,8 @@ impl ThreadListView {
         self.syncing = false;
         self.pending_sync_rev = None;
         self.sync_task = None;
-        self.status = SearchStatus::Searching { loaded: 0 };
+        self.status = SearchStatus::Searching { loaded: 0, first_ms: None };
+        let t0 = std::time::Instant::now();
 
         let mut rx = spawn_search(query, generation, self.search_generation.clone());
 
@@ -309,8 +312,13 @@ impl ThreadListView {
                                 threads,
                             } if g == current => {
                                 this.threads.extend(threads);
+                                let first_ms = match this.status {
+                                    SearchStatus::Searching { first_ms: Some(ms), .. } => ms,
+                                    _ => perf::ms_since(t0),
+                                };
                                 this.status = SearchStatus::Searching {
                                     loaded: this.threads.len(),
+                                    first_ms: Some(first_ms),
                                 };
                                 cx.notify();
                                 true
@@ -321,7 +329,16 @@ impl ThreadListView {
                                 elapsed_ms,
                                 revision,
                             } if g == current => {
-                                this.status = SearchStatus::Done { count, elapsed_ms };
+                                let first_ms = match this.status {
+                                    SearchStatus::Searching { first_ms, .. } => first_ms,
+                                    _ => None,
+                                };
+                                this.status = SearchStatus::Done {
+                                    count,
+                                    elapsed_ms,
+                                    first_ms,
+                                    total_ms: perf::ms_since(t0),
+                                };
                                 this.seen_rev = Some(revision);
                                 if preserve_selection {
                                     if !this.marked.is_empty() {
@@ -1907,20 +1924,38 @@ impl ThreadListView {
         let theme = cx.theme();
         let zoom_pct = AppZoom::percent(cx);
         let stale_count = self.stale_threads.len();
+        let show_perf = perf::shown(cx);
+        let first_page = |first_ms: &Option<f32>| match first_ms {
+            Some(ms) if show_perf => format!(" · first page {ms:.0} ms"),
+            _ => String::new(),
+        };
         let (status_text, is_error) = match &self.status {
-            SearchStatus::Searching { loaded } => {
-                (format!("Searching `{}`… ({loaded} loaded)", self.active_query), false)
-            }
-            SearchStatus::Done { count, elapsed_ms } => {
+            SearchStatus::Searching { loaded, first_ms } => (
+                format!(
+                    "Searching `{}`… ({loaded} loaded){}",
+                    self.active_query,
+                    first_page(first_ms)
+                ),
+                false,
+            ),
+            SearchStatus::Done { count, elapsed_ms, first_ms, total_ms } => {
                 let active_count = count.saturating_sub(stale_count);
                 let stale_suffix = if stale_count > 0 {
                     format!(" · {stale_count} no longer match ($ to drop)")
                 } else {
                     String::new()
                 };
+                let timing = if show_perf {
+                    format!(
+                        "{} · all {total_ms:.0} ms (backend {elapsed_ms:.0})",
+                        first_page(first_ms)
+                    )
+                } else {
+                    format!(" ({elapsed_ms:.0} ms)")
+                };
                 (
                     format!(
-                        "{active_count} thread{} for `{}`{stale_suffix} ({elapsed_ms:.0} ms)",
+                        "{active_count} thread{} for `{}`{stale_suffix}{timing}",
                         if active_count == 1 { "" } else { "s" },
                         self.active_query
                     ),
@@ -1992,6 +2027,7 @@ impl ThreadListView {
                     .items_center()
                     .gap_3()
                     .flex_shrink_0()
+                    .children(perf::meter_element(cx))
                     .when(zoom_pct != 100, |el| {
                         el.child(
                             div()

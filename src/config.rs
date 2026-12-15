@@ -175,6 +175,8 @@ pub struct AppConfig {
     /// Mouse-wheel speed in the message view and thread list (`[display] scroll-speed`,
     /// `0.25..=5.0`, default 1.0 = WebKitGTK's step).
     pub scroll_speed: f32,
+    /// Performance stats in the status bars (`[display] show-perf`, toggled with `P`).
+    pub show_perf: bool,
     /// Tags hidden from pill strips (defaults to `DEFAULT_HIDDEN_TAGS`; `[]` shows all).
     pub hidden_tags: HashSet<String>,
     /// Fixed-width status icon slots before tags (`[display] status-icons`).
@@ -222,6 +224,7 @@ impl Default for AppConfig {
             relative_hours: DEFAULT_RELATIVE_HOURS,
             time_format: TimeFormat::Locale,
             scroll_speed: 1.0,
+            show_perf: false,
             hidden_tags: DEFAULT_HIDDEN_TAGS
                 .iter()
                 .map(|s| (*s).to_string())
@@ -889,6 +892,10 @@ fn parse_display(val: &toml::Value, cfg: &mut AppConfig) {
                     "`[display] date-width` must be an integer between 48 and 200".to_string(),
                 ),
             },
+            "show-perf" => match v.as_bool() {
+                Some(b) => cfg.show_perf = b,
+                None => cfg.errors.push("`[display] show-perf` must be true or false".to_string()),
+            },
             "scroll-speed" => match v.as_float().or_else(|| v.as_integer().map(|n| n as f64)) {
                 Some(f) if (0.25..=5.0).contains(&f) => cfg.scroll_speed = f as f32,
                 _ => cfg.errors.push(
@@ -1172,6 +1179,19 @@ pub fn reorder_saved_searches_on_disk(
 
 /// Update an integer setting inside `[display]` in `config.toml` (creating
 /// `[display]` if needed) while preserving all comments and other sections.
+pub fn set_display_bool_on_disk(path: &Path, key: &str, value: bool) -> Result<()> {
+    edit_config_file(path, |doc| {
+        if !doc.contains_key("display") {
+            doc["display"] = toml_edit::Item::Table(toml_edit::Table::new());
+        }
+        let table = doc["display"]
+            .as_table_mut()
+            .ok_or_else(|| anyhow!("`[display]` in config.toml is not a table"))?;
+        table[key] = toml_edit::value(value);
+        Ok(())
+    })
+}
+
 pub fn set_display_u32_on_disk(path: &Path, key: &str, value: u32) -> Result<()> {
     edit_config_file(path, |doc| apply_set_display_u32(doc, key, value))
 }

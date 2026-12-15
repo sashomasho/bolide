@@ -16,6 +16,7 @@ use crate::blitz_view::{BlitzMailView, BlitzSizing, BlitzViewEvent};
 use crate::compose::ComposeStart;
 use crate::config::AppConfig;
 use crate::dates;
+use crate::perf;
 use jiff::Zoned;
 use crate::find::{count_matches_in_text, find_matches_in_text, highlight_html_matches};
 use crate::icons::lucide_icon;
@@ -131,6 +132,8 @@ struct LoadedMessage {
     events: Vec<EventEntry>,
     /// Keeps height-change observers alive for the lifetime of this loaded card.
     _subscriptions: Vec<Subscription>,
+    /// Reading and parsing the message file (perf stats).
+    parse_ms: f32,
 }
 
 impl LoadedMessage {
@@ -233,6 +236,8 @@ pub struct ThreadView {
     /// While a context-menu item runs: the messages it acts on (the one
     /// right-clicked, or the marked ones), instead of `target_messages`' choice.
     menu_targets: Option<Vec<String>>,
+    /// How long notmuch took to load the thread (set by the opener; perf stats).
+    pub load_ms: Option<f32>,
 }
 
 impl EventEmitter<ThreadViewEvent> for ThreadView {}
@@ -346,6 +351,7 @@ impl ThreadView {
             sync_task: None,
             _clock: dates::spawn_minute_tick(cx),
             menu_targets: None,
+            load_ms: None,
         }
     }
 
@@ -371,8 +377,10 @@ impl ThreadView {
         slot.headers_panel = None;
         let msg_id = slot.meta.id.clone();
         let mut parsed_cc: Option<String> = None;
+        let t0 = std::time::Instant::now();
         let result = load_email(&slot.meta.path)
             .map(|email| {
+                let parse_ms = perf::ms_since(t0);
                 if slot.meta.cc.is_empty() && !email.cc.is_empty() {
                     parsed_cc = Some(email.cc.clone());
                 }
@@ -452,6 +460,7 @@ impl ThreadView {
                     headers: email.headers,
                     events,
                     _subscriptions: subscriptions,
+                    parse_ms,
                 }
             })
             .map_err(|err| format!("Failed to load {}: {err:#}", slot.meta.path.display()));
@@ -3289,6 +3298,35 @@ impl ThreadView {
             .into_any_element()
     }
 
+    /// Perf stats: thread load, and the focused message's parse and HTML
+    /// layout / tile drawing times.
+    fn perf_text(&self, cx: &App) -> Option<String> {
+        if !perf::shown(cx) {
+            return None;
+        }
+        let mut parts = Vec::new();
+        if let Some(ms) = self.load_ms {
+            parts.push(format!("thread {ms:.0} ms"));
+        }
+        let slot = self.messages.get(self.focused_index);
+        if let Some(Some(Ok(loaded))) = slot.map(|s| &s.loaded) {
+            parts.push(format!("parse {:.1} ms", loaded.parse_ms));
+            if let Some(blitz) = loaded.blitz.as_ref().filter(|_| !loaded.show_text) {
+                let s = blitz.read(cx).stats();
+                if let Some(ms) = s.layout_ms {
+                    parts.push(format!("layout {ms:.0} ms"));
+                }
+                if let Some(ms) = s.raster_ms {
+                    parts.push(format!(
+                        "tiles {} in {ms:.0} ms (record {:.1}) · {}/{} kept",
+                        s.drawn, s.record_ms, s.kept, s.total
+                    ));
+                }
+            }
+        }
+        (!parts.is_empty()).then(|| parts.join(" · "))
+    }
+
     fn render_status_bar(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let zoom_pct = AppZoom::percent(cx);
@@ -3332,7 +3370,8 @@ impl ThreadView {
                                 .text_color(theme.primary)
                                 .child(badge),
                         )
-                    }),
+                    })
+                    .when_some(self.perf_text(cx), |el, text| el.child("·").child(text)),
             )
             .child(
                 div()
@@ -3340,6 +3379,7 @@ impl ThreadView {
                     .flex_row()
                     .items_center()
                     .gap_3()
+                    .children(perf::meter_element(cx))
                     .when(zoom_pct != 100, |el| {
                         el.child(
                             div()

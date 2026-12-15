@@ -49,6 +49,7 @@ actions!(
         SelectTab9,
         FocusSidebar,
         ToggleSidebar,
+        TogglePerf,
         SaveCurrentSearch,
         ComposeNew,
     ]
@@ -248,6 +249,7 @@ pub const HELP_SECTIONS: &[HelpSection] = &[
         entries: &[
             HelpEntry { keys: "s", description: "Focus saved-searches sidebar" },
             HelpEntry { keys: "B", description: "Toggle full sidebar / narrow icon rail" },
+            HelpEntry { keys: "P", description: "Show / hide performance stats in the status bar" },
             HelpEntry { keys: "W", description: "Save current search query to sidebar" },
             HelpEntry { keys: "j / k / ↑ / ↓", description: "Move cursor in sidebar" },
             HelpEntry { keys: "Enter / Space", description: "Open search or toggle group" },
@@ -442,6 +444,7 @@ fn configurable_specs() -> Vec<BindSpec> {
         spec!("global", "undo", LIST_AND_THREAD, &["u"], UndoTag),
         spec!("global", "focus-sidebar", LIST_AND_THREAD, &["s"], FocusSidebar),
         spec!("global", "toggle-sidebar", ALL_PANES, &["shift-b"], ToggleSidebar),
+        spec!("global", "toggle-perf", ALL_PANES, &["shift-p"], TogglePerf),
         spec!("global", "save-search", LIST, &["shift-w"], SaveCurrentSearch),
         spec!("global", "compose", ALL_PANES, &["m"], ComposeNew),
         // Sidebar (`[keys.sidebar]`)
