@@ -5,7 +5,7 @@ use crate::config::{AppConfig, SavedSearch};
 use crate::icons::{effective_search_icon, lucide_icon};
 use crate::keymap::{
     SidebarDelete, SidebarDown, SidebarEdit, SidebarEscape, SidebarMoveDown, SidebarMoveUp,
-    SidebarNew, SidebarOpen, SidebarOpenNewTab, SidebarUp,
+    SidebarNew, SidebarOpen, SidebarOpenNewTab, SidebarUp, ToggleHelp,
 };
 use crate::notmuch_db;
 use gpui_kit::component::{ActiveTheme, tooltip::Tooltip};
@@ -653,7 +653,7 @@ impl SidebarView {
             .child(
                 div()
                     .id("sidebar-rail-add")
-                    .my_2()
+                    .mt_2()
                     .w_8()
                     .h_8()
                     .rounded_md()
@@ -669,7 +669,34 @@ impl SidebarView {
                     }))
                     .child(lucide_icon("plus").size_4()),
             )
+            .child(
+                div()
+                    .id("sidebar-rail-help")
+                    .mt_1()
+                    .mb_2()
+                    .w_8()
+                    .h_8()
+                    .rounded_md()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .text_color(muted_fg)
+                    .hover(move |s| s.bg(hover_bg).text_color(fg))
+                    .tooltip(help_tooltip)
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleHelp), cx))
+                    .child(lucide_icon("circle-question-mark").size_4()),
+            )
     }
+}
+
+/// "Keys and commands (?)", with the configured key.
+fn help_tooltip(window: &mut Window, cx: &mut App) -> AnyView {
+    let text = match crate::menu::shortcut(window, &ToggleHelp, None) {
+        Some(key) => format!("Keys and commands ({key})"),
+        None => "Keys and commands".to_string(),
+    };
+    Tooltip::new(text).build(window, cx)
 }
 
 impl Render for SidebarView {
@@ -1095,14 +1122,41 @@ impl Render for SidebarView {
             .child(list)
             .child(
                 div()
-                    .px_3()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
                     .py_1()
                     .border_t_1()
                     .border_color(border)
                     .text_xs()
                     .text_color(muted_fg)
-                    .truncate()
-                    .child("s focus · B rail · a/e/D edit"),
+                    .child(
+                        div()
+                            .id("sidebar-help-btn")
+                            .flex_shrink_0()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(hover_bg).text_color(fg))
+                            .tooltip(help_tooltip)
+                            .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleHelp), cx))
+                            .child(lucide_icon("circle-question-mark").size_4())
+                            .child("Help"),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .truncate()
+                            .child("s focus · B rail · a/e/D edit"),
+                    ),
             )
     }
 }
