@@ -10,6 +10,7 @@
 //! relative labels stay fresh.
 
 use gpui_kit::{Context, Task};
+use jiff::civil::DateTime;
 use jiff::{Timestamp, Zoned};
 use std::time::Duration;
 
@@ -73,8 +74,7 @@ pub fn format_compact(
         };
     }
     if same_day {
-        let fmt = if time_format.is_12h() { "%I:%M %p" } else { "%H:%M" };
-        return zdt.strftime(fmt).to_string();
+        return time_of_day(zdt.datetime(), time_format);
     }
     let days = zdt
         .date()
@@ -90,6 +90,12 @@ pub fn format_compact(
     } else {
         zdt.strftime("%b %-d, %Y").to_string()
     }
+}
+
+/// A time of day ("15:30" / "03:30 PM"), per `[display] time-format`.
+pub fn time_of_day(dt: DateTime, time_format: TimeFormat) -> String {
+    let fmt = if time_format.is_12h() { "%I:%M %p" } else { "%H:%M" };
+    dt.strftime(fmt).to_string()
 }
 
 /// Re-render the view at the start of every minute while it lives.

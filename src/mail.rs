@@ -1,4 +1,5 @@
 use crate::attachments::{AttachmentMeta, safe_name};
+use crate::calendar::{self, CalendarEvent};
 use crate::html2text::{self, Converted, Piece};
 use anyhow::{Context, Result, bail};
 use base64::Engine;
@@ -28,6 +29,8 @@ pub struct ParsedEmail {
     pub plain_text: String,
     /// Downloadable/openable MIME attachments (excluding `cid:` inline images and signatures).
     pub attachments: Vec<AttachmentMeta>,
+    /// Calendar invites among the parts (`calendar.rs`), shown as event cards.
+    pub events: Vec<CalendarEvent>,
 }
 
 /// Load an email from either a single Maildir message file or a Maildir folder.
@@ -185,6 +188,7 @@ pub fn parse_rfc822(raw: &[u8], source_label: String) -> Result<ParsedEmail> {
     };
 
     let attachments = extract_attachments(&message);
+    let events = calendar::events_of(&message);
 
     Ok(ParsedEmail {
         source_label,
@@ -198,6 +202,7 @@ pub fn parse_rfc822(raw: &[u8], source_label: String) -> Result<ParsedEmail> {
         text_html,
         plain_text,
         attachments,
+        events,
     })
 }
 
@@ -378,7 +383,7 @@ fn escape_html(input: &str) -> String {
 /// Format a plain-text email into clean semantic HTML for native GPUI `TextView`:
 /// preserves line breaks, renders `>` reply quotes as `<blockquote>`, and
 /// auto-links `http://` / `https://` URLs.
-fn plain_text_to_rich_html(text: &str) -> String {
+pub(crate) fn plain_text_to_rich_html(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 64);
     let mut in_paragraph = false;
     let mut in_quote = false;
@@ -718,6 +723,7 @@ pub fn sample_email() -> ParsedEmail {
                 .to_string(),
         ),
         attachments: Vec::new(),
+        events: Vec::new(),
     }
 }
 

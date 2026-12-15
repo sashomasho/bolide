@@ -29,7 +29,8 @@ use crate::keymap::{
     ThreadToggleHeaders, ThreadToggleHtml, ThreadToggleMark, ThreadToggleMessage,
     ThreadToggleRecipients, ThreadToggleUnread, ThreadTop, ThreadVisual, UndoTag, ZoomReset,
 };
-use crate::mail::{HeaderField, load_email};
+use crate::event_card::{self, CardActions, EventEntry};
+use crate::mail::{HeaderField, load_email, plain_text_to_rich_html};
 use crate::notmuch_db::{
     DbRevision, TagUpdate, ThreadDetail, ThreadMessageMeta, from_sender_query,
     load_thread_messages_if_changed,
@@ -120,6 +121,8 @@ struct LoadedMessage {
     attachments: Vec<AttachmentMeta>,
     /// All RFC 5322 headers in original order, for the `.` panel.
     headers: Vec<HeaderField>,
+    /// Calendar invites in the message, shown as cards above the body.
+    events: Vec<EventEntry>,
     /// Keeps height-change observers alive for the lifetime of this loaded card.
     _subscriptions: Vec<Subscription>,
 }
@@ -401,6 +404,33 @@ impl ThreadView {
                     entity
                 });
 
+                let events = email
+                    .events
+                    .into_iter()
+                    .map(|event| {
+                        let description = event.description.as_deref().map(|d| {
+                            let id = msg_id.clone();
+                            let html = plain_text_to_rich_html(d);
+                            let state = cx.new(|cx| TextViewState::html(&html, cx));
+                            let last_len = Cell::new(state.read(cx).rendered_text().as_str().len());
+                            subscriptions.push(cx.observe(&state, move |this, state, cx| {
+                                let next_len = state.read(cx).rendered_text().as_str().len();
+                                if next_len != last_len.get() {
+                                    last_len.set(next_len);
+                                    this.remeasure_message(&id, cx);
+                                }
+                            }));
+                            state
+                        });
+                        EventEntry {
+                            event,
+                            show_people: false,
+                            show_description: false,
+                            description,
+                        }
+                    })
+                    .collect();
+
                 let show_text =
                     blitz.is_none() || (text_state.is_some() && default_use_textview);
                 LoadedMessage {
@@ -410,6 +440,7 @@ impl ThreadView {
                     show_text,
                     attachments: email.attachments,
                     headers: email.headers,
+                    events,
                     _subscriptions: subscriptions,
                 }
             })
@@ -1416,6 +1447,23 @@ impl ThreadView {
         if was_collapsed && !self.find_query.is_empty() {
             self.rebuild_find_matches(cx);
         }
+        cx.notify();
+    }
+
+    /// Open or close an event card's attendee list or description.
+    fn toggle_event_part(&mut self, ix: usize, ev_ix: usize, description: bool, cx: &mut Context<Self>) {
+        let Some(Some(Ok(loaded))) = self.messages.get_mut(ix).map(|s| s.loaded.as_mut()) else {
+            return;
+        };
+        let Some(entry) = loaded.events.get_mut(ev_ix) else {
+            return;
+        };
+        if description {
+            entry.show_description = !entry.show_description;
+        } else {
+            entry.show_people = !entry.show_people;
+        }
+        self.list_state.remeasure_items(ix..ix + 1);
         cx.notify();
     }
 
@@ -2459,6 +2507,29 @@ impl ThreadView {
             };
 
             card = card.child(meta_panel);
+
+            if let Some(Ok(loaded)) = &slot.loaded {
+                let now = Zoned::now();
+                for (ev_ix, entry) in loaded.events.iter().enumerate() {
+                    let toggle = |description: bool| {
+                        Box::new(window.listener_for(view, move |this, _, _, cx| {
+                            this.toggle_event_part(ix, ev_ix, description, cx);
+                        })) as Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App)>
+                    };
+                    let actions = CardActions {
+                        toggle_people: toggle(false),
+                        toggle_description: toggle(true),
+                    };
+                    card = card.child(event_card::render(
+                        entry,
+                        ix * 64 + ev_ix,
+                        actions,
+                        &now,
+                        cfg.time_format,
+                        cx,
+                    ));
+                }
+            }
 
             // Records how far the body starts below the card top (see `card_top`
             // canvas above the header), for find-in-thread scrolling.
