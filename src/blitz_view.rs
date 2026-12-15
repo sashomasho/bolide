@@ -1195,15 +1195,20 @@ fn email_ua_stylesheets() -> Vec<UserAgentStylesheet> {
                 table[align="center" i] { margin-left: auto; margin-right: auto; }
                 img[align="left" i]    { float: left; }
                 img[align="right" i]   { float: right; }
+                /* Find in thread, as in notmuch-tauri. inline-block: Blitz
+                   paints an inline element's background only, without the
+                   rounded corners and the ring. */
                 mark.gpui-find {
-                    background-color: #fde047 !important;
-                    color: #111827 !important;
+                    display: inline-block !important;
+                    background-color: #ffe066 !important;
+                    color: #000000 !important;
                     border-radius: 2px;
-                    padding: 0 1px;
+                    box-shadow: 0 0 0 1px #e0b800 !important;
                 }
                 mark.gpui-find-cur {
-                    background-color: #f97316 !important;
-                    color: #ffffff !important;
+                    background-color: #ff9632 !important;
+                    color: #000000 !important;
+                    box-shadow: 0 0 0 2px #e06c00 !important;
                 }
                 "#,
             )

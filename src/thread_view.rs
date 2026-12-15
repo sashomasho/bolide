@@ -3186,14 +3186,14 @@ impl ThreadView {
                         let is_cur = active_local == Some(local_ix);
                         let style = if is_cur {
                             HighlightStyle {
-                                background_color: Some(rgba(0xf97316ff).into()),
-                                color: Some(rgba(0xffffffff).into()),
+                                background_color: Some(rgba(0xff9632ff).into()),
+                                color: Some(rgba(0x000000ff).into()),
                                 ..Default::default()
                             }
                         } else {
                             HighlightStyle {
-                                background_color: Some(rgba(0xfde047ff).into()),
-                                color: Some(rgba(0x111827ff).into()),
+                                background_color: Some(rgba(0xffe066ff).into()),
+                                color: Some(rgba(0x000000ff).into()),
                                 ..Default::default()
                             }
                         };
