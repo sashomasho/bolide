@@ -3413,8 +3413,7 @@ impl ThreadView {
                                 })
                                 .child(format!("{zoom_pct}%")),
                         )
-                    })
-                    .child("j/k scroll · / find · A attach · n/p msg · t/v mark · o/O toggle · a archive · N unread · * flag · l tags · u undo · q back"),
+                    }),
             )
     }
 }

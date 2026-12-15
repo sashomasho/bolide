@@ -1150,13 +1150,16 @@ impl Render for SidebarView {
                             .child(lucide_icon("circle-question-mark").size_4())
                             .child("Help"),
                     )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .truncate()
-                            .child("s focus · B rail · a/e/D edit"),
-                    ),
+                    // Only while the sidebar has focus, as in notmuch-tauri.
+                    .when(focused, |el| {
+                        el.child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .truncate()
+                                .child("Enter open · o new tab · a/e/D edit · J/K move · Esc back"),
+                        )
+                    }),
             )
     }
 }

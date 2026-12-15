@@ -136,7 +136,7 @@ struct ColumnDrag {
 #[derive(Clone, Debug)]
 enum SearchStatus {
     /// `first_ms`: when the first batch arrived (for the perf stats).
-    Searching { loaded: usize, first_ms: Option<f32> },
+    Searching { first_ms: Option<f32> },
     Done { count: usize, elapsed_ms: f64, first_ms: Option<f32>, total_ms: f32 },
     Error(String),
 }
@@ -150,6 +150,9 @@ pub struct ThreadListView {
     /// Thread IDs that no longer match `active_query` after a tag mutation;
     /// kept visible (dimmed) until the next search or refresh (`$` / `r`).
     stale_threads: HashSet<String>,
+    /// Unread threads the shown query matches (the sidebar badge's number).
+    unread_count: Option<u32>,
+    unread_task: Option<Task<()>>,
     /// Thread IDs explicitly marked for bulk actions (`t`, `T`, `v`, Ctrl/Shift+Click).
     marked: HashSet<String>,
     /// While a context-menu item runs: the threads it acts on (the row
@@ -233,6 +236,8 @@ impl ThreadListView {
             active_query: initial_query.clone(),
             threads: Vec::new(),
             stale_threads: HashSet::new(),
+            unread_count: None,
+            unread_task: None,
             marked: HashSet::new(),
             menu_targets: None,
             visual: None,
@@ -249,7 +254,7 @@ impl ThreadListView {
             all_tags: Vec::new(),
             query_edited: false,
             complete_sel: 0,
-            status: SearchStatus::Searching { loaded: 0, first_ms: None },
+            status: SearchStatus::Searching { first_ms: None },
             active_drag: None,
         };
 
@@ -299,7 +304,7 @@ impl ThreadListView {
         self.syncing = false;
         self.pending_sync_rev = None;
         self.sync_task = None;
-        self.status = SearchStatus::Searching { loaded: 0, first_ms: None };
+        self.status = SearchStatus::Searching { first_ms: None };
         let t0 = std::time::Instant::now();
 
         let mut rx = spawn_search(query, generation, self.search_generation.clone());
@@ -321,7 +326,6 @@ impl ThreadListView {
                                     _ => perf::ms_since(t0),
                                 };
                                 this.status = SearchStatus::Searching {
-                                    loaded: this.threads.len(),
                                     first_ms: Some(first_ms),
                                 };
                                 cx.notify();
@@ -344,6 +348,7 @@ impl ThreadListView {
                                     total_ms: perf::ms_since(t0),
                                 };
                                 this.seen_rev = Some(revision);
+                                this.refresh_unread(cx);
                                 if preserve_selection {
                                     if !this.marked.is_empty() {
                                         let present: HashSet<&str> =
@@ -427,6 +432,7 @@ impl ThreadListView {
                         this.seen_rev = Some(changes.revision.clone());
                         if !changes.changed.is_empty() {
                             this.apply_changes(changes, cx);
+                            this.refresh_unread(cx);
                         }
                     }
                     Ok(None) => {
@@ -857,7 +863,27 @@ impl ThreadListView {
 
     /// Update a thread row's tags, unread status, matched count, and stale
     /// (no-longer-matching) state in place after a notmuch mutation.
+    /// Count the shown query's unread threads in the background.
+    fn refresh_unread(&mut self, cx: &mut Context<Self>) {
+        let query = self.active_query.clone();
+        // Replacing the task drops an older count still running.
+        self.unread_task = Some(cx.spawn(async move |this, cx| {
+            let count = cx
+                .background_executor()
+                .spawn(async move { crate::notmuch_db::count_unread_for_queries(&[query]) })
+                .await
+                .into_iter()
+                .next()
+                .flatten();
+            let _ = this.update(cx, |this, cx| {
+                this.unread_count = count;
+                cx.notify();
+            });
+        }));
+    }
+
     pub fn apply_tag_update(&mut self, update: &TagUpdate, cx: &mut Context<Self>) {
+        self.refresh_unread(cx);
         if let Some(row) = self.threads.iter_mut().find(|r| r.id == update.thread_id) {
             row.tags = update.thread_tags.clone();
             row.unread = row.tags.iter().any(|t| t == "unread");
@@ -1934,15 +1960,18 @@ impl ThreadListView {
             Some(ms) if show_perf => format!(" · first page {ms:.0} ms"),
             _ => String::new(),
         };
+        // Like notmuch-tauri: position · unread · marks, then the result count.
+        let searching = matches!(self.status, SearchStatus::Searching { .. });
+        let position = if self.threads.is_empty() {
+            "0".to_string()
+        } else {
+            format!("{}/{}", self.selected_index + 1, self.threads.len())
+        };
+        let unread = self.unread_count.filter(|_| !searching);
         let (status_text, is_error) = match &self.status {
-            SearchStatus::Searching { loaded, first_ms } => (
-                format!(
-                    "Searching `{}`… ({loaded} loaded){}",
-                    self.active_query,
-                    first_page(first_ms)
-                ),
-                false,
-            ),
+            SearchStatus::Searching { first_ms, .. } => {
+                (format!("searching…{}", first_page(first_ms)), false)
+            }
             SearchStatus::Done { count, elapsed_ms, first_ms, total_ms } => {
                 let active_count = count.saturating_sub(stale_count);
                 let stale_suffix = if stale_count > 0 {
@@ -1960,9 +1989,8 @@ impl ThreadListView {
                 };
                 (
                     format!(
-                        "{active_count} thread{} for `{}`{stale_suffix}{timing}",
+                        "{active_count} thread{}{stale_suffix}{timing}",
                         if active_count == 1 { "" } else { "s" },
-                        self.active_query
                     ),
                     false,
                 )
@@ -2002,18 +2030,34 @@ impl ThreadListView {
                     .items_center()
                     .gap_2()
                     .overflow_hidden()
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("{position}{}", if searching { " ⋯" } else { "" })),
+                    )
+                    .when_some(unread, |el, n| {
+                        el.child(div().flex_shrink_0().text_color(theme.muted_foreground).child("·"))
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_color(theme.muted_foreground)
+                                    .child(format!("{n} unread")),
+                            )
+                    })
                     .when_some(mark_badge, |el, badge| {
-                        el.child(
-                            div()
-                                .flex_shrink_0()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.primary)
-                                .child(badge),
-                        )
-                        .child(div().flex_shrink_0().text_color(theme.muted_foreground).child("·"))
+                        el.child(div().flex_shrink_0().text_color(theme.muted_foreground).child("·"))
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.primary)
+                                    .child(badge),
+                            )
                     })
                     .child(
                         div()
+                            .ml_3()
                             .min_w_0()
                             .flex_1()
                             .truncate()
@@ -2047,12 +2091,7 @@ impl ThreadListView {
                                 })
                                 .child(format!("{zoom_pct}%")),
                         )
-                    })
-                    .child(
-                        div()
-                            .text_color(theme.muted_foreground)
-                            .child("/ query · t/v mark · a archive · D del · N unread · * flag · l tags · u undo · ? help"),
-                    ),
+                    }),
             )
     }
 }
