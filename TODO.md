@@ -8,7 +8,7 @@ Features notmuch-tauri (taurid) has that this app does not yet.
   notmuch/GnuPG (a Decrypt button and `d`, `[crypto] auto-decrypt`), and show
   whether signatures verify. Keep the plaintext in memory only, with remote
   content blocked in it.
-- [ ] **Part filters** (`[[part-filter]]`): run a command on attachments of a
+- [x] **Part filters** (`[[part-filter]]`): run a command on attachments of a
   given MIME type or name and show its output inline (e.g. `pdftotext` for
   PDFs, a script that summarises `.ics` files).
 

@@ -281,3 +281,20 @@
 # next-thread    = ["shift-j"]
 # prev-thread    = ["shift-k"]
 # close          = ["q", "escape"]
+
+# Part filters: a command that shows a message part as text under the message
+# (like mailcap's copiousoutput), for parts the app does not show itself. A
+# part matches by type ("type/subtype" or "type/*"; one or a list) or by file
+# name glob. Its content goes to the command's stdin (`sh -c`; text as UTF-8),
+# with GPUI_MAIL_MIME and GPUI_MAIL_FILENAME set; stdout is shown as
+# selectable text (the first 1 MiB). A filter running over 10 s is stopped.
+# The same content in a message twice shows once. Calendar invites show as a
+# built-in card; a filter matching them is used instead.
+# [[part-filter]]
+# name = "*.pdf"
+# command = "pdftotext -layout - -"
+#
+# [[part-filter]]
+# mime = ["text/x-diff", "text/x-patch"]
+# name = "*.patch"
+# command = "cat"

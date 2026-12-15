@@ -12,6 +12,7 @@ mod menu;
 mod perf;
 mod query_history;
 mod event_card;
+mod filters;
 mod find;
 mod html2text;
 mod icons;
@@ -2248,6 +2249,7 @@ impl AppView {
 
         self.default_use_textview = reloaded.body == BodyPref::Text;
         self.allow_remote_images = reloaded.allow_remote_images;
+        filters::set_active(reloaded.part_filters.clone());
 
         if keys_changed {
             cx.clear_key_bindings();
@@ -5994,6 +5996,7 @@ fn main() {
     attachments::clean_temp();
     let cli = Cli::parse();
     let mut cfg = load_config(cli.config.as_deref());
+    filters::set_active(cfg.part_filters.clone());
 
     let mode = cli.mode.unwrap_or(match cfg.body {
         BodyPref::Html => ViewMode::Blitz,

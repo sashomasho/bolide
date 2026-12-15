@@ -337,6 +337,13 @@ mod tests {
     use super::*;
 
     #[::core::prelude::v1::test]
+    fn icons_used_by_menus_and_cards_exist() {
+        for name in ["funnel", "external-link", "copy"] {
+            assert!(ALL_ICONS.iter().any(|n| n == name), "missing icon {name}");
+        }
+    }
+
+    #[::core::prelude::v1::test]
     fn loads_full_lucide_catalog_and_resolves_aliases() {
         assert!(
             total_icon_count() > 1000,

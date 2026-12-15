@@ -214,6 +214,8 @@ pub struct AppConfig {
     pub compose: ComposeConfig,
     /// Keybinding overrides: `scope ("global"|"list"|"thread"|"sidebar"|"compose") -> action -> keys`.
     pub keys: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+    /// `[[part-filter]]`: commands showing message parts as text.
+    pub part_filters: Vec<crate::filters::PartFilter>,
     /// Non-fatal validation warnings for individual entries.
     pub errors: Vec<String>,
 }
@@ -259,6 +261,7 @@ impl Default for AppConfig {
             poll_seconds: DEFAULT_POLL_SECONDS,
             compose: ComposeConfig::default(),
             keys: BTreeMap::new(),
+            part_filters: Vec::new(),
             errors: Vec::new(),
         }
     }
@@ -526,6 +529,7 @@ pub fn parse_config_str(src: &str, path: PathBuf) -> AppConfig {
                 | "database"
                 | "compose"
                 | "keys"
+                | "part-filter"
         ) {
             cfg.errors.push(format!("Unknown config section `[{key}]`"));
         }
@@ -554,6 +558,9 @@ pub fn parse_config_str(src: &str, path: PathBuf) -> AppConfig {
     }
     if let Some(val) = table.get("keys") {
         parse_keys(val, &mut cfg);
+    }
+    if let Some(val) = table.get("part-filter") {
+        cfg.part_filters = crate::filters::parse(val, &mut cfg.errors);
     }
 
     cfg

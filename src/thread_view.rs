@@ -33,6 +33,7 @@ use crate::keymap::{
 use crate::event_card::{self, CardActions, EventEntry};
 use crate::menu::{self, MenuItem, MenuRequest, MenuRun};
 use crate::wheel;
+use crate::filters::{self, FilteredPart};
 use crate::mail::{HeaderField, load_email, plain_text_to_rich_html};
 use crate::notmuch_db::{
     DbRevision, TagUpdate, ThreadDetail, ThreadMessageMeta, from_sender_query,
@@ -113,6 +114,12 @@ pub enum ThreadViewEvent {
     OpenCompose(ComposeStart),
 }
 
+/// A filtered part as shown: its output as selectable text (none if it failed).
+struct FilteredView {
+    part: FilteredPart,
+    state: Option<(Entity<TextViewState>, Subscription)>,
+}
+
 struct LoadedMessage {
     /// Persistent `TextViewState` entity built strictly from the email's genuine
     /// `text/plain` part (or `html2text` conversion for HTML-only emails).
@@ -130,6 +137,9 @@ struct LoadedMessage {
     headers: Vec<HeaderField>,
     /// Calendar invites in the message, shown as cards above the body.
     events: Vec<EventEntry>,
+    /// `[[part-filter]]` output, shown under the body (filled in once the
+    /// filters have run in the background).
+    filtered: Vec<FilteredView>,
     /// Keeps height-change observers alive for the lifetime of this loaded card.
     _subscriptions: Vec<Subscription>,
     /// Reading and parsing the message file (perf stats).
@@ -474,6 +484,7 @@ impl ThreadView {
                     attachments: email.attachments,
                     headers: email.headers,
                     events,
+                    filtered: Vec::new(),
                     _subscriptions: subscriptions,
                     parse_ms,
                 }
@@ -482,7 +493,51 @@ impl ThreadView {
         if let Some(cc) = parsed_cc {
             slot.meta.cc = cc;
         }
+        let run_filters = result.is_ok() && !filters::active().is_empty();
         slot.loaded = Some(result);
+        if run_filters {
+            Self::run_part_filters(msg_id, slot.meta.path.clone(), cx);
+        }
+    }
+
+    /// Run the `[[part-filter]]` commands on message `id` in the background
+    /// and show their output under its body.
+    fn run_part_filters(id: String, path: PathBuf, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let parts = cx
+                .background_executor()
+                .spawn(async move { filters::filter_message(&path) })
+                .await;
+            if parts.is_empty() {
+                return;
+            }
+            let _ = this.update(cx, |this, cx| {
+                let Some(slot) = this.messages.iter_mut().find(|s| s.meta.id == id) else {
+                    return;
+                };
+                let Some(Ok(loaded)) = slot.loaded.as_mut() else {
+                    return;
+                };
+                loaded.filtered = parts
+                    .iter()
+                    .map(|part| {
+                        let state = part.error.is_none().then(|| {
+                            let html = format!("<pre>{}</pre>", escape_html(&part.text));
+                            let state = cx.new(|cx| TextViewState::html(&html, cx));
+                            // Long output finishes parsing in the background: re-measure then.
+                            let id = id.clone();
+                            let sub = cx.observe(&state, move |this, _, cx| {
+                                this.remeasure_message(&id, cx);
+                            });
+                            (state, sub)
+                        });
+                        FilteredView { part: part.clone(), state }
+                    })
+                    .collect();
+                this.remeasure_message(&id, cx);
+            });
+        })
+        .detach();
     }
 
     fn toggle_message(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -2999,6 +3054,9 @@ impl ThreadView {
             };
             card = card.child(body);
             if let Some(Ok(loaded)) = &slot.loaded {
+                for (fx, f) in loaded.filtered.iter().enumerate() {
+                    card = card.child(Self::render_filtered_part(ix, fx, f, cx));
+                }
                 if !loaded.attachments.is_empty() {
                     card = card.child(self.render_message_attachments(
                         ix,
@@ -3345,6 +3403,51 @@ impl ThreadView {
             .text_sm()
             .text_color(muted_fg)
             .child("(Empty email body)")
+            .into_any_element()
+    }
+
+    /// A `[[part-filter]]`'s output: what it shows, then the text (or why it failed).
+    fn render_filtered_part(ix: usize, fx: usize, f: &FilteredView, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let label = match &f.part.name {
+            Some(name) => format!("{name} · {}", f.part.mime),
+            None => f.part.mime.clone(),
+        };
+        let tip = format!("Shown by: {}", f.part.command);
+        let head = div()
+            .id(("part-filter-head", ix * 64 + fx))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .px_4()
+            .pt_2()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .child(lucide_icon("funnel").size_3p5())
+            .child(label);
+        let body = match (&f.state, &f.part.error) {
+            (Some((state, _)), _) => div()
+                .px_4()
+                .pb_2()
+                .child(TextView::new(state).scrollable(false).selectable(true))
+                .into_any_element(),
+            (None, error) => div()
+                .px_4()
+                .pt_1()
+                .pb_3()
+                .text_xs()
+                .text_color(theme.danger)
+                .child(format!("Filter failed: {}", error.as_deref().unwrap_or("no output")))
+                .into_any_element(),
+        };
+        div()
+            .w_full()
+            .border_t_1()
+            .border_color(theme.border)
+            .child(head)
+            .child(body)
             .into_any_element()
     }
 
