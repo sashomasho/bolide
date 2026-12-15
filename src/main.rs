@@ -73,7 +73,7 @@ actions!(mail_viewer, [BackToList]);
 #[derive(Parser, Debug)]
 #[command(
     name = "gpui-mail-viewer",
-    about = "Native-Wayland GPUI notmuch email client (Astroid-inspired) with Blitz HTML rendering"
+    about = "Native-Wayland notmuch email client (Astroid-inspired)"
 )]
 struct Cli {
     /// Path to a TOML config file (default: $XDG_CONFIG_HOME/gpui-mail/config.toml)
@@ -96,7 +96,7 @@ struct Cli {
     #[arg(long, value_enum)]
     mode: Option<ViewMode>,
 
-    /// Allow Blitz to load remote http(s) images and styles by default
+    /// Allow HTML emails to load remote http(s) images and styles by default
     #[arg(long)]
     allow_remote_images: bool,
 
@@ -107,7 +107,9 @@ struct Cli {
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
 enum ViewMode {
+    #[value(name = "html", alias = "blitz")]
     Blitz,
+    #[value(name = "text", alias = "textview")]
     Textview,
     Both,
 }
@@ -316,7 +318,7 @@ impl MailViewer {
                 });
             if self.text_state.is_some() {
                 controls = controls
-                    .child(mode_btn("mode-blitz", "HTML (Blitz)", ViewMode::Blitz))
+                    .child(mode_btn("mode-blitz", "HTML", ViewMode::Blitz))
                     .child(mode_btn("mode-textview", "Plain Text", ViewMode::Textview))
                     .child(mode_btn("mode-both", "Side-by-Side", ViewMode::Both));
             }
@@ -392,7 +394,7 @@ impl Render for MailViewer {
             }
 
             pane = pane
-                .child(Self::render_pane_title("Plain Text", "native GPUI TextView", cx))
+                .child(Self::render_pane_title("Plain Text", "", cx))
                 .child(
                     div()
                         .flex_1()
@@ -430,7 +432,7 @@ impl Render for MailViewer {
         }
 
         if let Some(blitz) = self.blitz.as_ref().filter(|_| show_blitz) {
-            let subtitle = format!("blitz-dom + vello_cpu (pure Rust) · {remote_label}");
+            let subtitle = remote_label.to_string();
             let pane = div()
                 .flex()
                 .flex_col()
@@ -439,7 +441,7 @@ impl Render for MailViewer {
                 .min_h_0()
                 .h_full()
                 .bg(bg)
-                .child(Self::render_pane_title("Blitz", &subtitle, cx))
+                .child(Self::render_pane_title("HTML", &subtitle, cx))
                 .child(
                     div()
                         .flex_1()

@@ -604,11 +604,11 @@ pub fn sample_email() -> ParsedEmail {
     let sample_plain = "Hi Alex,\n\n\
         This is the plain-text alternative of the built-in sample email.\n\n\
         > Press H in a thread (or use the toolbar buttons) to switch between\n\
-        > the HTML part (Blitz) and the plain-text part (native GPUI TextView).\n\n\
+        > the HTML part and the plain-text part.\n\n\
         Explore GPUI: https://gpui.rs\n";
     ParsedEmail {
         source_label: "Built-in sample (--sample)".to_string(),
-        subject: "Weekly Release Digest — Comparing TextView vs Blitz".to_string(),
+        subject: "Weekly Release Digest — HTML and plain-text views".to_string(),
         from: "GPUI Mail Bot <bot@example.com>".to_string(),
         to: "Alex <alex@example.com>".to_string(),
         cc: String::new(),
@@ -616,7 +616,7 @@ pub fn sample_email() -> ParsedEmail {
         headers: [
             ("From", "GPUI Mail Bot <bot@example.com>"),
             ("To", "Alex <alex@example.com>"),
-            ("Subject", "Weekly Release Digest — Comparing TextView vs Blitz"),
+            ("Subject", "Weekly Release Digest — HTML and plain-text views"),
             ("Date", "2026-12-11T01:00:00Z"),
         ]
         .into_iter()
@@ -688,21 +688,21 @@ pub fn sample_email() -> ParsedEmail {
   <div class="card">
     <div class="banner">
       <h1 style="margin:0;font-size:22px;">HTML Email Rendering Comparison</h1>
-      <p style="margin:6px 0 0;opacity:0.9;">Native Wayland GPUI &middot; <code>Blitz</code> (pure-Rust HTML/CSS) &amp; <code>TextView::html</code></p>
+      <p style="margin:6px 0 0;opacity:0.9;">The HTML view &amp; the plain-text view, side by side</p>
     </div>
     <div class="content">
       <p>Hi <strong>Alex</strong>, here is a typical <em>marketing / newsletter</em> email with CSS layout, tables, and styled buttons.</p>
       <blockquote>
-        Compare <code>Blitz</code> (full CSS layout, gradients, cards, tables, remote images) with <code>TextView::html</code> (fast semantic GPUI text) — both running natively on Wayland with zero GTK or WebKitGTK.
+        Compare the HTML view (full CSS layout, gradients, cards, tables, remote images) with the plain-text view (fast, readable text with links and quotes).
       </blockquote>
       <h2>Summary Table</h2>
       <table>
         <thead>
-          <tr><th>Renderer</th><th>CSS Support</th><th>Wayland</th></tr>
+          <tr><th>View</th><th>CSS Support</th><th>Shows</th></tr>
         </thead>
         <tbody>
-          <tr><td><code>Blitz</code></td><td>Stylo CSS + Taffy layout</td><td>Native (pure Rust)</td></tr>
-          <tr><td><code>TextView::html</code></td><td>Semantic tags only</td><td>Native (pure GPUI)</td></tr>
+          <tr><td>HTML</td><td>Full CSS layout</td><td>The email as designed</td></tr>
+          <tr><td>Plain text</td><td>None</td><td>Text, links and quotes</td></tr>
         </tbody>
       </table>
       <ul>
@@ -710,7 +710,7 @@ pub fn sample_email() -> ParsedEmail {
         <li>Or pass a Maildir folder: <code>cargo run -- ~/Mail/INBOX</code></li>
       </ul>
       <p>
-        <strong>Remote image test:</strong> click <em>Load Remote Images</em> in the toolbar to allow HTTPS images in Blitz:<br />
+        <strong>Remote image test:</strong> click <em>Load Remote Images</em> in the toolbar to allow HTTPS images in the HTML view:<br />
         <img src="https://www.rust-lang.org/static/images/rust-logo-blk.svg" alt="Remote Rust logo (blocked until allowed)" width="48" height="48" style="margin-top:8px;" />
       </p>
       <p style="margin-top:18px;">

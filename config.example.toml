@@ -53,7 +53,7 @@
 # Initial application zoom factor (0.6 - 2.5, default 1.0; `--zoom` overrides).
 # zoom = 1.0
 
-# Extra zoom multiplier applied only to HTML email bodies in Blitz (0.5 - 2.5,
+# Extra zoom multiplier applied only to HTML email bodies (0.5 - 2.5,
 # default 1.0; multiplied with app zoom so Ctrl++/Ctrl+- still scales everything).
 # html-zoom = 1.15
 
@@ -61,11 +61,11 @@
 # sans-serif font whose Regular and Bold faces render distinctly on Linux.
 # font-family = "DejaVu Sans"
 
-# Default body view for emails that have an HTML part: "html" (Blitz, default)
-# or "text" (plain-text GPUI TextView). `H` toggles per message; `--mode` overrides.
+# Default body view for emails that have an HTML part: "html" (default) or
+# "text" (the plain-text part). `H` toggles per message; `--mode` overrides.
 # body = "html"
 
-# Allow Blitz to fetch remote http(s) images & stylesheets by default (default false).
+# Allow HTML emails to fetch remote http(s) images & stylesheets by default (default false).
 # `i` toggles per thread; `--allow-remote-images` overrides.
 # allow-remote-images = false
 
