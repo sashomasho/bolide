@@ -61,7 +61,7 @@ use sidebar::{SidebarEvent, SidebarMenuTarget, SidebarView};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use tag_complete::{
-    TagEditCompletion, accept_tag_edit, complete_tag_edit, fit_tags_in_lines,
+    TagEditCompletion, accept_tag_edit, complete_tag_edit, fit_tags_in_lines, preview_tag_edit,
     toggle_remove_tag_token,
 };
 use thread_list::{ThreadListEvent, ThreadListView, tag_colors};
@@ -558,8 +558,21 @@ struct TagPromptState {
     target: TagTarget,
     input: Entity<InputState>,
     all_tags: Vec<String>,
-    selected: usize,
+    /// Walking the suggestions with ↑/↓ (C-n/C-p), vim-style: each one is
+    /// put in the text as it is reached.
+    walk: Option<TagWalk>,
     _sub: Subscription,
+}
+
+/// Suggestions being walked in the tag prompt, and what was typed before.
+struct TagWalk {
+    typed: String,
+    /// Caret (byte) in `typed`.
+    caret: usize,
+    /// The completion for `typed`, its candidates cut to those shown.
+    comp: TagEditCompletion,
+    /// The walked-to suggestion; `None` shows what was typed.
+    sel: Option<usize>,
 }
 
 enum TabKind {
@@ -1674,7 +1687,7 @@ impl AppView {
         self.attachment_modal = None;
         let input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("+add -remove (Tab complete, ↑/↓ choose, Enter apply)")
+                .placeholder("+add -remove (↑/↓ choose, Tab accept, Enter apply)")
         });
         let input_focus = input.read(cx).focus_handle(cx);
         window.focus(&input_focus, cx);
@@ -1685,8 +1698,9 @@ impl AppView {
             |this, _input, event: &InputEvent, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.submit_tag_prompt(window, cx),
                 InputEvent::Change => {
+                    // Typing takes the walked-to suggestion as typed text.
                     if let Some(prompt) = &mut this.tag_prompt {
-                        prompt.selected = 0;
+                        prompt.walk = None;
                     }
                     cx.notify();
                 }
@@ -1698,7 +1712,7 @@ impl AppView {
             target,
             input,
             all_tags: Vec::new(),
-            selected: 0,
+            walk: None,
             _sub: sub,
         });
 
@@ -1710,7 +1724,6 @@ impl AppView {
             let _ = this.update(cx, |this, cx| {
                 if let Some(prompt) = &mut this.tag_prompt {
                     prompt.all_tags = tags;
-                    prompt.selected = 0;
                     cx.notify();
                 }
             });
@@ -1727,8 +1740,13 @@ impl AppView {
         }
     }
 
+    /// What was typed and its completion: while walking, the list stays the
+    /// one for what was typed.
     fn tag_prompt_completion(&self, cx: &App) -> Option<(String, TagEditCompletion)> {
         let prompt = self.tag_prompt.as_ref()?;
+        if let Some(walk) = &prompt.walk {
+            return Some((walk.typed.clone(), walk.comp.clone()));
+        }
         let state = prompt.input.read(cx);
         let raw = state.value().to_string();
         let caret = state.cursor();
@@ -1741,50 +1759,89 @@ impl AppView {
         fit_tags_in_lines(candidates, 3, 31.5)
     }
 
-    fn step_tag_prompt_suggestion(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let Some((_, comp)) = self.tag_prompt_completion(cx) else {
+    /// Walk the suggestions: put the next (`delta` 1) or previous (-1) one in
+    /// the text, and past either end what was typed.
+    fn step_tag_prompt_suggestion(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tag_prompt.as_ref().is_some_and(|p| p.walk.is_none()) {
+            let Some((typed, mut comp)) = self.tag_prompt_completion(cx) else {
+                return;
+            };
+            comp.candidates.truncate(Self::tag_prompt_shown_count(&comp.candidates));
+            if comp.candidates.is_empty() {
+                return;
+            }
+            let Some(prompt) = &mut self.tag_prompt else {
+                return;
+            };
+            let caret = prompt.input.read(cx).cursor();
+            prompt.walk = Some(TagWalk { typed, caret, comp, sel: None });
+        }
+        let Some(walk) = self.tag_prompt.as_mut().and_then(|p| p.walk.as_mut()) else {
             return;
         };
-        let shown_len = Self::tag_prompt_shown_count(&comp.candidates);
-        if shown_len == 0 {
-            return;
-        }
-        if let Some(prompt) = &mut self.tag_prompt {
-            let cur = prompt.selected.min(shown_len - 1) as isize;
-            prompt.selected = (cur + delta).rem_euclid(shown_len as isize) as usize;
-            cx.notify();
-        }
+        // Positions 0..n are the suggestions, n is what was typed.
+        let n = walk.comp.candidates.len() as isize;
+        let cur = walk.sel.map_or(n, |i| i as isize);
+        let next = (cur + delta).rem_euclid(n + 1);
+        walk.sel = (next < n).then_some(next as usize);
+        let (text, caret) = match walk.sel {
+            Some(ix) => preview_tag_edit(&walk.typed, &walk.comp, &walk.comp.candidates[ix]),
+            None => (walk.typed.clone(), walk.caret),
+        };
+        self.set_tag_prompt_text(text, caret, window, cx);
     }
 
+    /// Put back what was typed before walking. False when not walking.
+    fn cancel_tag_prompt_walk(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(walk) = self.tag_prompt.as_mut().and_then(|p| p.walk.take()) else {
+            return false;
+        };
+        self.set_tag_prompt_text(walk.typed, walk.caret, window, cx);
+        true
+    }
+
+    /// Set the tag prompt's text (no change event) with the caret at `caret_byte`.
+    fn set_tag_prompt_text(
+        &mut self,
+        text: String,
+        caret_byte: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(prompt) = &self.tag_prompt else {
+            return;
+        };
+        let col = text[..caret_byte].encode_utf16().count() as u32;
+        prompt.input.clone().update(cx, |state, cx| {
+            state.set_value(text, window, cx);
+            state.set_cursor_position(Position::new(0, col), window, cx);
+        });
+        cx.notify();
+    }
+
+    /// Accept suggestion `explicit_ix`, else the walked-to one, else the first:
+    /// it goes in with a space after.
     fn accept_tag_prompt_suggestion(
         &mut self,
         explicit_ix: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((raw, comp)) = self.tag_prompt_completion(cx) else {
+        let Some((typed, comp)) = self.tag_prompt_completion(cx) else {
             return;
         };
         let shown_len = Self::tag_prompt_shown_count(&comp.candidates);
         if shown_len == 0 {
             return;
         }
-        let Some(prompt) = &mut self.tag_prompt else {
-            return;
-        };
-        let ix = explicit_ix
-            .unwrap_or(prompt.selected)
-            .min(shown_len - 1);
-        let tag = comp.candidates[ix].clone();
-        let (next, caret_byte) = accept_tag_edit(&raw, &comp, &tag);
-        let col = next[..caret_byte].encode_utf16().count() as u32;
-        prompt.selected = 0;
-        let input = prompt.input.clone();
-        input.update(cx, |state, cx| {
-            state.set_value(next, window, cx);
-            state.set_cursor_position(Position::new(0, col), window, cx);
-        });
-        cx.notify();
+        let walked = self
+            .tag_prompt
+            .as_mut()
+            .and_then(|p| p.walk.take())
+            .and_then(|w| w.sel);
+        let ix = explicit_ix.or(walked).unwrap_or(0).min(shown_len - 1);
+        let (next, caret_byte) = accept_tag_edit(&typed, &comp, &comp.candidates[ix]);
+        self.set_tag_prompt_text(next, caret_byte, window, cx);
     }
 
     fn toggle_tag_prompt_remove(
@@ -1800,7 +1857,7 @@ impl AppView {
         let current = input.read(cx).value().to_string();
         let next = toggle_remove_tag_token(&current, tag);
         let col = next.encode_utf16().count() as u32;
-        prompt.selected = 0;
+        prompt.walk = None;
         input.update(cx, |state, cx| {
             state.set_value(next, window, cx);
             state.set_cursor_position(Position::new(0, col), window, cx);
@@ -4016,7 +4073,10 @@ impl AppView {
         let state = prompt.input.read(cx);
         let raw = state.value().to_string();
         let caret = state.cursor();
-        let comp = complete_tag_edit(&raw, caret, &prompt.all_tags, prompt.target.current_tags());
+        let comp = match &prompt.walk {
+            Some(walk) => walk.comp.clone(),
+            None => complete_tag_edit(&raw, caret, &prompt.all_tags, prompt.target.current_tags()),
+        };
         let is_remove = comp.sign == "-";
         let prefix = if is_remove { "-" } else { "+" };
         let queued_removals: std::collections::HashSet<&str> = raw
@@ -4065,11 +4125,7 @@ impl AppView {
         let total_candidates = comp.candidates.len();
         let shown_count = Self::tag_prompt_shown_count(&comp.candidates);
         let shown: Vec<String> = comp.candidates.into_iter().take(shown_count).collect();
-        let sel_ix = if shown.is_empty() {
-            0
-        } else {
-            prompt.selected.min(shown.len() - 1)
-        };
+        let sel_ix = prompt.walk.as_ref().and_then(|w| w.sel);
         let highlight_color = if is_remove {
             theme.danger
         } else {
@@ -4101,7 +4157,7 @@ impl AppView {
         } else {
             for (ix, tag) in shown.iter().enumerate() {
                 let (pill_bg, pill_fg) = tag_colors(tag, is_dark, AppConfig::global(cx));
-                let is_sel = ix == sel_ix;
+                let is_sel = sel_ix == Some(ix);
                 let label = format!("{prefix}{tag}");
                 suggestions_row = suggestions_row.child(
                     div()
@@ -4147,16 +4203,18 @@ impl AppView {
             .occlude()
             .key_context("TagPrompt")
             .on_action(cx.listener(|this, _: &DismissOverlay, window, cx| {
-                this.close_tag_prompt(window, cx);
+                if !this.cancel_tag_prompt_walk(window, cx) {
+                    this.close_tag_prompt(window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &CompleteAccept, window, cx| {
                 this.accept_tag_prompt_suggestion(None, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &CompleteNext, _, cx| {
-                this.step_tag_prompt_suggestion(1, cx);
+            .on_action(cx.listener(|this, _: &CompleteNext, window, cx| {
+                this.step_tag_prompt_suggestion(1, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &CompletePrev, _, cx| {
-                this.step_tag_prompt_suggestion(-1, cx);
+            .on_action(cx.listener(|this, _: &CompletePrev, window, cx| {
+                this.step_tag_prompt_suggestion(-1, window, cx);
             }))
             .on_mouse_down(
                 MouseButton::Left,
@@ -4237,7 +4295,7 @@ impl AppView {
                                     } else {
                                         "Add tag:"
                                     })
-                                    .child("Tab complete · ↑/↓ choose"),
+                                    .child("↑/↓ choose · Tab accept · Esc back"),
                             )
                             .child(suggestions_row),
                     )

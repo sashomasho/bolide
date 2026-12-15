@@ -31,7 +31,7 @@ use crate::notmuch_db::{
 use crate::addresses;
 use crate::tag_complete::{
     QueryTagTerm, QueryTermKind, accept_query_tag, bare_address, complete_query_tags,
-    query_tag_term,
+    preview_query_tag, query_tag_term,
 };
 use crate::zoom::AppZoom;
 use gpui_kit::component::{
@@ -181,11 +181,24 @@ pub struct ThreadListView {
     all_tags: Vec<String>,
     /// Only show query-bar tag suggestions after the user starts editing.
     query_edited: bool,
-    complete_sel: usize,
+    /// Walking the suggestions with ↑/↓ (C-n/C-p), vim-style: each one is
+    /// put in the query as it is reached.
+    query_walk: Option<QueryWalk>,
     /// Address suggestions for the `from:` / `to:` stem they were looked up for.
     address_sugg: Option<(String, Vec<String>)>,
     status: SearchStatus,
     active_drag: Option<ColumnDrag>,
+}
+
+/// Suggestions being walked, and what was typed before.
+struct QueryWalk {
+    typed: String,
+    /// Caret (byte) in `typed`.
+    caret: usize,
+    term: QueryTagTerm,
+    candidates: Vec<String>,
+    /// The walked-to suggestion; `None` shows what was typed.
+    sel: Option<usize>,
 }
 
 /// Most suggestions the search bar shows at once.
@@ -212,19 +225,15 @@ impl ThreadListView {
             window,
             |this, _input, event: &InputEvent, window, cx| match event {
                 InputEvent::PressEnter { .. } => {
-                    // With suggestions shown, Enter picks one like Tab does,
-                    // unless the term already reads as the pick.
-                    if this.query_suggestion_pending(cx) {
-                        this.accept_query_suggestion(None, window, cx);
-                        return;
-                    }
+                    // A walked-to suggestion is already in the query.
                     this.query_edited = false;
-                    this.complete_sel = 0;
+                    this.query_walk = None;
                     this.submit_query(window, cx);
                 }
                 InputEvent::Change => {
+                    // Typing takes the walked-to suggestion as typed text.
                     this.query_edited = true;
-                    this.complete_sel = 0;
+                    this.query_walk = None;
                     this.refresh_all_tags(cx);
                     this.lookup_addresses(cx);
                     cx.notify();
@@ -236,7 +245,7 @@ impl ThreadListView {
                 }
                 InputEvent::Blur => {
                     this.query_edited = false;
-                    this.complete_sel = 0;
+                    this.query_walk = None;
                     cx.notify();
                 }
             },
@@ -270,7 +279,7 @@ impl ThreadListView {
             _clock: dates::spawn_minute_tick(cx),
             all_tags: Vec::new(),
             query_edited: false,
-            complete_sel: 0,
+            query_walk: None,
             address_sugg: None,
             status: SearchStatus::Searching { first_ms: None },
             active_drag: None,
@@ -1049,7 +1058,7 @@ impl ThreadListView {
 
     pub fn focus_query_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.query_edited = false;
-        self.complete_sel = 0;
+        self.query_walk = None;
         self.refresh_all_tags(cx);
         let input_focus = self.query_input.read(cx).focus_handle(cx);
         window.focus(&input_focus, cx);
@@ -1093,6 +1102,10 @@ impl ThreadListView {
         if !self.query_edited {
             return None;
         }
+        // While walking, the list stays the one for what was typed.
+        if let Some(walk) = &self.query_walk {
+            return Some((walk.typed.clone(), walk.term.clone(), walk.candidates.clone()));
+        }
         let state = self.query_input.read(cx);
         let raw = state.value().to_string();
         let caret = state.cursor();
@@ -1111,62 +1124,87 @@ impl ThreadListView {
         }
     }
 
-    /// Whether Enter should accept the selected suggestion: one is shown and
-    /// accepting it would change the term.
-    fn query_suggestion_pending(&self, cx: &App) -> bool {
-        let Some((_, term, candidates)) = self.query_completion(cx) else {
-            return false;
+    /// Walk the suggestions: put the next (`delta` 1) or previous (-1) one in
+    /// the query, and past either end what was typed.
+    fn step_query_suggestion(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.query_walk.is_none() {
+            let Some((typed, term, mut candidates)) = self.query_completion(cx) else {
+                return;
+            };
+            candidates.truncate(QUERY_SUGGESTIONS);
+            let caret = self.query_input.read(cx).cursor();
+            self.query_walk = Some(QueryWalk { typed, caret, term, candidates, sel: None });
+        }
+        let Some(walk) = self.query_walk.as_mut() else {
+            return;
         };
-        let ix = self.complete_sel.min(candidates.len().min(QUERY_SUGGESTIONS) - 1);
-        let value = match term.kind {
-            QueryTermKind::Tag => candidates[ix].as_str(),
-            QueryTermKind::Address => bare_address(&candidates[ix]),
+        // Positions 0..n are the suggestions, n is what was typed.
+        let n = walk.candidates.len() as isize;
+        let cur = walk.sel.map_or(n, |i| i as isize);
+        let next = (cur + delta).rem_euclid(n + 1);
+        walk.sel = (next < n).then_some(next as usize);
+        let (text, caret) = match walk.sel {
+            Some(ix) => {
+                let value = match walk.term.kind {
+                    QueryTermKind::Tag => walk.candidates[ix].as_str(),
+                    QueryTermKind::Address => bare_address(&walk.candidates[ix]),
+                };
+                preview_query_tag(&walk.typed, &walk.term, value)
+            }
+            None => (walk.typed.clone(), walk.caret),
         };
-        !value.eq_ignore_ascii_case(&term.stem)
+        self.set_query_text(text, caret, window, cx);
     }
 
-    fn step_query_suggestion(&mut self, delta: isize, cx: &mut Context<Self>) {
-        const MAX_SHOWN: usize = QUERY_SUGGESTIONS;
-        let Some((_, _, candidates)) = self.query_completion(cx) else {
-            return;
+    /// Put back what was typed before walking. False when not walking.
+    fn cancel_query_walk(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(walk) = self.query_walk.take() else {
+            return false;
         };
-        let shown_len = candidates.len().min(MAX_SHOWN);
-        if shown_len == 0 {
-            return;
-        }
-        let cur = self.complete_sel.min(shown_len - 1) as isize;
-        self.complete_sel = (cur + delta).rem_euclid(shown_len as isize) as usize;
+        self.set_query_text(walk.typed, walk.caret, window, cx);
+        true
+    }
+
+    /// Set the query text (no change event) with the caret at `caret_byte`.
+    fn set_query_text(
+        &mut self,
+        text: String,
+        caret_byte: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let col = text[..caret_byte].encode_utf16().count() as u32;
+        self.query_input.update(cx, |state, cx| {
+            state.set_value(text, window, cx);
+            state.set_cursor_position(Position::new(0, col), window, cx);
+        });
         cx.notify();
     }
 
+    /// Accept suggestion `explicit_ix`, else the walked-to one, else the first:
+    /// it goes in with a space after, and the suggestions close.
     fn accept_query_suggestion(
         &mut self,
         explicit_ix: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        const MAX_SHOWN: usize = QUERY_SUGGESTIONS;
-        let Some((raw, term, candidates)) = self.query_completion(cx) else {
+        let Some((typed, term, candidates)) = self.query_completion(cx) else {
             return;
         };
-        let shown_len = candidates.len().min(MAX_SHOWN);
+        let shown_len = candidates.len().min(QUERY_SUGGESTIONS);
         if shown_len == 0 {
             return;
         }
-        let ix = explicit_ix.unwrap_or(self.complete_sel).min(shown_len - 1);
+        let walked = self.query_walk.take().and_then(|w| w.sel);
+        let ix = explicit_ix.or(walked).unwrap_or(0).min(shown_len - 1);
         let value = match term.kind {
             QueryTermKind::Tag => candidates[ix].as_str(),
             QueryTermKind::Address => bare_address(&candidates[ix]),
         };
-        let (next, caret_byte) = accept_query_tag(&raw, &term, value);
+        let (next, caret_byte) = accept_query_tag(&typed, &term, value);
         self.address_sugg = None;
-        let col = next[..caret_byte].encode_utf16().count() as u32;
-        self.complete_sel = 0;
-        self.query_input.update(cx, |state, cx| {
-            state.set_value(next, window, cx);
-            state.set_cursor_position(Position::new(0, col), window, cx);
-        });
-        cx.notify();
+        self.set_query_text(next, caret_byte, window, cx);
     }
 
     fn render_query_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1446,7 +1484,7 @@ impl ThreadListView {
                 let cfg = AppConfig::global(cx);
                 let total = candidates.len();
                 let shown: Vec<String> = candidates.into_iter().take(MAX_SHOWN).collect();
-                let sel_ix = self.complete_sel.min(shown.len().saturating_sub(1));
+                let sel_ix = self.query_walk.as_ref().and_then(|w| w.sel);
 
                 let mut pills = div()
                     .flex()
@@ -1465,7 +1503,7 @@ impl ThreadListView {
                         }
                         QueryTermKind::Address => (theme.muted, theme.foreground, tag.clone()),
                     };
-                    let is_sel = ix == sel_ix;
+                    let is_sel = sel_ix == Some(ix);
                     pills = pills.child(
                         div()
                             .id(("query-sug-tag", ix))
@@ -1520,7 +1558,7 @@ impl ThreadListView {
                             .flex_shrink_0()
                             .text_xs()
                             .text_color(muted_fg)
-                            .child("Tab / Enter complete · ↑/↓ choose"),
+                            .child("↑/↓ choose · Tab accept · Esc back"),
                     )
             })
         } else {
@@ -1530,8 +1568,10 @@ impl ThreadListView {
         div()
             .key_context("QueryBar")
             .on_action(cx.listener(|this, _: &QueryEscape, window, cx| {
+                if this.cancel_query_walk(window, cx) {
+                    return;
+                }
                 this.query_edited = false;
-                this.complete_sel = 0;
                 window.focus(&this.focus_handle, cx);
                 cx.notify();
             }))
@@ -1541,11 +1581,11 @@ impl ThreadListView {
             .on_action(cx.listener(|this, _: &CompleteAccept, window, cx| {
                 this.accept_query_suggestion(None, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &CompleteNext, _, cx| {
-                this.step_query_suggestion(1, cx);
+            .on_action(cx.listener(|this, _: &CompleteNext, window, cx| {
+                this.step_query_suggestion(1, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &CompletePrev, _, cx| {
-                this.step_query_suggestion(-1, cx);
+            .on_action(cx.listener(|this, _: &CompletePrev, window, cx| {
+                this.step_query_suggestion(-1, window, cx);
             }))
             .flex()
             .flex_col()

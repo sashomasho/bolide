@@ -27,4 +27,3 @@ Features notmuch-tauri (taurid) has that this app does not yet.
   `"end"` of thread-list rows.
 - [ ] **Hovered link in the thread status bar**: show the URL under the
   pointer in HTML mail, like a browser.
-- [ ] **Icon picker** for saved searches instead of typing the icon name.

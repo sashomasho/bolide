@@ -96,6 +96,16 @@ pub fn accept_tag_edit(value: &str, comp: &TagEditCompletion, tag: &str) -> (Str
     (next, caret)
 }
 
+/// Put `+tag` / `-tag` in place of the word without accepting it (no space
+/// after, the rest left as is): the text shown while walking suggestions.
+/// Returns `(new_value, caret_byte_after_the_word)`.
+pub fn preview_tag_edit(value: &str, comp: &TagEditCompletion, tag: &str) -> (String, usize) {
+    let prefix = if comp.sign == "-" { "-" } else { "+" };
+    let word = format!("{prefix}{tag}");
+    let next = format!("{}{word}{}", &value[..comp.start], &value[comp.end..]);
+    (next, comp.start + word.len())
+}
+
 /// Toggle a `-tag` removal token in a `+add -remove` input string.
 pub fn toggle_remove_tag_token(value: &str, tag: &str) -> String {
     let target = format!("-{tag}");
@@ -211,6 +221,15 @@ pub fn format_query_tag_term(lead: &str, tag: &str) -> String {
     } else {
         format!("{lead}{tag}")
     }
+}
+
+/// Put `tag` in place of `term` without accepting it (no space after, the
+/// rest left as is): the text shown while walking suggestions. Returns
+/// `(new_value, caret_byte_after_the_term)`.
+pub fn preview_query_tag(value: &str, term: &QueryTagTerm, tag: &str) -> (String, usize) {
+    let formatted = format_query_tag_term(&term.lead, tag);
+    let next = format!("{}{formatted}{}", &value[..term.start], &value[term.end..]);
+    (next, term.start + formatted.len())
 }
 
 /// Replace `term.start..term.end` in `value` with the accepted `tag`, returning
@@ -360,6 +379,11 @@ mod tests {
         assert_eq!(next, "+alerts -inbox");
         assert_eq!(caret, "+alerts ".len());
 
+        let c = complete_tag_edit("+al -inbox", 3, &all, &cur);
+        let (shown, caret) = preview_tag_edit("+al -inbox", &c, "alerts");
+        assert_eq!(shown, "+alerts -inbox");
+        assert_eq!(caret, "+alerts".len());
+
         assert_eq!(toggle_remove_tag_token("", "inbox"), "-inbox ");
         assert_eq!(toggle_remove_tag_token("-inbox ", "inbox"), "");
         assert_eq!(
@@ -408,6 +432,11 @@ mod tests {
         let (next, caret) = accept_query_tag("tag:inbox -from:ali", &term, addr);
         assert_eq!(next, "tag:inbox -from:alice@example.org ");
         assert_eq!(caret, next.len());
+
+        let term = query_tag_term("(tag:in) and x", 7).unwrap();
+        let (shown, caret) = preview_query_tag("(tag:in) and x", &term, "my work");
+        assert_eq!(shown, "(tag:\"my work\") and x");
+        assert_eq!(caret, "(tag:\"my work\"".len());
     }
 
     #[::core::prelude::v1::test]
