@@ -28,7 +28,11 @@ use crate::notmuch_db::{
     DbRevision, SearchChanges, SearchEvent, TagUpdate, ThreadRow, all_tags as load_all_tags,
     changes_since, spawn_search,
 };
-use crate::tag_complete::{QueryTagTerm, accept_query_tag, complete_query_tags, query_tag_term};
+use crate::addresses;
+use crate::tag_complete::{
+    QueryTagTerm, QueryTermKind, accept_query_tag, bare_address, complete_query_tags,
+    query_tag_term,
+};
 use crate::zoom::AppZoom;
 use gpui_kit::component::{
     ActiveTheme, Sizable,
@@ -178,9 +182,14 @@ pub struct ThreadListView {
     /// Only show query-bar tag suggestions after the user starts editing.
     query_edited: bool,
     complete_sel: usize,
+    /// Address suggestions for the `from:` / `to:` stem they were looked up for.
+    address_sugg: Option<(String, Vec<String>)>,
     status: SearchStatus,
     active_drag: Option<ColumnDrag>,
 }
+
+/// Most suggestions the search bar shows at once.
+const QUERY_SUGGESTIONS: usize = 12;
 
 impl EventEmitter<ThreadListEvent> for ThreadListView {}
 
@@ -203,6 +212,12 @@ impl ThreadListView {
             window,
             |this, _input, event: &InputEvent, window, cx| match event {
                 InputEvent::PressEnter { .. } => {
+                    // With suggestions shown, Enter picks one like Tab does,
+                    // unless the term already reads as the pick.
+                    if this.query_suggestion_pending(cx) {
+                        this.accept_query_suggestion(None, window, cx);
+                        return;
+                    }
                     this.query_edited = false;
                     this.complete_sel = 0;
                     this.submit_query(window, cx);
@@ -211,10 +226,12 @@ impl ThreadListView {
                     this.query_edited = true;
                     this.complete_sel = 0;
                     this.refresh_all_tags(cx);
+                    this.lookup_addresses(cx);
                     cx.notify();
                 }
                 InputEvent::Focus => {
                     this.refresh_all_tags(cx);
+                    addresses::warm_addresses();
                     cx.notify();
                 }
                 InputEvent::Blur => {
@@ -254,6 +271,7 @@ impl ThreadListView {
             all_tags: Vec::new(),
             query_edited: false,
             complete_sel: 0,
+            address_sugg: None,
             status: SearchStatus::Searching { first_ms: None },
             active_drag: None,
         };
@@ -1056,15 +1074,36 @@ impl ThreadListView {
         .detach();
     }
 
+    /// Look up addresses for a `from:` / `to:` term under the caret (two
+    /// characters at least, as in the composer).
+    fn lookup_addresses(&mut self, cx: &App) {
+        let state = self.query_input.read(cx);
+        let raw = state.value().to_string();
+        self.address_sugg = query_tag_term(&raw, state.cursor())
+            .filter(|t| t.kind == QueryTermKind::Address && t.stem.chars().count() >= 2)
+            .map(|t| {
+                let found = addresses::complete_address(&t.stem, QUERY_SUGGESTIONS);
+                (t.stem, found)
+            });
+    }
+
+    /// The query, the completable term under the caret, and its suggestions:
+    /// tag names, or `Name <addr>` labels for `from:` / `to:`.
     fn query_completion(&self, cx: &App) -> Option<(String, QueryTagTerm, Vec<String>)> {
-        if !self.query_edited || self.all_tags.is_empty() {
+        if !self.query_edited {
             return None;
         }
         let state = self.query_input.read(cx);
         let raw = state.value().to_string();
         let caret = state.cursor();
         let term = query_tag_term(&raw, caret)?;
-        let candidates = complete_query_tags(&term.stem, &self.all_tags);
+        let candidates = match term.kind {
+            QueryTermKind::Tag => complete_query_tags(&term.stem, &self.all_tags),
+            QueryTermKind::Address => match &self.address_sugg {
+                Some((stem, found)) if *stem == term.stem => found.clone(),
+                _ => Vec::new(),
+            },
+        };
         if candidates.is_empty() {
             None
         } else {
@@ -1072,8 +1111,22 @@ impl ThreadListView {
         }
     }
 
+    /// Whether Enter should accept the selected suggestion: one is shown and
+    /// accepting it would change the term.
+    fn query_suggestion_pending(&self, cx: &App) -> bool {
+        let Some((_, term, candidates)) = self.query_completion(cx) else {
+            return false;
+        };
+        let ix = self.complete_sel.min(candidates.len().min(QUERY_SUGGESTIONS) - 1);
+        let value = match term.kind {
+            QueryTermKind::Tag => candidates[ix].as_str(),
+            QueryTermKind::Address => bare_address(&candidates[ix]),
+        };
+        !value.eq_ignore_ascii_case(&term.stem)
+    }
+
     fn step_query_suggestion(&mut self, delta: isize, cx: &mut Context<Self>) {
-        const MAX_SHOWN: usize = 12;
+        const MAX_SHOWN: usize = QUERY_SUGGESTIONS;
         let Some((_, _, candidates)) = self.query_completion(cx) else {
             return;
         };
@@ -1092,7 +1145,7 @@ impl ThreadListView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        const MAX_SHOWN: usize = 12;
+        const MAX_SHOWN: usize = QUERY_SUGGESTIONS;
         let Some((raw, term, candidates)) = self.query_completion(cx) else {
             return;
         };
@@ -1101,8 +1154,12 @@ impl ThreadListView {
             return;
         }
         let ix = explicit_ix.unwrap_or(self.complete_sel).min(shown_len - 1);
-        let tag = &candidates[ix];
-        let (next, caret_byte) = accept_query_tag(&raw, &term, tag);
+        let value = match term.kind {
+            QueryTermKind::Tag => candidates[ix].as_str(),
+            QueryTermKind::Address => bare_address(&candidates[ix]),
+        };
+        let (next, caret_byte) = accept_query_tag(&raw, &term, value);
+        self.address_sugg = None;
         let col = next[..caret_byte].encode_utf16().count() as u32;
         self.complete_sel = 0;
         self.query_input.update(cx, |state, cx| {
@@ -1384,7 +1441,7 @@ impl ThreadListView {
         let input_focused = self.query_input.read(cx).focus_handle(cx).is_focused(window);
         let suggest_strip = if input_focused {
             self.query_completion(cx).map(|(_, term, candidates)| {
-                const MAX_SHOWN: usize = 12;
+                const MAX_SHOWN: usize = QUERY_SUGGESTIONS;
                 let is_dark = theme.is_dark();
                 let cfg = AppConfig::global(cx);
                 let total = candidates.len();
@@ -1401,9 +1458,14 @@ impl ThreadListView {
                     .min_w_0();
 
                 for (ix, tag) in shown.iter().enumerate() {
-                    let (pill_bg, pill_fg) = tag_colors(tag, is_dark, cfg);
+                    let (pill_bg, pill_fg, label) = match term.kind {
+                        QueryTermKind::Tag => {
+                            let (bg, fg) = tag_colors(tag, is_dark, cfg);
+                            (bg, fg, format!("{}{tag}", term.lead))
+                        }
+                        QueryTermKind::Address => (theme.muted, theme.foreground, tag.clone()),
+                    };
                     let is_sel = ix == sel_ix;
-                    let label = format!("{}{tag}", term.lead);
                     pills = pills.child(
                         div()
                             .id(("query-sug-tag", ix))
@@ -1458,7 +1520,7 @@ impl ThreadListView {
                             .flex_shrink_0()
                             .text_xs()
                             .text_color(muted_fg)
-                            .child("Tab complete · ↑/↓ choose"),
+                            .child("Tab / Enter complete · ↑/↓ choose"),
                     )
             })
         } else {

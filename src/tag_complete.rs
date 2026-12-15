@@ -112,9 +112,20 @@ pub fn toggle_remove_tag_token(value: &str, tag: &str) -> String {
     }
 }
 
-/// Completable `tag:` / `is:` term under the caret in a notmuch search query.
+/// What a query term's value completes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueryTermKind {
+    /// `tag:` / `is:`: tag names.
+    Tag,
+    /// `from:` / `to:`: addresses.
+    Address,
+}
+
+/// Completable `tag:` / `is:` / `from:` / `to:` term under the caret in a
+/// notmuch search query.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QueryTagTerm {
+    pub kind: QueryTermKind,
     /// Byte range (`start..end`) of the whole term (`tag:in`, `-is:un`, etc.).
     pub start: usize,
     pub end: usize,
@@ -129,7 +140,7 @@ fn is_query_break(c: char) -> bool {
 }
 
 /// Inspect the query term under `caret_byte`; returns `Some` if it is a
-/// `[-+]?(tag|is):...` term.
+/// `[-+]?(tag|is|from|to):...` term.
 pub fn query_tag_term(value: &str, caret_byte: usize) -> Option<QueryTagTerm> {
     let caret = clamp_char_boundary(value, caret_byte);
     let start = value[..caret]
@@ -149,9 +160,13 @@ pub fn query_tag_term(value: &str, caret_byte: usize) -> Option<QueryTagTerm> {
     };
     let colon_rel = rest.find(':')?;
     let field = &rest[..colon_rel];
-    if !field.eq_ignore_ascii_case("tag") && !field.eq_ignore_ascii_case("is") {
+    let kind = if field.eq_ignore_ascii_case("tag") || field.eq_ignore_ascii_case("is") {
+        QueryTermKind::Tag
+    } else if field.eq_ignore_ascii_case("from") || field.eq_ignore_ascii_case("to") {
+        QueryTermKind::Address
+    } else {
         return None;
-    }
+    };
 
     let lead_end = sign_len + colon_rel + 1;
     let lead = term[..lead_end].to_string();
@@ -164,11 +179,22 @@ pub fn query_tag_term(value: &str, caret_byte: usize) -> Option<QueryTagTerm> {
         .to_string();
 
     Some(QueryTagTerm {
+        kind,
         start,
         end,
         lead,
         stem,
     })
+}
+
+/// The bare address of `Name <addr>` (or the whole string, trimmed).
+pub fn bare_address(display: &str) -> &str {
+    let display = display.trim();
+    display
+        .strip_suffix('>')
+        .and_then(|s| s.rfind('<').map(|i| &s[i + 1..]))
+        .filter(|a| !a.is_empty() && !a.contains(['<', '>']))
+        .unwrap_or(display)
 }
 
 /// Rank all tags matching `stem` (prefix matches first, then substring matches).
@@ -361,7 +387,27 @@ mod tests {
         assert_eq!(next2, "from:alice and -is:\"my work\" ");
         assert_eq!(caret2, next2.len());
 
-        assert!(query_tag_term("from:alice", 10).is_none());
+        assert_eq!(term.kind, QueryTermKind::Tag);
+        assert!(query_tag_term("date:1w..", 9).is_none());
+    }
+
+    #[::core::prelude::v1::test]
+    fn query_address_terms_insert_the_bare_address() {
+        let term = query_tag_term("tag:inbox -from:ali", 19).expect("should detect -from:");
+        assert_eq!(term.kind, QueryTermKind::Address);
+        assert_eq!(term.lead, "-from:");
+        assert_eq!(term.stem, "ali");
+        assert_eq!(
+            query_tag_term("(to:\"bo", 8).map(|t| (t.kind, t.stem)),
+            Some((QueryTermKind::Address, "bo".to_string()))
+        );
+
+        let addr = bare_address("Alice Smith <alice@example.org>");
+        assert_eq!(addr, "alice@example.org");
+        assert_eq!(bare_address(" bob@example.org "), "bob@example.org");
+        let (next, caret) = accept_query_tag("tag:inbox -from:ali", &term, addr);
+        assert_eq!(next, "tag:inbox -from:alice@example.org ");
+        assert_eq!(caret, next.len());
     }
 
     #[::core::prelude::v1::test]
