@@ -53,6 +53,16 @@ pub enum StatusIconsPosition {
     Fixed,
 }
 
+/// Where the date sits in thread-list rows (`[display] date-position`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DatePosition {
+    /// First column, before the authors.
+    #[default]
+    Start,
+    /// Last column, after the subject.
+    End,
+}
+
 /// Default expanded sidebar width in base pixels (`140..=480`).
 pub const DEFAULT_SIDEBAR_WIDTH_PX: u32 = 220;
 /// Default thread-list Date column width in base pixels (`64..=200`).
@@ -191,6 +201,7 @@ pub struct AppConfig {
     pub icon_colors: IconColors,
     /// Thread-list status icon placement (`[display] status-icons-position`).
     pub status_icons_position: StatusIconsPosition,
+    pub date_position: DatePosition,
     /// Per-tag color overrides from `[tag-colors]`.
     pub tag_colors: BTreeMap<String, TagColor>,
     /// Per-tag canonical Lucide icon overrides from `[tag-icons]`.
@@ -241,6 +252,7 @@ impl Default for AppConfig {
                 .collect(),
             icon_colors: IconColors::Tag,
             status_icons_position: StatusIconsPosition::End,
+            date_position: DatePosition::Start,
             tag_colors: BTreeMap::new(),
             tag_icons: BTreeMap::new(),
             save_dir: None,
@@ -992,6 +1004,13 @@ fn parse_display(val: &toml::Value, cfg: &mut AppConfig) {
                     "`[display] icon-colors` must be \"tag\" or \"none\"".to_string(),
                 ),
             },
+            "date-position" => match v.as_str().map(str::trim) {
+                Some("start") => cfg.date_position = DatePosition::Start,
+                Some("end") => cfg.date_position = DatePosition::End,
+                _ => cfg.errors.push(
+                    "`[display] date-position` must be \"start\" or \"end\"".to_string(),
+                ),
+            },
             "status-icons-position" => match v.as_str().map(str::trim) {
                 Some("end") => cfg.status_icons_position = StatusIconsPosition::End,
                 Some("before-tags") | Some("inline") => {
@@ -1679,6 +1698,7 @@ query = "tag:flagged"
             status-icons = ["todo", "replied|passed", "unknown-tag"]
             status-icons-position = "before-tags"
             icon-colors = "none"
+            date-position = "end"
 
             [tag-icons]
             todo = "check_box"
@@ -1691,6 +1711,7 @@ query = "tag:flagged"
         assert!(!cfg.is_tag_hidden("unread"));
         assert_eq!(cfg.icon_colors, IconColors::None);
         assert_eq!(cfg.status_icons_position, StatusIconsPosition::BeforeTags);
+        assert_eq!(cfg.date_position, DatePosition::End);
         assert_eq!(cfg.tag_icon("todo"), "square-check");
         let muted = hsla(0.0, 0.0, 0.5, 1.0);
         assert_eq!(cfg.tag_icon_color("todo", muted), muted);

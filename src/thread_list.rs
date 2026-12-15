@@ -14,7 +14,7 @@ use crate::perf;
 use crate::wheel;
 use crate::menu::{self, MenuItem, MenuRequest, MenuRun};
 use crate::config::{
-    AppConfig, DEFAULT_AUTHORS_WIDTH_PX, DEFAULT_DATE_WIDTH_PX, StatusIconsPosition,
+    AppConfig, DEFAULT_AUTHORS_WIDTH_PX, DEFAULT_DATE_WIDTH_PX, DatePosition, StatusIconsPosition,
 };
 use crate::icons::{lucide_icon, tag_icon_tooltip};
 use crate::keymap::{
@@ -1748,6 +1748,7 @@ impl ThreadListView {
             cfg.time_format,
         );
         let date_overflows = estimate_date_px(&date_label, row.unread) > date_width_px as f32;
+        let date_at_end = cfg.date_position == DatePosition::End;
         let row_group: SharedString = format!("thread-row-g-{ix}").into();
 
         let count_badge = if row.total > 1 {
@@ -1911,6 +1912,12 @@ impl ThreadListView {
                 })
         });
 
+        let (date_first, date_last) = if date_at_end {
+            (None, Some(date_cell))
+        } else {
+            (Some(date_cell), None)
+        };
+
         // Dim the row's contents (keeping the selection highlight/left bar crisp)
         // when the thread no longer matches the active query.
         let content = div()
@@ -1923,7 +1930,7 @@ impl ThreadListView {
             .font_weight(weight)
             .when(stale || gone, |el| el.opacity(if gone { 0.45 } else { 0.4 }))
             .when_some(mark_box, |el, box_el| el.child(box_el))
-            .child(date_cell)
+            .when_some(date_first, |el, date| el.child(date))
             .child(
                 div()
                     .w(authors_w)
@@ -1965,7 +1972,8 @@ impl ThreadListView {
                     })
                     .child(row.subject.clone()),
             )
-            .when_some(trailing_icons, |el, icons| el.child(icons));
+            .when_some(trailing_icons, |el, icons| el.child(icons))
+            .when_some(date_last, |el, date| el.child(date));
 
         div()
             .id(("thread-row", ix))
@@ -2057,7 +2065,13 @@ impl ThreadListView {
         }
         let rem_px: f32 = window.rem_size().into();
         let scale = if rem_px > 0.0 { 16.0 / rem_px } else { 1.0 };
-        let dx_screen: f32 = (event.position.x - drag.start_x).into();
+        let mut dx_screen: f32 = (event.position.x - drag.start_x).into();
+        // A date column at the row's end grows leftwards (its handle is on its left edge).
+        if drag.column == ResizeColumn::Date
+            && AppConfig::global(cx).date_position == DatePosition::End
+        {
+            dx_screen = -dx_screen;
+        }
         let next_w = drag
             .column
             .clamp(drag.start_width_px as i32 + (dx_screen * scale).round() as i32);
@@ -2087,6 +2101,7 @@ impl ThreadListView {
         group: &'static str,
         column: ResizeColumn,
         center_rem: f32,
+        from_right: bool,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -2095,7 +2110,7 @@ impl ThreadListView {
             .active_drag
             .is_some_and(|drag| drag.column == column);
         let rem_px: f32 = window.rem_size().into();
-        let left_px = px(center_rem * rem_px - 4.0);
+        let edge_px = px(center_rem * rem_px - 4.0);
 
         div()
             .id(id)
@@ -2103,7 +2118,7 @@ impl ThreadListView {
             .absolute()
             .top_0()
             .bottom_0()
-            .left(left_px)
+            .map(|el| if from_right { el.right(edge_px) } else { el.left(edge_px) })
             .w(px(8.0))
             .cursor_col_resize()
             .flex()
@@ -2286,8 +2301,17 @@ impl Render for ThreadListView {
         let authors_rem = cfg.authors_width_px as f32 / 16.0;
         let mark_offset_rem = if self.marked.is_empty() { 0.0 } else { 1.75 };
         // Centered in each `gap_3()` (0.75rem) between columns after `.px_3()` (0.75rem).
-        let date_handle_rem = 0.75 + mark_offset_rem + date_rem + 0.375;
-        let authors_handle_rem = 0.75 + mark_offset_rem + date_rem + 0.75 + authors_rem + 0.375;
+        // With the date at the end its handle is on its left edge, measured
+        // from the right.
+        let date_at_end = cfg.date_position == DatePosition::End;
+        let (date_handle_rem, authors_handle_rem) = if date_at_end {
+            (0.75 + date_rem + 0.375, 0.75 + mark_offset_rem + authors_rem + 0.375)
+        } else {
+            (
+                0.75 + mark_offset_rem + date_rem + 0.375,
+                0.75 + mark_offset_rem + date_rem + 0.75 + authors_rem + 0.375,
+            )
+        };
         let show_handles = count > 0;
 
         let body: AnyElement = if count == 0 {
@@ -2359,6 +2383,7 @@ impl Render for ThreadListView {
                 "col-resize-date-g",
                 ResizeColumn::Date,
                 date_handle_rem,
+                date_at_end,
                 window,
                 cx,
             )
@@ -2369,6 +2394,7 @@ impl Render for ThreadListView {
                 "col-resize-authors-g",
                 ResizeColumn::Authors,
                 authors_handle_rem,
+                false,
                 window,
                 cx,
             )

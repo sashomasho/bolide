@@ -82,6 +82,9 @@
 # Thin horizontal divider between thread-list rows (default true).
 # row-separators = true
 
+# The date at the "start" (default) or "end" of thread-list rows.
+# date-position = "end"
+
 # Width of the expanded saved-searches sidebar in px (140 - 480, default 220).
 # Dragging the sidebar edge overrides and saves this; double-click resets.
 # sidebar-width = 220
