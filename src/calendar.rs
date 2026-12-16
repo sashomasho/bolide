@@ -875,6 +875,7 @@ pub fn events_of(msg: &mail_parser::Message) -> Vec<CalendarEvent> {
     let parts: Vec<MessagePart> = msg
         .parts()
         .filter(|p| !matches!(p.kind(), PartKind::Multipart | PartKind::Message(_)))
+        .filter(|p| !crate::crypto::inside_encrypted(p))
         .filter(|p| is_calendar(&crate::mail::part_mime(p), p.attachment_name()))
         // A `[[part-filter]]` matching the part shows it instead of the card.
         .filter(|p| !crate::filters::claims(&crate::mail::part_mime(p), p.attachment_name()))

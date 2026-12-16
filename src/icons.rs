@@ -338,7 +338,10 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn icons_used_by_menus_and_cards_exist() {
-        for name in ["funnel", "external-link", "copy"] {
+        for name in [
+            "funnel", "external-link", "copy", "lock", "lock-open", "triangle-alert", "shield",
+            "shield-check", "shield-alert", "shield-x",
+        ] {
             assert!(ALL_ICONS.iter().any(|n| n == name), "missing icon {name}");
         }
     }

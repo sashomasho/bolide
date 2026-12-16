@@ -25,7 +25,7 @@ use crate::keymap::{
     ThreadEditDraft, ThreadEditTags, ThreadFind, ThreadForward, ThreadForwardAttached,
     ThreadHalfPageDown, ThreadHalfPageUp, ThreadMarkAll, ThreadNextMessage, ThreadNextThread,
     ThreadNextUnread, ThreadPageDown, ThreadPageUp, ThreadPrevMessage, ThreadPrevThread,
-    ThreadPrevUnread, ThreadRemoteImages, ThreadReply, ThreadReplyAll, ThreadScrollDown,
+    ThreadDecrypt, ThreadPrevUnread, ThreadRemoteImages, ThreadReply, ThreadReplyAll, ThreadScrollDown,
     ThreadScrollUp, ThreadSender, ThreadSpam, ThreadToggleAll, ThreadToggleFlag,
     ThreadToggleHeaders, ThreadToggleHtml, ThreadToggleMark, ThreadToggleMessage,
     ThreadToggleRecipients, ThreadToggleUnread, ThreadTop, ThreadVisual, UndoTag, ZoomReset,
@@ -33,6 +33,7 @@ use crate::keymap::{
 use crate::event_card::{self, CardActions, EventEntry};
 use crate::menu::{self, MenuItem, MenuRequest, MenuRun};
 use crate::wheel;
+use crate::crypto::{self, SigLevel, Signatures};
 use crate::filters::{self, FilteredPart};
 use crate::mail::{HeaderField, load_email, plain_text_to_rich_html};
 use crate::notmuch_db::{
@@ -43,7 +44,7 @@ use crate::thread_list::{render_status_icons, tag_colors};
 use crate::zoom::AppZoom;
 use gpui_kit::component::{
     ActiveTheme, Sizable,
-    button::Button,
+    button::{Button, ButtonVariants as _},
     input::{Input, InputEvent, InputState},
     scroll::Scrollbar,
     text::{TextView, TextViewState},
@@ -120,7 +121,26 @@ struct FilteredView {
     state: Option<(Entity<TextViewState>, Subscription)>,
 }
 
+/// The signature check of a loaded message (`crypto::verify_message`).
+enum SigCheck {
+    Checking,
+    Done(Option<Signatures>),
+    Failed(String),
+}
+
 struct LoadedMessage {
+    /// Has a signed part: `sigs` tells how the check went.
+    signed: bool,
+    sigs: SigCheck,
+    /// Has an encrypted part not decrypted yet.
+    encrypted: bool,
+    /// Only part of the message is (or was) encrypted.
+    partly_encrypted: bool,
+    /// Shown from its decrypted version.
+    decrypted: bool,
+    /// The subject inside the encryption, when decrypting revealed one
+    /// (protected headers: the stored one may be a stand-in like "...").
+    decrypted_subject: Option<String>,
     /// Persistent `TextViewState` entity built strictly from the email's genuine
     /// `text/plain` part (or `html2text` conversion for HTML-only emails).
     text_state: Option<Entity<TextViewState>>,
@@ -180,6 +200,11 @@ struct MessageSlot {
     /// paint, for find-in-thread scrolling; `None` until the body was painted.
     body_offset: Rc<Cell<Option<f32>>>,
     loaded: Option<Result<LoadedMessage, String>>,
+    /// Decryption asked for (`d`, the button, or `[crypto] auto-decrypt`).
+    decrypt_asked: bool,
+    decrypting: bool,
+    /// Why the last decryption failed (GnuPG's reason).
+    decrypt_error: Option<String>,
 }
 
 impl MessageSlot {
@@ -194,6 +219,9 @@ impl MessageSlot {
             card_top: Rc::new(Cell::new(0.0)),
             body_offset: Rc::new(Cell::new(None)),
             loaded: None,
+            decrypt_asked: false,
+            decrypting: false,
+            decrypt_error: None,
         }
     }
 
@@ -398,6 +426,12 @@ impl ThreadView {
         let result = load_email(&slot.meta.path)
             .map(|email| {
                 let parse_ms = perf::ms_since(t0);
+                let (signed, encrypted, partly_encrypted, decrypted) =
+                    (email.signed, email.encrypted, email.partly_encrypted, email.decrypted);
+                // Remote content stays blocked in decrypted mail: loading it
+                // would tell the sender (or anyone watching) it was read.
+                let allow_remote_images = allow_remote_images && !decrypted;
+                let decrypted_subject = decrypted.then(|| email.subject.clone());
                 if slot.meta.cc.is_empty() && !email.cc.is_empty() {
                     parsed_cc = Some(email.cc.clone());
                 }
@@ -477,6 +511,12 @@ impl ThreadView {
                 let show_text =
                     blitz.is_none() || (text_state.is_some() && default_use_textview);
                 LoadedMessage {
+                    signed,
+                    sigs: SigCheck::Checking,
+                    encrypted,
+                    partly_encrypted,
+                    decrypted,
+                    decrypted_subject,
                     text_state,
                     plain_text: email.plain_text,
                     blitz,
@@ -494,10 +534,99 @@ impl ThreadView {
             slot.meta.cc = cc;
         }
         let run_filters = result.is_ok() && !filters::active().is_empty();
+        let (signed, encrypted) = match &result {
+            Ok(l) => (l.signed, l.encrypted),
+            Err(_) => (false, false),
+        };
         slot.loaded = Some(result);
         if run_filters {
-            Self::run_part_filters(msg_id, slot.meta.path.clone(), cx);
+            Self::run_part_filters(msg_id.clone(), slot.meta.path.clone(), cx);
         }
+        if signed {
+            Self::run_verify(msg_id, slot.meta.path.clone(), cx);
+        }
+        if encrypted
+            && (slot.decrypt_asked || AppConfig::global(cx).auto_decrypt)
+            && slot.decrypt_error.is_none()
+        {
+            Self::start_decrypt(slot, cx);
+        }
+    }
+
+    /// Check the signatures of message `id` in the background (notmuch and
+    /// GnuPG): the banner above its body shows how it went.
+    fn run_verify(id: String, path: PathBuf, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let (vid, vpath) = (id.clone(), path.clone());
+            let result = cx
+                .background_executor()
+                .spawn(async move { crypto::verify_message(&vid, &vpath) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(slot) = this.messages.iter_mut().find(|s| s.meta.id == id) else {
+                    return;
+                };
+                if let Some(Ok(loaded)) = slot.loaded.as_mut() {
+                    loaded.sigs = match result {
+                        Ok(sigs) => SigCheck::Done(sigs),
+                        Err(e) => SigCheck::Failed(e),
+                    };
+                }
+                this.remeasure_message(&id, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Decrypt the message of `slot` in the background (GnuPG may ask for
+    /// the passphrase), then show it again from the plaintext.
+    fn start_decrypt(slot: &mut MessageSlot, cx: &mut Context<Self>) {
+        if slot.decrypting {
+            return;
+        }
+        slot.decrypt_asked = true;
+        slot.decrypting = true;
+        slot.decrypt_error = None;
+        let (id, path) = (slot.meta.id.clone(), slot.meta.path.clone());
+        cx.spawn(async move |this, cx| {
+            let (did, dpath) = (id.clone(), path.clone());
+            let result = cx
+                .background_executor()
+                .spawn(async move { crypto::decrypt_message(&did, &dpath) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let (allow, use_tv) = (this.allow_remote_images, this.default_use_textview);
+                let Some(slot) = this.messages.iter_mut().find(|s| s.meta.id == id) else {
+                    return;
+                };
+                slot.decrypting = false;
+                match result {
+                    Ok(()) => {
+                        // Read again: the body, attachments and signatures now
+                        // come from the plaintext.
+                        slot.loaded = None;
+                        Self::load_slot(slot, allow, use_tv, cx);
+                    }
+                    Err(e) => slot.decrypt_error = Some(e),
+                }
+                this.remeasure_message(&id, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Decrypt the focused message (`d`), or try again after a failure.
+    fn decrypt_focused(&mut self, cx: &mut Context<Self>) {
+        let ix = self.focused_index;
+        let Some(slot) = self.messages.get_mut(ix) else {
+            return;
+        };
+        if !matches!(&slot.loaded, Some(Ok(l)) if l.encrypted) {
+            return;
+        }
+        Self::start_decrypt(slot, cx);
+        self.list_state.remeasure_items(ix..ix + 1);
+        cx.notify();
     }
 
     /// Run the `[[part-filter]]` commands on message `id` in the background
@@ -576,6 +705,7 @@ impl ThreadView {
         Self::load_slot(slot, allow, use_tv, cx);
         if let Some(Ok(loaded)) = &slot.loaded {
             if let Some(blitz) = &loaded.blitz {
+                let allow = allow && !loaded.decrypted;
                 blitz.update(cx, |b, cx| b.set_allow_remote_images(allow, cx));
             }
         }
@@ -616,6 +746,7 @@ impl ThreadView {
             if slot.expanded {
                 if let Some(Ok(loaded)) = &slot.loaded {
                     if let Some(blitz) = &loaded.blitz {
+                        let allow = allow && !loaded.decrypted;
                         blitz.update(cx, |b, cx| b.set_allow_remote_images(allow, cx));
                     }
                 }
@@ -1698,6 +1829,18 @@ impl ThreadView {
                 "Edit draft".into(),
                 key(&ThreadEditDraft),
                 on_msg(|this, _, _, cx| this.edit_focused_draft(cx)),
+            ));
+        }
+        let encrypted = self
+            .messages
+            .get(ix)
+            .is_some_and(|s| matches!(&s.loaded, Some(Ok(l)) if l.encrypted));
+        if encrypted {
+            items.push(item(
+                "lock-open",
+                "Decrypt".into(),
+                key(&ThreadDecrypt),
+                on_msg(|this, _, _, cx| this.decrypt_focused(cx)),
             ));
         }
         items.extend([
@@ -2811,7 +2954,11 @@ impl ThreadView {
                 let wide = slot.wide_recipients;
                 let has_to = !slot.meta.to.is_empty();
                 let has_cc = !slot.meta.cc.is_empty();
-                let own_subject = differing_subject(&slot.meta.subject, &self.subject);
+                let stored_subject = match &slot.loaded {
+                    Some(Ok(l)) => l.decrypted_subject.as_deref().unwrap_or(&slot.meta.subject),
+                    _ => &slot.meta.subject,
+                };
+                let own_subject = differing_subject(stored_subject, &self.subject);
                 let wide_state = if wide {
                     slot.recipients_panel.as_ref().map(|p| p.state.clone())
                 } else {
@@ -3052,7 +3199,21 @@ impl ThreadView {
                     .child("Loading message…")
                     .into_any_element(),
             };
-            card = card.child(body);
+            // Crypto: what was decrypted or checked, then the body, or the
+            // Decrypt panel in its place (before the parts in the clear when
+            // only part of the message is encrypted).
+            if let Some(Ok(loaded)) = &slot.loaded {
+                for banner in Self::crypto_banners(ix, loaded, cx) {
+                    card = card.child(banner);
+                }
+                if loaded.encrypted {
+                    card = card.child(Self::render_encrypted_panel(ix, slot, loaded, view.clone(), window, cx));
+                }
+            }
+            let body_hidden = matches!(&slot.loaded, Some(Ok(l)) if l.encrypted && !l.partly_encrypted);
+            if !body_hidden {
+                card = card.child(body);
+            }
             if let Some(Ok(loaded)) = &slot.loaded {
                 for (fx, f) in loaded.filtered.iter().enumerate() {
                     card = card.child(Self::render_filtered_part(ix, fx, f, cx));
@@ -3406,6 +3567,184 @@ impl ThreadView {
             .into_any_element()
     }
 
+    /// One line above the body: an icon in `color`, the text, and on hover
+    /// the details.
+    fn crypto_banner(
+        id: (&'static str, usize),
+        icon: &'static str,
+        color: Hsla,
+        text: String,
+        strong: bool,
+        details: Option<String>,
+        cx: &App,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        div()
+            .id(id)
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .px_4()
+            .py_1p5()
+            .border_t_1()
+            .border_color(theme.border)
+            .text_xs()
+            .text_color(theme.foreground)
+            .when_some(details, |el, details| {
+                el.tooltip(move |window, cx| Tooltip::new(details.clone()).build(window, cx))
+            })
+            .child(lucide_icon(icon).size_4().flex_shrink_0().text_color(color))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .when(strong, |el| el.font_weight(FontWeight::SEMIBOLD))
+                    .child(text),
+            )
+            .into_any_element()
+    }
+
+    /// Decrypted, partly encrypted, and the signature check, as in notmuch-tauri.
+    fn crypto_banners(ix: usize, loaded: &LoadedMessage, cx: &App) -> Vec<AnyElement> {
+        let theme = cx.theme();
+        let mut out = Vec::new();
+        if loaded.decrypted {
+            // Only HTML can load remote content.
+            let remote = loaded.blitz.is_some();
+            out.push(Self::crypto_banner(
+                ("crypto-decrypted", ix),
+                "lock-open",
+                theme.primary,
+                format!(
+                    "Decrypted{}",
+                    if remote { " · remote content stays blocked in encrypted mail" } else { "" }
+                ),
+                false,
+                None,
+                cx,
+            ));
+        }
+        if loaded.partly_encrypted {
+            out.push(Self::crypto_banner(
+                ("crypto-partial", ix),
+                "triangle-alert",
+                theme.warning,
+                format!(
+                    "Only part of this message {} encrypted: the rest came unencrypted and may not be from the same sender",
+                    if loaded.encrypted { "is" } else { "was" }
+                ),
+                false,
+                None,
+                cx,
+            ));
+        }
+        if loaded.signed {
+            let banner = match &loaded.sigs {
+                SigCheck::Checking => {
+                    Some(("shield", theme.muted_foreground, "Checking signature…".to_string(), false, None))
+                }
+                SigCheck::Failed(e) => Some((
+                    "shield-alert",
+                    theme.warning,
+                    format!("Could not check the signature: {e}"),
+                    false,
+                    None,
+                )),
+                SigCheck::Done(None) => None,
+                SigCheck::Done(Some(s)) => {
+                    let (icon, color) = match s.level {
+                        SigLevel::Good => ("shield-check", theme.success),
+                        SigLevel::Warn => ("shield-alert", theme.warning),
+                        SigLevel::Bad => ("shield-x", theme.danger),
+                    };
+                    let what = if s.whole {
+                        "The whole message is signed."
+                    } else {
+                        "Only part of the message is signed; the rest could be from anyone."
+                    };
+                    let details = s.details.iter().map(String::as_str).chain([what]).collect::<Vec<_>>().join("\n");
+                    Some((icon, color, s.summary.clone(), s.level == SigLevel::Bad, Some(details)))
+                }
+            };
+            if let Some((icon, color, text, strong, details)) = banner {
+                out.push(Self::crypto_banner(("crypto-sig", ix), icon, color, text, strong, details, cx));
+            }
+        }
+        out
+    }
+
+    /// In place of an encrypted body: what is encrypted, and the Decrypt button.
+    fn render_encrypted_panel(
+        ix: usize,
+        slot: &MessageSlot,
+        loaded: &LoadedMessage,
+        view: Entity<Self>,
+        window: &mut Window,
+        cx: &App,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let key = menu::shortcut(window, &ThreadDecrypt, None)
+            .map(|k| format!(" ({k})"))
+            .unwrap_or_default();
+        let text: AnyElement = if slot.decrypting {
+            div()
+                .text_color(theme.muted_foreground)
+                .child("Decrypting… GnuPG may ask for your passphrase.")
+                .into_any_element()
+        } else {
+            let message = match &slot.decrypt_error {
+                Some(e) => e.clone(),
+                None if loaded.partly_encrypted => {
+                    "Part of this message is encrypted (shown after decrypting).".to_string()
+                }
+                None => "This message is encrypted.".to_string(),
+            };
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_3()
+                .child(
+                    div()
+                        .text_color(if slot.decrypt_error.is_some() {
+                            theme.danger
+                        } else {
+                            theme.foreground
+                        })
+                        .child(message),
+                )
+                .child(
+                    Button::new(("decrypt-msg", ix))
+                        .xsmall()
+                        .primary()
+                        .label(format!(
+                            "{}{key}",
+                            if slot.decrypt_error.is_some() { "Try again" } else { "Decrypt" }
+                        ))
+                        .on_click(window.listener_for(&view, move |this, _, _, cx| {
+                            this.focused_index = ix;
+                            this.decrypt_focused(cx);
+                        })),
+                )
+                .into_any_element()
+        };
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .px_4()
+            .py_3()
+            .border_t_1()
+            .border_color(theme.border)
+            .text_sm()
+            .child(lucide_icon("lock").size_5().flex_shrink_0().text_color(theme.muted_foreground))
+            .child(text)
+            .into_any_element()
+    }
+
     /// A `[[part-filter]]`'s output: what it shows, then the text (or why it failed).
     fn render_filtered_part(ix: usize, fx: usize, f: &FilteredView, cx: &App) -> AnyElement {
         let theme = cx.theme();
@@ -3692,6 +4031,9 @@ impl Render for ThreadView {
             }))
             .on_action(cx.listener(|this, _: &ThreadRemoteImages, _, cx| {
                 this.toggle_remote_images(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ThreadDecrypt, _, cx| {
+                this.decrypt_focused(cx);
             }))
             .on_action(cx.listener(|this, _: &ThreadToggleHtml, _, cx| {
                 let ix = this.focused_index;

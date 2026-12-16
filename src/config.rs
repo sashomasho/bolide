@@ -214,6 +214,9 @@ pub struct AppConfig {
     pub compose: ComposeConfig,
     /// Keybinding overrides: `scope ("global"|"list"|"thread"|"sidebar"|"compose") -> action -> keys`.
     pub keys: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+    /// `[crypto] auto-decrypt`: decrypt encrypted mail on opening, without
+    /// waiting for the Decrypt button (GnuPG may ask for the passphrase).
+    pub auto_decrypt: bool,
     /// `[[part-filter]]`: commands showing message parts as text.
     pub part_filters: Vec<crate::filters::PartFilter>,
     /// Non-fatal validation warnings for individual entries.
@@ -262,6 +265,7 @@ impl Default for AppConfig {
             compose: ComposeConfig::default(),
             keys: BTreeMap::new(),
             part_filters: Vec::new(),
+            auto_decrypt: false,
             errors: Vec::new(),
         }
     }
@@ -530,6 +534,7 @@ pub fn parse_config_str(src: &str, path: PathBuf) -> AppConfig {
                 | "compose"
                 | "keys"
                 | "part-filter"
+                | "crypto"
         ) {
             cfg.errors.push(format!("Unknown config section `[{key}]`"));
         }
@@ -558,6 +563,9 @@ pub fn parse_config_str(src: &str, path: PathBuf) -> AppConfig {
     }
     if let Some(val) = table.get("keys") {
         parse_keys(val, &mut cfg);
+    }
+    if let Some(val) = table.get("crypto") {
+        parse_crypto(val, &mut cfg);
     }
     if let Some(val) = table.get("part-filter") {
         cfg.part_filters = crate::filters::parse(val, &mut cfg.errors);
@@ -704,6 +712,24 @@ fn parse_addr_map(
                 out.insert(addr.trim().to_ascii_lowercase(), s.to_string());
             }
             None => errors.push(format!("`{label} {addr}` must be a string")),
+        }
+    }
+}
+
+fn parse_crypto(val: &toml::Value, cfg: &mut AppConfig) {
+    let Some(t) = val.as_table() else {
+        cfg.errors.push("`[crypto]` must be a TOML table".to_string());
+        return;
+    };
+    for (key, v) in t {
+        match key.as_str() {
+            "auto-decrypt" => match v.as_bool() {
+                Some(b) => cfg.auto_decrypt = b,
+                None => cfg
+                    .errors
+                    .push("`[crypto] auto-decrypt` must be true or false".to_string()),
+            },
+            other => cfg.errors.push(format!("Unknown key `[crypto] {other}`")),
         }
     }
 }

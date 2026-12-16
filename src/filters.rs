@@ -182,7 +182,9 @@ fn matching<'f>(msg: &Message, filters: &'f [PartFilter]) -> Vec<Matched<'f>> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for p in msg.parts() {
-        if matches!(p.kind(), PartKind::Multipart | PartKind::Message(_)) {
+        if matches!(p.kind(), PartKind::Multipart | PartKind::Message(_))
+            || crate::crypto::inside_encrypted(&p)
+        {
             continue;
         }
         let mime = part_mime(&p);
@@ -269,8 +271,8 @@ fn run(command: &str, input: &[u8], mime: &str, name: Option<&str>) -> Result<St
     Ok(String::from_utf8_lossy(&out).trim_end().to_string())
 }
 
-type CacheKey = (PathBuf, Vec<PartFilter>);
-/// Filtered parts by message file and filters: a filter runs once per
+type CacheKey = (PathBuf, bool, Vec<PartFilter>);
+/// Filtered parts by message file (and whether decrypted) and filters: a filter runs once per
 /// message, not on every expand.
 static CACHE: Mutex<Option<HashMap<CacheKey, Arc<Vec<FilteredPart>>>>> = Mutex::new(None);
 const CACHE_MAX: usize = 200;
@@ -282,11 +284,12 @@ pub fn filter_message(path: &Path) -> Arc<Vec<FilteredPart>> {
     if filters.is_empty() {
         return Arc::default();
     }
-    let key = (path.to_path_buf(), filters.clone());
+    let decrypted = crate::crypto::decrypted(path).is_some();
+    let key = (path.to_path_buf(), decrypted, filters.clone());
     if let Some(hit) = CACHE.lock().unwrap().as_ref().and_then(|c| c.get(&key).cloned()) {
         return hit;
     }
-    let out = match std::fs::read(path) {
+    let out = match crate::crypto::read_message(path) {
         Ok(raw) => match MessageParser::default().parse(&raw) {
             Some(msg) => filter_parsed(&msg, &filters),
             None => Vec::new(),

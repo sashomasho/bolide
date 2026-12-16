@@ -282,6 +282,15 @@
 # prev-thread    = ["shift-k"]
 # close          = ["q", "escape"]
 
+# Encrypted mail (PGP/MIME, S/MIME) is decrypted by notmuch/GnuPG, so your
+# keyring, gpg-agent and notmuch's own [crypto] settings apply. By default it
+# waits for the Decrypt button (or d), since GnuPG may ask for the passphrase;
+# with this, opening the message decrypts it. The plaintext is kept in memory
+# only, and remote content stays blocked in it. Signed mail is checked when
+# shown: the banner above the body says how it went (hover for details).
+[crypto]
+# auto-decrypt = true
+
 # Part filters: a command that shows a message part as text under the message
 # (like mailcap's copiousoutput), for parts the app does not show itself. A
 # part matches by type ("type/subtype" or "type/*"; one or a list) or by file

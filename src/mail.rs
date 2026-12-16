@@ -31,6 +31,15 @@ pub struct ParsedEmail {
     pub attachments: Vec<AttachmentMeta>,
     /// Calendar invites among the parts (`calendar.rs`), shown as event cards.
     pub events: Vec<CalendarEvent>,
+    /// Has a `multipart/signed` part (verified separately, `crypto.rs`).
+    pub signed: bool,
+    /// Has an encrypted part not decrypted yet.
+    pub encrypted: bool,
+    /// Only part of the message is (or was) encrypted: the rest came in the
+    /// clear and may not be from the sender of the encrypted part.
+    pub partly_encrypted: bool,
+    /// Read from its decrypted version (`crypto::decrypt_message`).
+    pub decrypted: bool,
 }
 
 /// Load an email from either a single Maildir message file or a Maildir folder.
@@ -40,9 +49,14 @@ pub struct ParsedEmail {
 /// contains an HTML body (falling back to the newest parseable message).
 pub fn load_email(path: &Path) -> Result<ParsedEmail> {
     if path.is_file() {
-        let raw = fs::read(path)
+        let raw = crate::crypto::read_message(path)
             .with_context(|| format!("failed to read email file: {}", path.display()))?;
-        return parse_rfc822(&raw, path.display().to_string());
+        let mut email = parse_rfc822(&raw, path.display().to_string())?;
+        if let Some(d) = crate::crypto::decrypted(path) {
+            email.decrypted = true;
+            email.partly_encrypted = d.partial;
+        }
+        return Ok(email);
     }
 
     if path.is_dir() {
@@ -203,6 +217,10 @@ pub fn parse_rfc822(raw: &[u8], source_label: String) -> Result<ParsedEmail> {
         plain_text,
         attachments,
         events,
+        signed: crate::crypto::has_signature(&message),
+        encrypted: crate::crypto::is_encrypted(&message),
+        partly_encrypted: crate::crypto::has_clear_parts(&message),
+        decrypted: false,
     })
 }
 
@@ -283,6 +301,8 @@ pub fn attachment_parts<'a>(
             !p.content_disposition().is_some_and(|d| d.is_inline()) || p.content_id().is_none()
         })
         .filter(|p| !is_crypto_wrapper_mime(&part_mime(p)))
+        // The ciphertext and its control part are nothing to open.
+        .filter(|p| !crate::crypto::inside_encrypted(p))
 }
 
 /// Extract attachment metadata in the exact index order used by [`attachment_parts`].
@@ -724,6 +744,10 @@ pub fn sample_email() -> ParsedEmail {
         ),
         attachments: Vec::new(),
         events: Vec::new(),
+        signed: false,
+        encrypted: false,
+        partly_encrypted: false,
+        decrypted: false,
     }
 }
 

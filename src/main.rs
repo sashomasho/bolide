@@ -6,6 +6,7 @@ mod calendar;
 mod compose;
 mod compose_view;
 mod config;
+mod crypto;
 mod dates;
 mod editor;
 mod menu;

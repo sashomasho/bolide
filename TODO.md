@@ -4,7 +4,7 @@ Features notmuch-tauri (taurid) has that this app does not yet.
 
 ## Bigger
 
-- [ ] **Encrypted and signed mail**: decrypt PGP/MIME and S/MIME through
+- [x] **Encrypted and signed mail**: decrypt PGP/MIME and S/MIME through
   notmuch/GnuPG (a Decrypt button and `d`, `[crypto] auto-decrypt`), and show
   whether signatures verify. Keep the plaintext in memory only, with remote
   content blocked in it.

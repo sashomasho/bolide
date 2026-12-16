@@ -45,7 +45,7 @@ pub enum AttachmentOp {
 
 /// Extract attachment metadata directly from a Maildir message file.
 pub fn list_attachments_from_file(path: &Path) -> Result<Vec<AttachmentMeta>> {
-    let raw = fs::read(path)
+    let raw = crate::crypto::read_message(path)
         .with_context(|| format!("failed to read message file: {}", path.display()))?;
     let msg = MessageParser::default()
         .parse(&raw)
@@ -55,7 +55,7 @@ pub fn list_attachments_from_file(path: &Path) -> Result<Vec<AttachmentMeta>> {
 
 /// Decode attachment `index` of a Maildir message file: `(safe_name, mime, bytes)`.
 pub fn load_attachment_bytes(path: &Path, index: usize) -> Result<(String, String, Vec<u8>)> {
-    let raw = fs::read(path)
+    let raw = crate::crypto::read_message(path)
         .with_context(|| format!("failed to read message file: {}", path.display()))?;
     let msg = MessageParser::default()
         .parse(&raw)
@@ -97,7 +97,7 @@ pub fn save_attachment(message_path: &Path, index: usize, save_dir: &Path) -> Re
 
 /// Save every attachment of a message into `save_dir` without overwriting.
 pub fn save_all_attachments(message_path: &Path, save_dir: &Path) -> Result<Vec<PathBuf>> {
-    let raw = fs::read(message_path)
+    let raw = crate::crypto::read_message(message_path)
         .with_context(|| format!("failed to read message file: {}", message_path.display()))?;
     let msg = MessageParser::default()
         .parse(&raw)
