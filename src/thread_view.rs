@@ -40,7 +40,7 @@ use crate::notmuch_db::{
     DbRevision, TagUpdate, ThreadDetail, ThreadMessageMeta, from_sender_query,
     load_thread_messages_if_changed,
 };
-use crate::thread_list::{render_status_icons, tag_colors};
+use crate::thread_list::{render_status_icons, render_tag_chip};
 use crate::zoom::AppZoom;
 use gpui_kit::component::{
     ActiveTheme, Sizable,
@@ -2606,17 +2606,14 @@ impl ThreadView {
             .filter(|t| !cfg.is_tag_hidden(t))
             .take(4)
         {
-            let (pill_bg, pill_fg) = tag_colors(tag, theme.is_dark(), cfg);
-            tags_el = tags_el.child(
-                div()
-                    .px_1p5()
-                    .py_0p5()
-                    .rounded_sm()
-                    .bg(pill_bg)
-                    .text_color(pill_fg)
-                    .text_xs()
-                    .child(tag.clone()),
-            );
+            tags_el = tags_el.child(render_tag_chip(
+                "msg-tag",
+                ix,
+                tag,
+                cfg,
+                theme.is_dark(),
+                theme.muted_foreground,
+            ));
         }
 
         // Per-message HTML (Blitz) <-> Plain Text (TextView) toggle when both parts exist.

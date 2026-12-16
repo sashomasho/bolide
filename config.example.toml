@@ -119,16 +119,16 @@
 # en_CA, en_AU, en_NZ, en_PH and en_IN in LC_ALL / LC_TIME / LANG, else 24h).
 # time-format = "locale"
 
-# Tags omitted from tag pill strips in list rows and message headers.
-# By default, inbox, replied, attachment, signed and encrypted render as status
-# icons and unread renders as bold; set `[]` to show every tag as a pill.
+# Tags omitted from tag pill strips in list rows and message headers. Tags
+# with a `status-icons` slot never show as pills, so they need no entry here;
+# unread (shown as bold) is hidden by default. `[]` shows unread as a pill too.
 # Still visible and editable inside the `l` tag prompt.
-# hidden-tags = ["inbox", "unread", "replied", "attachment", "signed", "encrypted"]
+# hidden-tags = ["unread"]
 
 # Fixed-width status icon slots shown before tag pills in thread lists and
 # message headers: one slot per entry, "a|b" shows the icon of the first tag
 # present. Any tag can have a slot; `[]` turns status icons off.
-# status-icons = ["inbox", "replied|passed", "attachment", "encrypted|signed"]
+status-icons = ["inbox", "replied|passed", "attachment", "encrypted|signed", "flagged"]
 
 # Status icon placement in thread-list rows:
 # - "end" (default): compact icons flush-right after Subject (slot 0 anchored on right)
@@ -140,7 +140,12 @@
 # icon-colors = "tag"
 
 # Icons for tags (Lucide icon names or Material Symbols aliases), used by
-# `status-icons`. These are the defaults; add or override any tag.
+# `status-icons`. These are the defaults; add or override any tag. A
+# `status-icons` tag with no icon here or built in gets a generic one, and a
+# config warning says so.
+# A tag with a slot in `[display] status-icons` shows there, never also as a
+# pill. Any other tag listed here shows as its icon in place of its pill
+# (the name on hover), e.g. flagged = "star".
 [tag-icons]
 # inbox = "inbox"
 # replied = "reply"
@@ -148,7 +153,8 @@
 # attachment = "paperclip"       # or Material alias "attach_file"
 # encrypted = "lock"
 # signed = "shield-check"        # or Material alias "verified_user"
-# todo = "square-check"          # or Material alias "check_box"
+# flagged = "star"
+# todo = "square-check"          # not built in; or Material alias "check_box"
 
 # Tag pill color overrides.
 # By default, every tag gets a deterministic OKLCH color hashed from its name

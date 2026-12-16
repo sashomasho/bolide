@@ -308,6 +308,7 @@ pub const DEFAULT_TAG_ICONS: &[(&str, &str)] = &[
     ("attachment", "paperclip"),
     ("encrypted", "lock"),
     ("signed", "shield-check"),
+    ("flagged", "star"),
 ];
 
 /// Default Lucide icon name for a status tag when not overridden in `[tag-icons]`.

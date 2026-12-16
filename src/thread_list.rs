@@ -1805,18 +1805,7 @@ impl ThreadListView {
                 .gap_1()
                 .flex_shrink_0();
             for tag in visible_tags {
-                let (pill_bg, pill_fg) = tag_colors(tag, theme.is_dark(), cfg);
-                strip = strip.child(
-                    div()
-                        .px_1p5()
-                        .py_0p5()
-                        .rounded_sm()
-                        .bg(pill_bg)
-                        .text_color(pill_fg)
-                        .text_xs()
-                        .font_weight(FontWeight::NORMAL)
-                        .child(tag.clone()),
-                );
+                strip = strip.child(render_tag_chip("row-tag", ix, tag, cfg, theme.is_dark(), theme.muted_foreground));
             }
             Some(strip)
         };
@@ -2495,6 +2484,43 @@ impl Render for ThreadListView {
 
 pub(crate) fn tag_colors(tag: &str, dark: bool, cfg: &AppConfig) -> (Hsla, Hsla) {
     cfg.tag_pill_colors(tag, dark)
+}
+
+/// A tag in a pill strip: its `[tag-icons]` icon (in the tag's color, the
+/// name on hover) when it has one, else a pill with its name.
+pub(crate) fn render_tag_chip(
+    id_prefix: &str,
+    item_ix: usize,
+    tag: &str,
+    cfg: &AppConfig,
+    dark: bool,
+    muted_fg: Hsla,
+) -> AnyElement {
+    if let Some(icon_name) = cfg.pill_icon(tag) {
+        let tip = tag_icon_tooltip(tag).to_string();
+        return div()
+            .id(SharedString::from(format!("{id_prefix}-{item_ix}-{tag}")))
+            .w_4()
+            .h_4()
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_shrink_0()
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .child(lucide_icon(icon_name).size_3p5().text_color(cfg.tag_icon_color(tag, muted_fg)))
+            .into_any_element();
+    }
+    let (pill_bg, pill_fg) = tag_colors(tag, dark, cfg);
+    div()
+        .px_1p5()
+        .py_0p5()
+        .rounded_sm()
+        .bg(pill_bg)
+        .text_color(pill_fg)
+        .text_xs()
+        .font_weight(FontWeight::NORMAL)
+        .child(tag.to_string())
+        .into_any_element()
 }
 
 /// Approximate width (in base `1.0x` pixels) of a `text_xs()` date label so

@@ -77,16 +77,9 @@ pub const DEFAULT_POLL_SECONDS: u32 = 30;
 pub const DEFAULT_STATUS_ICONS: &[&str] =
     &["inbox", "replied|passed", "attachment", "encrypted|signed"];
 
-/// Default `[display] hidden-tags`: `unread` renders as bold text and the rest
-/// render as status icons; `hidden-tags = []` shows every tag as a pill.
-pub const DEFAULT_HIDDEN_TAGS: &[&str] = &[
-    "inbox",
-    "unread",
-    "replied",
-    "attachment",
-    "signed",
-    "encrypted",
-];
+/// Default `[display] hidden-tags`: `unread` renders as bold text. Tags with a
+/// `status-icons` slot need no entry: they never show as pills.
+pub const DEFAULT_HIDDEN_TAGS: &[&str] = &["unread"];
 
 fn parse_status_slot(raw: &str) -> Vec<String> {
     raw.split('|')
@@ -322,9 +315,16 @@ impl AppConfig {
             .unwrap_or_else(|| "tag:inbox".to_string())
     }
 
-    /// Whether `tag` should be hidden from tag pill strips.
+    /// Whether `tag` stays out of tag pill strips: listed in `hidden-tags`,
+    /// or shown by a `status-icons` slot already.
     pub fn is_tag_hidden(&self, tag: &str) -> bool {
-        self.hidden_tags.contains(tag)
+        self.hidden_tags.contains(tag) || self.status_icons.iter().flatten().any(|t| t == tag)
+    }
+
+    /// The icon `tag` shows as in tag pill strips instead of a pill: its own
+    /// `[tag-icons]` entry (built-in defaults only feed status slots).
+    pub fn pill_icon(&self, tag: &str) -> Option<&'static str> {
+        self.tag_icons.get(tag).copied()
     }
 
     /// Resolve pill `(background, foreground)` colors for `tag`.
@@ -552,6 +552,7 @@ pub fn parse_config_str(src: &str, path: PathBuf) -> AppConfig {
     if let Some(val) = table.get("tag-icons") {
         parse_tag_icons(val, &mut cfg);
     }
+    warn_status_tags_without_icons(&mut cfg);
     if let Some(val) = table.get("attachments") {
         parse_attachments(val, &mut cfg);
     }
@@ -1099,6 +1100,23 @@ fn parse_tag_colors(val: &toml::Value, cfg: &mut AppConfig) {
                 "`[tag-colors] {tag}` must be a hue (0-359) or hex string (`#rrggbb`)"
             ));
         }
+    }
+}
+
+/// A `status-icons` tag with no icon (none in `[tag-icons]`, none built in)
+/// falls back to a generic tag icon: say which ones.
+fn warn_status_tags_without_icons(cfg: &mut AppConfig) {
+    let mut missing: Vec<String> = Vec::new();
+    for tag in cfg.status_icons.iter().flatten() {
+        if !cfg.tag_icons.contains_key(tag) && icons::default_tag_icon(tag).is_none() && !missing.contains(tag) {
+            missing.push(tag.clone());
+        }
+    }
+    for tag in missing {
+        cfg.errors.push(format!(
+            "`[display] status-icons` tag `{tag}` has no icon: set one with `[tag-icons] {tag} = \"…\"` \
+             (a generic tag icon is shown meanwhile)"
+        ));
     }
 }
 
@@ -1692,6 +1710,46 @@ query = "tag:flagged"
     }
 
     #[::core::prelude::v1::test]
+    fn status_tags_without_an_icon_are_reported() {
+        let cfg = parse_config_str(
+            r##"
+            [display]
+            status-icons = ["inbox", "flagged", "todo|later", "todo"]
+            [tag-icons]
+            later = "clock"
+            "##,
+            PathBuf::from("icons.toml"),
+        );
+        // inbox and flagged are built in, later is set; todo is reported once.
+        assert_eq!(cfg.errors.len(), 1, "errors: {:?}", cfg.errors);
+        assert!(cfg.errors[0].contains("tag `todo` has no icon"), "{}", cfg.errors[0]);
+        assert_eq!(cfg.tag_icon("flagged"), "star");
+    }
+
+    #[::core::prelude::v1::test]
+    fn slotted_tags_lose_their_pill_and_tag_icons_replace_pills() {
+        let cfg = parse_config_str(
+            r##"
+            [display]
+            hidden-tags = []
+            status-icons = ["flagged|replied", "inbox"]
+            [tag-icons]
+            flagged = "star"
+            work = "briefcase"
+            "##,
+            PathBuf::from("icons.toml"),
+        );
+        assert!(cfg.errors.is_empty(), "errors: {:?}", cfg.errors);
+        // A status slot shows them already.
+        assert!(cfg.is_tag_hidden("flagged") && cfg.is_tag_hidden("replied") && cfg.is_tag_hidden("inbox"));
+        // No slot: an icon in the pill strip, or the pill.
+        assert!(!cfg.is_tag_hidden("work"));
+        assert_eq!(cfg.pill_icon("work"), Some("briefcase"));
+        assert_eq!(cfg.pill_icon("attachment"), None, "built-in icons don't replace pills");
+        assert_eq!(cfg.pill_icon("other"), None);
+    }
+
+    #[::core::prelude::v1::test]
     fn parses_tag_icons_status_slots_and_hidden_tags_defaults() {
         // Default config hides standard status/unread tags and provides 4 status slots.
         let def = AppConfig::default();
@@ -1739,7 +1797,9 @@ query = "tag:flagged"
             "##,
             PathBuf::from("icons.toml"),
         );
-        assert!(cfg.errors.is_empty(), "errors: {:?}", cfg.errors);
+        // Only the tag with no icon anywhere.
+        assert_eq!(cfg.errors.len(), 1, "errors: {:?}", cfg.errors);
+        assert!(cfg.errors[0].contains("`unknown-tag` has no icon"), "{}", cfg.errors[0]);
         assert!(!cfg.is_tag_hidden("inbox"));
         assert!(!cfg.is_tag_hidden("unread"));
         assert_eq!(cfg.icon_colors, IconColors::None);
