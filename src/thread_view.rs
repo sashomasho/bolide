@@ -2787,10 +2787,9 @@ impl ThreadView {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(dates::format_compact(
+                            .child(dates::format_exact(
                                 slot.meta.date,
-                                &Zoned::now(),
-                                cfg.relative_hours,
+                                Zoned::now().time_zone(),
                                 cfg.time_format,
                             )),
                     ),

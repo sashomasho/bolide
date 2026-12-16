@@ -92,6 +92,17 @@ pub fn format_compact(
     }
 }
 
+/// Exact label for `unix_secs` in `tz`, for message headers: weekday, date
+/// with the year, and the time per `[display] time-format`
+/// ("Thu, Dec 11 2025, 15:30").
+pub fn format_exact(unix_secs: i64, tz: &jiff::tz::TimeZone, time_format: TimeFormat) -> String {
+    let Ok(ts) = Timestamp::from_second(unix_secs) else {
+        return String::new();
+    };
+    let zdt = ts.to_zoned(tz.clone());
+    format!("{}, {}", zdt.strftime("%a, %b %-d %Y"), time_of_day(zdt.datetime(), time_format))
+}
+
 /// A time of day ("15:30" / "03:30 PM"), per `[display] time-format`.
 pub fn time_of_day(dt: DateTime, time_format: TimeFormat) -> String {
     let fmt = if time_format.is_12h() { "%I:%M %p" } else { "%H:%M" };
@@ -129,6 +140,14 @@ mod tests {
 
     fn f(secs: i64, rel: u32, tf: TimeFormat) -> String {
         format_compact(secs, &at(NOW), rel, tf)
+    }
+
+    #[test]
+    fn exact_labels_always_have_the_date_and_time() {
+        let tz = TimeZone::UTC;
+        assert_eq!(format_exact(NOW - 30, &tz, TimeFormat::H24), "Thu, Dec 11 2025, 09:59");
+        assert_eq!(format_exact(NOW + 5 * 3600, &tz, TimeFormat::H12), "Thu, Dec 11 2025, 03:00 PM");
+        assert_eq!(format_exact(NOW - 400 * 86400, &tz, TimeFormat::H24), "Wed, Nov 6 2024, 10:00");
     }
 
     #[test]
