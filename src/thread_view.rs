@@ -1346,8 +1346,14 @@ impl ThreadView {
             self.mark_range(anchor, clamped, &base);
         }
         if reveal {
+            // The message's header at the top, whichever way it moved (the
+            // list's own "reveal" scrolls the least: down, it would only bring
+            // the message's end into view, or not move at all).
             self.smooth.stop();
-            self.list_state.scroll_to_reveal_item(clamped);
+            self.list_state.scroll_to(ListOffset {
+                item_ix: clamped,
+                offset_in_item: px(0.0),
+            });
         }
         cx.notify();
     }
