@@ -40,6 +40,7 @@ use crate::notmuch_db::{
     DbRevision, TagUpdate, ThreadDetail, ThreadMessageMeta, from_sender_query,
     load_thread_messages_if_changed,
 };
+use crate::subject::subject_changed;
 use crate::thread_list::{render_status_icons, render_tag_chip};
 use crate::zoom::AppZoom;
 use gpui_kit::component::{
@@ -237,9 +238,13 @@ impl MessageSlot {
     }
 }
 
-/// The message's own subject when it differs from the thread's.
-fn differing_subject<'a>(own: &'a str, thread: &str) -> Option<&'a str> {
-    (!own.is_empty() && !own.trim().eq_ignore_ascii_case(thread.trim())).then_some(own)
+/// The subject a message card shows: the one decrypting revealed, else the
+/// stored one.
+fn shown_subject(slot: &MessageSlot) -> &str {
+    match &slot.loaded {
+        Some(Ok(l)) => l.decrypted_subject.as_deref().unwrap_or(&slot.meta.subject),
+        _ => &slot.meta.subject,
+    }
 }
 
 pub struct ThreadView {
@@ -1659,8 +1664,9 @@ impl ThreadView {
         if !slot.wide_recipients {
             slot.recipients_panel = None;
         } else if slot.recipients_panel.is_none() {
-            let subject = differing_subject(&slot.meta.subject, thread_subject);
-            let html = recipients_to_html(&slot.meta.to, &slot.meta.cc, subject);
+            let subject = shown_subject(slot);
+            let changed = subject_changed(subject, thread_subject);
+            let html = recipients_to_html(&slot.meta.to, &slot.meta.cc, subject, changed);
             slot.recipients_panel = Some(Self::panel_text(&slot.meta.id, &html, cx));
         }
     }
@@ -2953,11 +2959,15 @@ impl ThreadView {
                 let wide = slot.wide_recipients;
                 let has_to = !slot.meta.to.is_empty();
                 let has_cc = !slot.meta.cc.is_empty();
-                let stored_subject = match &slot.loaded {
-                    Some(Ok(l)) => l.decrypted_subject.as_deref().unwrap_or(&slot.meta.subject),
-                    _ => &slot.meta.subject,
+                // Always shown (the toolbar title may be cut short); accented
+                // when it says something the thread's doesn't.
+                let own_subject = shown_subject(slot);
+                let subject_is_new = subject_changed(own_subject, &self.subject);
+                let own_subject = if own_subject.trim().is_empty() {
+                    "(no subject)".to_string()
+                } else {
+                    own_subject.to_string()
                 };
-                let own_subject = differing_subject(stored_subject, &self.subject);
                 let wide_state = if wide {
                     slot.recipients_panel.as_ref().map(|p| p.state.clone())
                 } else {
@@ -3029,15 +3039,26 @@ impl ThreadView {
                                 .when(has_cc, |el| {
                                     el.child(rcpt_row("msg-cc", "Cc", &slot.meta.cc))
                                 })
-                                .when_some(own_subject, |el, subject| {
-                                    el.child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .truncate()
-                                            .child(format!("Subject: {subject}")),
-                                    )
-                                })
+                                .child(
+                                    div()
+                                        .flex()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(div().flex_shrink_0().child("Subject:\u{a0}"))
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .when(subject_is_new, |el| {
+                                                    // Primary is a fill color; link is
+                                                    // the readable one for text.
+                                                    el.text_color(theme.link)
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                })
+                                                .child(own_subject),
+                                        ),
+                                )
                             }),
                     )
                     .child(
@@ -4193,7 +4214,7 @@ fn headers_to_html(headers: &[HeaderField]) -> String {
 }
 
 /// Render full To / Cc (and differing Subject) as selectable HTML.
-fn recipients_to_html(to: &str, cc: &str, subject: Option<&str>) -> String {
+fn recipients_to_html(to: &str, cc: &str, subject: &str, changed: bool) -> String {
     let mut out = String::new();
     for (label, value) in [("To", to), ("Cc", cc)] {
         if !value.trim().is_empty() {
@@ -4204,9 +4225,15 @@ fn recipients_to_html(to: &str, cc: &str, subject: Option<&str>) -> String {
             out.push_str("</p>");
         }
     }
-    if let Some(s) = subject {
+    if !subject.trim().is_empty() {
         out.push_str("<p><b>Subject:</b> ");
-        out.push_str(&escape_html(s));
+        if changed {
+            out.push_str("<b>");
+        }
+        out.push_str(&escape_html(subject));
+        if changed {
+            out.push_str("</b>");
+        }
         out.push_str("</p>");
     }
     out

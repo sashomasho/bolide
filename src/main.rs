@@ -21,6 +21,7 @@ mod keymap;
 mod mail;
 mod notmuch_db;
 mod sidebar;
+mod subject;
 mod tag_complete;
 mod wheel;
 mod thread_list;
