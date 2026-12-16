@@ -134,6 +134,29 @@ fn partly_encrypted(original: &[u8]) -> bool {
     mail_parser::MessageParser::new().parse(original).is_some_and(|m| has_clear_parts(&m))
 }
 
+/// An armored PGP block written into the text itself (inline PGP), which
+/// notmuch neither decrypts nor verifies: only PGP/MIME and S/MIME are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InlinePgp {
+    Encrypted,
+    Signed,
+}
+
+/// The inline PGP block `text` holds, if any (an encrypted one wins). Only
+/// lines that are the armor line alone count, so quoted ones (`> -----…`)
+/// don't.
+pub fn inline_pgp(text: &str) -> Option<InlinePgp> {
+    let mut found = None;
+    for line in text.lines() {
+        match line.trim() {
+            "-----BEGIN PGP MESSAGE-----" => return Some(InlinePgp::Encrypted),
+            "-----BEGIN PGP SIGNED MESSAGE-----" => found = Some(InlinePgp::Signed),
+            _ => {}
+        }
+    }
+    found
+}
+
 /// [`partly_encrypted`] for a parsed message. A `multipart/signed` around the
 /// encryption (encrypt-then-sign) adds nothing readable: it doesn't count.
 pub fn has_clear_parts(msg: &mail_parser::Message) -> bool {
@@ -671,6 +694,17 @@ mod tests {
         assert_eq!(msg.subject(), Some("Real \u{fc}ber  Injected: x"));
         assert_eq!(msg.to().and_then(|t| t.first()).and_then(|a| a.address()), Some("b@x.invalid"));
         assert_eq!(msg.body_text(0).as_deref().map(str::trim), Some("body"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn inline_pgp_blocks_are_found_on_their_own_lines() {
+        let signed = "Hi\r\n-----BEGIN PGP SIGNED MESSAGE-----\r\nHash: SHA256\r\n\r\ntext\r\n-----BEGIN PGP SIGNATURE-----\r\n";
+        assert_eq!(inline_pgp(signed), Some(InlinePgp::Signed));
+        let both = format!("{signed}\n  -----BEGIN PGP MESSAGE-----  \nhF4D\n");
+        assert_eq!(inline_pgp(&both), Some(InlinePgp::Encrypted));
+        assert_eq!(inline_pgp("> -----BEGIN PGP MESSAGE-----\n> hF4D"), None, "quoted");
+        assert_eq!(inline_pgp("see -----BEGIN PGP MESSAGE----- in the docs"), None);
+        assert_eq!(inline_pgp(""), None);
     }
 
     #[::core::prelude::v1::test]

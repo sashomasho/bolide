@@ -33,7 +33,7 @@ use crate::keymap::{
 use crate::event_card::{self, CardActions, EventEntry};
 use crate::menu::{self, MenuItem, MenuRequest, MenuRun};
 use crate::wheel;
-use crate::crypto::{self, SigLevel, Signatures};
+use crate::crypto::{self, InlinePgp, SigLevel, Signatures, inline_pgp};
 use crate::filters::{self, FilteredPart};
 use crate::mail::{HeaderField, load_email, plain_text_to_rich_html};
 use crate::notmuch_db::{
@@ -141,6 +141,8 @@ struct LoadedMessage {
     /// The subject inside the encryption, when decrypting revealed one
     /// (protected headers: the stored one may be a stand-in like "...").
     decrypted_subject: Option<String>,
+    /// An armored PGP block in the text, which isn't checked (inline PGP).
+    inline_pgp: Option<InlinePgp>,
     /// Persistent `TextViewState` entity built strictly from the email's genuine
     /// `text/plain` part (or `html2text` conversion for HTML-only emails).
     text_state: Option<Entity<TextViewState>>,
@@ -517,6 +519,7 @@ impl ThreadView {
                     partly_encrypted,
                     decrypted,
                     decrypted_subject,
+                    inline_pgp: inline_pgp(&email.plain_text),
                     text_state,
                     plain_text: email.plain_text,
                     blitz,
@@ -3633,6 +3636,31 @@ impl ThreadView {
                 ),
                 false,
                 None,
+                cx,
+            ));
+        }
+        if let Some(kind) = loaded.inline_pgp {
+            let (icon, text) = match kind {
+                InlinePgp::Encrypted => (
+                    "lock",
+                    "Inline PGP: the encrypted block in this text is not decrypted here",
+                ),
+                InlinePgp::Signed => (
+                    "shield-alert",
+                    "Inline PGP: the signature in this text is not checked",
+                ),
+            };
+            out.push(Self::crypto_banner(
+                ("crypto-inline", ix),
+                icon,
+                theme.warning,
+                text.to_string(),
+                false,
+                Some(
+                    "Only PGP/MIME and S/MIME mail is decrypted and verified. Treat the block, \
+                     and any text around it, as unverified."
+                        .to_string(),
+                ),
                 cx,
             ));
         }
