@@ -1190,6 +1190,9 @@ fn email_ua_stylesheets() -> Vec<UserAgentStylesheet> {
             // UA origin lets responsive author CSS (`float: none !important`) win.
             UserAgentStylesheet::parse(
                 r#"
+                /* Mail that names no font: sans-serif, as mail clients show
+                   it (Blitz's default, like a browser's, is serif). */
+                html { font-family: sans-serif; }
                 table[align="left" i]  { float: left; }
                 table[align="right" i] { float: right; }
                 table[align="center" i] { margin-left: auto; margin-right: auto; }
