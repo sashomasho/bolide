@@ -94,6 +94,12 @@ pub enum ThreadViewEvent {
     OpenContextMenu(MenuRequest),
     /// A short message for the status toast (`is_error`).
     Toast(String, bool),
+    /// Show a message's image attachments in the lightbox, from `items[index]`.
+    PreviewAttachments {
+        message_path: PathBuf,
+        items: Vec<AttachmentMeta>,
+        index: usize,
+    },
     /// Perform an open / save / save-as / save-all action on a message's attachments.
     AttachmentAction {
         message_path: PathBuf,
@@ -106,6 +112,8 @@ pub enum ThreadViewEvent {
         message_path: PathBuf,
         index: usize,
         name: String,
+        /// An image the lightbox can show.
+        previewable: bool,
         total_count: usize,
         position: Point<Pixels>,
     },
@@ -3548,6 +3556,12 @@ impl ThreadView {
             // Chips line up at the bottom, under the thumbnails.
             .items_end()
             .gap_1p5();
+        // What the lightbox steps through: the images with a thumbnail.
+        let gallery: Vec<AttachmentMeta> = attachments
+            .iter()
+            .filter(|a| thumbs.is_some_and(|m| m.contains_key(&a.index)))
+            .cloned()
+            .collect();
 
         for att in attachments {
             let icon_name = attachment_icon(&att.name, &att.mime);
@@ -3562,6 +3576,7 @@ impl ThreadView {
             let name_click = att.name.clone();
             let name_menu = att.name.clone();
             let att_index = att.index;
+            let previewable = attachments::wants_thumbnail(att);
 
             let chip = div()
                     .id(("att-chip", (msg_ix << 12) | att.index))
@@ -3604,6 +3619,7 @@ impl ThreadView {
                                 message_path: path_menu.clone(),
                                 index: att_index,
                                 name: name_menu.clone(),
+                                previewable,
                                 total_count: total,
                                 position: event.position,
                             });
@@ -3638,7 +3654,9 @@ impl ThreadView {
             let (w, h) = (size.width.0 as f32, size.height.0 as f32);
             let scale = (240.0 / w).min(120.0 / h).min(1.0);
             let (path_open, name_open) = (message_path.clone(), att.name.clone());
-            let thumb_tip = format!("{} · Click: open · Shift+Click: save", att.name);
+            let items = gallery.clone();
+            let at = gallery.iter().position(|a| a.index == att.index).unwrap_or(0);
+            let thumb_tip = format!("{} · Click: preview · Shift+Click: save", att.name);
             strip = strip.child(
                 div()
                     .flex()
@@ -3664,17 +3682,20 @@ impl ThreadView {
                                 MouseButton::Left,
                                 window.listener_for(view, move |_this, event: &MouseDownEvent, _, cx| {
                                     cx.stop_propagation();
-                                    let op = if event.modifiers.shift {
-                                        AttachmentOp::Save
+                                    if event.modifiers.shift {
+                                        cx.emit(ThreadViewEvent::AttachmentAction {
+                                            message_path: path_open.clone(),
+                                            index: att_index,
+                                            name: name_open.clone(),
+                                            op: AttachmentOp::Save,
+                                        });
                                     } else {
-                                        AttachmentOp::Open
-                                    };
-                                    cx.emit(ThreadViewEvent::AttachmentAction {
-                                        message_path: path_open.clone(),
-                                        index: att_index,
-                                        name: name_open.clone(),
-                                        op,
-                                    });
+                                        cx.emit(ThreadViewEvent::PreviewAttachments {
+                                            message_path: path_open.clone(),
+                                            items: items.clone(),
+                                            index: at,
+                                        });
+                                    }
                                 }),
                             )
                             // The image's own corners: the box's clip is square.

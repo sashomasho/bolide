@@ -37,6 +37,8 @@ pub enum OpenOutcome {
 /// Action requested for an attachment (or all attachments of a message).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AttachmentOp {
+    /// In the lightbox (image attachments).
+    Preview,
     Open,
     Save,
     SaveAs,
@@ -530,9 +532,24 @@ pub fn thumbnails(path: &Path, indices: &[usize]) -> Vec<(usize, image::RgbaImag
         .collect()
 }
 
-/// `bytes` decoded, turned upright (EXIF orientation), shrunk to fit
-/// `THUMB_MAX` and converted to BGRA.
+/// `bytes` decoded for the thumbnail: see `decode_fitted`.
 pub fn thumbnail(bytes: &[u8]) -> Option<image::RgbaImage> {
+    decode_fitted(bytes, THUMB_MAX)
+}
+
+/// The lightbox's copy is at most this big (physical px): a 4K screen's worth.
+pub const PREVIEW_MAX: (u32, u32) = (3840, 3840);
+
+/// Attachment `index` of a message, for the lightbox: see `decode_fitted`.
+/// Blocking: run it off the UI thread.
+pub fn preview(path: &Path, index: usize) -> Result<image::RgbaImage, String> {
+    let (_, _, bytes) = load_attachment_bytes(path, index).map_err(|e| format!("{e:#}"))?;
+    decode_fitted(&bytes, PREVIEW_MAX).ok_or_else(|| "not an image this viewer can show".to_string())
+}
+
+/// `bytes` decoded, turned upright (EXIF orientation), shrunk to fit `max`
+/// and converted to BGRA (what GPUI draws).
+fn decode_fitted(bytes: &[u8], max: (u32, u32)) -> Option<image::RgbaImage> {
     use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
     let mut reader = ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
     let mut limits = Limits::default();
@@ -547,7 +564,7 @@ pub fn thumbnail(bytes: &[u8]) -> Option<image::RgbaImage> {
     if let Some(o) = orientation {
         img.apply_orientation(o);
     }
-    let (w, h) = THUMB_MAX;
+    let (w, h) = max;
     let small = if img.width() > w || img.height() > h { img.thumbnail(w, h) } else { img };
     let mut out = small.into_rgba8();
     for px in out.pixels_mut() {

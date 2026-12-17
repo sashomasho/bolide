@@ -52,7 +52,8 @@ use icons::{effective_search_icon, lucide_icon, search_icons, total_icon_count};
 use keymap::{
     AttachClose, AttachDown, AttachOpen, AttachSave, AttachSaveAll, AttachSaveAs, AttachSelect1,
     AttachSelect2, AttachSelect3, AttachSelect4, AttachSelect5, AttachSelect6, AttachSelect7,
-    AttachSelect8, AttachSelect9, AttachUp, CloseTab, CompleteAccept, CompleteNext, CompletePrev,
+    AttachPreview, AttachSelect8, AttachSelect9, AttachUp, CloseTab, LightboxClose, LightboxNext, LightboxOpen,
+    LightboxPrev, LightboxSave, CompleteAccept, CompleteNext, CompletePrev,
     ComposeNew, ConfirmOverlay, DismissOverlay, FocusSidebar, HELP_SECTIONS, HelpFilterDone,
     HelpFilterEscape, HelpFocusFilter, HelpPageDown, HelpPageUp, HelpScrollDown, HelpScrollUp,
     MenuDown, MenuSelect,
@@ -64,6 +65,7 @@ use mail::{ParsedEmail, load_email, sample_email};
 use menu::{MenuItem, MenuRequest, MenuRun};
 use notmuch_db::{BatchTagUpdate, DbRevision, TagChange, TagUpdate, parse_tag_ops};
 use sidebar::{SidebarEvent, SidebarMenuTarget, SidebarView};
+use std::sync::Arc;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use tag_complete::{
@@ -560,6 +562,18 @@ struct AttachmentModalState {
     focus_handle: FocusHandle,
 }
 
+/// The image lightbox: a message's image attachments, one at a time.
+struct LightboxState {
+    message_path: PathBuf,
+    items: Vec<AttachmentMeta>,
+    cursor: usize,
+    /// The shown image, decoded in the background (`None` while it loads).
+    image: Option<Result<Arc<RenderImage>, String>>,
+    /// Bumped per load, so a late one for an image stepped past is dropped.
+    generation: u64,
+    focus_handle: FocusHandle,
+}
+
 struct TagPromptState {
     target: TagTarget,
     input: Entity<InputState>,
@@ -722,6 +736,7 @@ struct AppView {
     attachment_confirm: Option<AttachmentConfirmState>,
     attachment_confirm_focus: FocusHandle,
     attachment_modal: Option<AttachmentModalState>,
+    lightbox: Option<LightboxState>,
     context_menu: Option<ContextMenuState>,
     tag_prompt: Option<TagPromptState>,
     search_editor: Option<SearchEditorState>,
@@ -894,6 +909,7 @@ impl AppView {
             attachment_confirm: None,
             attachment_confirm_focus: cx.focus_handle(),
             attachment_modal: None,
+            lightbox: None,
             context_menu: None,
             tag_prompt: None,
             search_editor: None,
@@ -1002,7 +1018,9 @@ impl AppView {
     }
 
     fn restore_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(modal) = &self.attachment_modal {
+        if let Some(lb) = &self.lightbox {
+            window.focus(&lb.focus_handle, cx);
+        } else if let Some(modal) = &self.attachment_modal {
             window.focus(&modal.focus_handle, cx);
         } else {
             self.focus_active_tab(window, cx);
@@ -2013,6 +2031,13 @@ impl AppView {
                 ThreadViewEvent::Toast(text, is_error) => {
                     this.show_toast(text.clone(), *is_error, cx);
                 }
+                ThreadViewEvent::PreviewAttachments {
+                    message_path,
+                    items,
+                    index,
+                } => {
+                    this.open_lightbox(message_path.clone(), items.clone(), *index, window, cx);
+                }
                 ThreadViewEvent::AttachmentAction {
                     message_path,
                     index,
@@ -2032,6 +2057,7 @@ impl AppView {
                     message_path,
                     index,
                     name,
+                    previewable,
                     total_count,
                     position,
                 } => {
@@ -2039,6 +2065,7 @@ impl AppView {
                         message_path.clone(),
                         *index,
                         name.clone(),
+                        *previewable,
                         *total_count,
                         *position,
                         window,
@@ -3147,6 +3174,9 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         match op {
+            AttachmentOp::Preview => {
+                self.preview_attachment(message_path, index, window, cx);
+            }
             AttachmentOp::Open => {
                 self.open_attachment(message_path, index, false, window, cx);
             }
@@ -3339,6 +3369,132 @@ impl AppView {
         cx.notify();
     }
 
+    fn open_lightbox(
+        &mut self,
+        message_path: PathBuf,
+        items: Vec<AttachmentMeta>,
+        cursor: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if items.is_empty() {
+            return;
+        }
+        self.close_lightbox(window, cx);
+        let focus_handle = cx.focus_handle();
+        window.focus(&focus_handle, cx);
+        self.lightbox = Some(LightboxState {
+            message_path,
+            cursor: cursor.min(items.len() - 1),
+            items,
+            image: None,
+            generation: 0,
+            focus_handle,
+        });
+        self.load_lightbox_image(window, cx);
+    }
+
+    /// The lightbox at attachment `index` of a message, stepping through
+    /// its images (listed in the background: the message is parsed again).
+    fn preview_attachment(
+        &mut self,
+        message_path: PathBuf,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
+            let path = message_path.clone();
+            let listed = cx
+                .background_executor()
+                .spawn(async move { attachments::list_attachments_from_file(&path) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let items: Vec<AttachmentMeta> = match listed {
+                    Ok(all) => all.into_iter().filter(attachments::wants_thumbnail).collect(),
+                    Err(err) => {
+                        this.show_toast(format!("Attachment error: {err:#}"), true, cx);
+                        return;
+                    }
+                };
+                match items.iter().position(|a| a.index == index) {
+                    Some(at) => this.open_lightbox(message_path, items, at, window, cx),
+                    None => this.show_toast("Not an image this viewer can show".into(), true, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Decode the lightbox's current image in the background (freeing the
+    /// one shown before).
+    fn load_lightbox_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(lb) = &mut self.lightbox else {
+            return;
+        };
+        if let Some(Ok(old)) = lb.image.take() {
+            let _ = window.drop_image(old);
+        }
+        lb.generation += 1;
+        let generation = lb.generation;
+        let path = lb.message_path.clone();
+        let index = lb.items[lb.cursor].index;
+        cx.spawn(async move |this, cx| {
+            let decoded = cx
+                .background_executor()
+                .spawn(async move { attachments::preview(&path, index) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(lb) = &mut this.lightbox else {
+                    return;
+                };
+                if lb.generation != generation {
+                    return;
+                }
+                lb.image = Some(decoded.map(|img| {
+                    Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(img)]))
+                }));
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn step_lightbox(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(lb) = &mut self.lightbox else {
+            return;
+        };
+        let n = lb.items.len() as isize;
+        // Wraps around: past the last comes the first.
+        let next = (lb.cursor as isize + delta).rem_euclid(n) as usize;
+        if next != lb.cursor {
+            lb.cursor = next;
+            self.load_lightbox_image(window, cx);
+        }
+    }
+
+    fn close_lightbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(lb) = self.lightbox.take() {
+            if let Some(Ok(img)) = lb.image {
+                let _ = window.drop_image(img);
+            }
+            self.restore_focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Open or save the lightbox's current image.
+    fn lightbox_op(&mut self, op: AttachmentOp, window: &mut Window, cx: &mut Context<Self>) {
+        let target = self.lightbox.as_ref().map(|lb| {
+            let att = &lb.items[lb.cursor];
+            (lb.message_path.clone(), att.index, att.name.clone())
+        });
+        if let Some((path, index, name)) = target {
+            self.handle_attachment_op(path, index, name, op, window, cx);
+        }
+    }
+
     fn close_attachment_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.attachment_modal.take().is_some() {
             self.focus_active_tab(window, cx);
@@ -3453,6 +3609,7 @@ impl AppView {
         message_path: PathBuf,
         index: usize,
         name: String,
+        previewable: bool,
         total_count: usize,
         position: Point<Pixels>,
         window: &mut Window,
@@ -3466,7 +3623,22 @@ impl AppView {
         self.bulk_confirm = None;
         self.attachment_confirm = None;
 
-        let mut entries = vec![
+        let mut entries = Vec::new();
+        if previewable {
+            entries.push(ContextMenuEntry::Item {
+                icon: "eye",
+                label: "Preview".to_string(),
+                shortcut: Some("v".into()),
+                enabled: true,
+                action: ContextMenuAction::Attachment {
+                    message_path: message_path.clone(),
+                    index,
+                    name: name.clone(),
+                    op: AttachmentOp::Preview,
+                },
+            });
+        }
+        entries.extend([
             ContextMenuEntry::Item {
                 icon: "external-link",
                 label: "Open".to_string(),
@@ -3503,7 +3675,7 @@ impl AppView {
                     op: AttachmentOp::SaveAs,
                 },
             },
-        ];
+        ]);
 
         if total_count > 1 {
             entries.push(ContextMenuEntry::Separator);
@@ -5072,6 +5244,202 @@ impl AppView {
             )
     }
 
+    fn render_lightbox(
+        &self,
+        lb: &LightboxState,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let att = &lb.items[lb.cursor];
+        let many = lb.items.len() > 1;
+        let fg = hsla(0.0, 0.0, 0.92, 1.0);
+        let dim = hsla(0.0, 0.0, 0.70, 1.0);
+        let button_bg = hsla(0.0, 0.0, 1.0, 0.10);
+        let button_hover = hsla(0.0, 0.0, 1.0, 0.20);
+
+        // The image at its own size (1:1 on screen pixels), shrunk to fit
+        // between the bar and the arrows.
+        let viewport = window.viewport_size();
+        let scale_factor = window.scale_factor();
+        let (avail_w, avail_h) = (
+            (f32::from(viewport.width) - 2.0 * 72.0).max(64.0),
+            (f32::from(viewport.height) - 56.0 - 32.0).max(64.0),
+        );
+        let body: AnyElement = match &lb.image {
+            None => div().text_sm().text_color(dim).child("Loading…").into_any_element(),
+            Some(Err(err)) => div()
+                .text_sm()
+                .text_color(theme.danger)
+                .child(format!("Cannot show {}: {err}", att.name))
+                .into_any_element(),
+            Some(Ok(image)) => {
+                let size = image.size(0);
+                let (w, h) = (
+                    size.width.0 as f32 / scale_factor,
+                    size.height.0 as f32 / scale_factor,
+                );
+                let fit = (avail_w / w).min(avail_h / h).min(1.0);
+                img(image.clone())
+                    .id("lightbox-image")
+                    .w(px(w * fit))
+                    .h(px(h * fit))
+                    .rounded_md()
+                    // A click on the image itself keeps it open.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .into_any_element()
+            }
+        };
+
+        let button = |id: &'static str, icon: &'static str, tip: &'static str| {
+            div()
+                .id(id)
+                .p_1p5()
+                .rounded_md()
+                .bg(button_bg)
+                .hover(|s| s.bg(button_hover))
+                .cursor_pointer()
+                .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                .child(lucide_icon(icon).size_4().text_color(fg))
+        };
+        let arrow = |id: &'static str, icon: &'static str, tip: &'static str, delta: isize| {
+            div()
+                .id(id)
+                .flex_shrink_0()
+                .w(px(72.0))
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(many, |d| {
+                    d.child(
+                        div()
+                            .id((id, 1usize))
+                            .p_2()
+                            .rounded_full()
+                            .bg(button_bg)
+                            .hover(|s| s.bg(button_hover))
+                            .cursor_pointer()
+                            .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.step_lightbox(delta, window, cx);
+                                }),
+                            )
+                            .child(lucide_icon(icon).size_5().text_color(fg)),
+                    )
+                })
+        };
+
+        div()
+            .id("lightbox")
+            .occlude()
+            .track_focus(&lb.focus_handle)
+            .key_context("Lightbox")
+            .on_action(cx.listener(|this, _: &LightboxNext, window, cx| this.step_lightbox(1, window, cx)))
+            .on_action(cx.listener(|this, _: &LightboxPrev, window, cx| this.step_lightbox(-1, window, cx)))
+            .on_action(cx.listener(|this, _: &LightboxOpen, window, cx| {
+                this.lightbox_op(AttachmentOp::Open, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &LightboxSave, window, cx| {
+                this.lightbox_op(AttachmentOp::Save, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &LightboxClose, window, cx| this.close_lightbox(window, cx)))
+            // A click beside the image closes it.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| this.close_lightbox(window, cx)),
+            )
+            .absolute()
+            .inset_0()
+            .bg(hsla(0.0, 0.0, 0.0, 0.88))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .h(px(56.0))
+                    .flex_shrink_0()
+                    .px_4()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_row()
+                            .items_baseline()
+                            .gap_2()
+                            .child(div().min_w_0().truncate().text_sm().text_color(fg).child(att.name.clone()))
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_xs()
+                                    .text_color(dim)
+                                    .child(if many {
+                                        format!(
+                                            "{} of {} · {}",
+                                            lb.cursor + 1,
+                                            lb.items.len(),
+                                            attachments::format_size(att.size)
+                                        )
+                                    } else {
+                                        attachments::format_size(att.size)
+                                    }),
+                            ),
+                    )
+                    .child(
+                        button("lightbox-open", "external-link", "Open in another app (Enter)").on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.lightbox_op(AttachmentOp::Open, window, cx);
+                            }),
+                        ),
+                    )
+                    .child(button("lightbox-save", "download", "Save (s)").on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.lightbox_op(AttachmentOp::Save, window, cx);
+                        }),
+                    ))
+                    .child(button("lightbox-close", "x", "Close (Esc)").on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.close_lightbox(window, cx);
+                        }),
+                    )),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .pb_8()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .child(arrow("lightbox-prev", "chevron-left", "Previous (←)", -1))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(body),
+                    )
+                    .child(arrow("lightbox-next", "chevron-right", "Next (→)", 1)),
+            )
+    }
+
     fn render_attachment_modal_overlay(
         &self,
         modal: &AttachmentModalState,
@@ -5138,6 +5506,7 @@ impl AppView {
                 let name_menu = att.name.clone();
                 let path_menu = modal.message_path.clone();
                 let att_index = att.index;
+                let previewable = attachments::wants_thumbnail(att);
 
                 let row_action_btn = |id: (&'static str, usize),
                                       icon: &'static str,
@@ -5208,6 +5577,7 @@ impl AppView {
                                     path_menu.clone(),
                                     att_index,
                                     name_menu.clone(),
+                                    previewable,
                                     total,
                                     event.position,
                                     window,
@@ -5284,6 +5654,14 @@ impl AppView {
                                 .items_center()
                                 .gap_0p5()
                                 .flex_shrink_0()
+                                .when(previewable, |el| {
+                                    el.child(row_action_btn(
+                                        ("attach-modal-preview", ix),
+                                        "eye",
+                                        "Preview (v)",
+                                        AttachmentOp::Preview,
+                                    ))
+                                })
                                 .child(row_action_btn(
                                     ("attach-modal-open", ix),
                                     "external-link",
@@ -5362,6 +5740,11 @@ impl AppView {
             }))
             .on_action(cx.listener(|this, _: &AttachSelect8, _, cx| {
                 this.select_attachment_modal(7, cx);
+            }))
+            .on_action(cx.listener(|this, _: &AttachPreview, window, cx| {
+                if let Some(ix) = this.attachment_modal.as_ref().map(|m| m.cursor) {
+                    this.trigger_attachment_modal_op(ix, AttachmentOp::Preview, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &AttachSelect9, _, cx| {
                 this.select_attachment_modal(8, cx);
@@ -5829,6 +6212,11 @@ impl Render for AppView {
             container = container.child(self.render_tag_prompt_overlay(prompt, cx));
         } else if self.help_open {
             container = container.child(self.render_help_overlay(cx));
+        }
+
+        // Over everything else.
+        if let Some(lb) = &self.lightbox {
+            container = container.child(self.render_lightbox(lb, window, cx));
         }
 
         container
