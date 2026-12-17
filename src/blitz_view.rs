@@ -136,17 +136,21 @@ struct EmailNetProvider {
     inner: blitz_net::Provider,
     allow_remote: bool,
     cache: NetResourceCache,
+    /// Bumped when a resource arrives, so the view repaints.
+    net_version: Arc<AtomicU64>,
 }
 
 impl EmailNetProvider {
     fn new(allow_remote: bool, net_version: Arc<AtomicU64>, cache: NetResourceCache) -> Self {
+        let bump = net_version.clone();
         let waker = Arc::new(move |_doc_id: usize| {
-            net_version.fetch_add(1, Ordering::Release);
+            bump.fetch_add(1, Ordering::Release);
         });
         Self {
             inner: blitz_net::Provider::new(Some(waker)),
             allow_remote,
             cache,
+            net_version,
         }
     }
 }
@@ -161,6 +165,10 @@ impl NetProvider for EmailNetProvider {
             let cached = self.cache.lock().ok().and_then(|map| map.get(&key).cloned());
             if let Some((resolved_url, bytes)) = cached {
                 handler.bytes(resolved_url, bytes);
+                // Fetches can start mid-layout (a background image once the
+                // stylesheets are in): a replay there has to ask for the
+                // repaint a download would.
+                self.net_version.fetch_add(1, Ordering::Release);
             } else {
                 let wrapped = Box::new(CachingNetHandler {
                     request_url: key,
@@ -359,8 +367,11 @@ impl BlitzMailView {
                 let current = poll_version.load(Ordering::Acquire);
                 if current != seen {
                     seen = current;
+                    // Not if a layout since took them in already.
                     let res = this.update(cx, |this, cx| {
-                        this.on_network_update(cx);
+                        if this.last_net_version != current {
+                            this.on_network_update(cx);
+                        }
                     });
                     if res.is_err() {
                         break;
@@ -1733,6 +1744,28 @@ fn map_cursor_icon(icon: CursorIcon) -> CursorStyle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn cached_replays_ask_for_a_repaint() {
+        struct Got(Arc<AtomicU64>);
+        impl NetHandler for Got {
+            fn bytes(self: Box<Self>, _url: String, _bytes: Bytes) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+            fn error(self: Box<Self>, _url: String, _error: String) {}
+        }
+        let url = "https://x.test/hero.png";
+        let cache = NetResourceCache::default();
+        cache.lock().unwrap().insert(url.into(), (url.into(), Bytes::from_static(b"png")));
+        let version = Arc::new(AtomicU64::new(0));
+        let got = Arc::new(AtomicU64::new(0));
+        let _rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = _rt.enter();
+        let net = EmailNetProvider::new(true, version.clone(), cache);
+        net.fetch(0, Request::get(url.parse().unwrap()), Box::new(Got(got.clone())));
+        assert_eq!(got.load(Ordering::Relaxed), 1, "served from the cache");
+        assert_eq!(version.load(Ordering::Relaxed), 1, "and a repaint asked for");
+    }
 
     #[::core::prelude::v1::test]
     fn only_web_mail_and_phone_links_are_shown() {
