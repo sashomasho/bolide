@@ -260,7 +260,7 @@ impl Default for AppConfig {
                 .map(|s| parse_status_slot(s))
                 .collect(),
             icon_colors: IconColors::Tag,
-            status_icons_position: StatusIconsPosition::End,
+            status_icons_position: StatusIconsPosition::BeforeTags,
             date_position: DatePosition::Start,
             recipient_form: RecipientForm::Name,
             tag_colors: BTreeMap::new(),
