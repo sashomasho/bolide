@@ -6,7 +6,7 @@ use anyrender_vello_cpu::VelloCpuImageRenderer;
 use atomic_refcell::AtomicRefCell;
 use blitz_dom::{
     Attribute, DocumentConfig, EventDriver, FontContext, NodeId, NoopEventHandler,
-    Point as DomPoint, QualName, UserAgentStylesheet, local_name, ns,
+    LocalName, Point as DomPoint, QualName, UserAgentStylesheet, local_name, ns,
 };
 use blitz_html::HtmlDocument;
 use blitz_traits::events::{
@@ -1321,12 +1321,22 @@ fn measure_content_height_css(doc: &HtmlDocument) -> f32 {
 ///    `size.height` instead of a minimum height (CSS 2.1 §17.5.3). When wrapped
 ///    text exceeds `150px`, the following table paints right over the last line.
 ///
+/// 3. An empty cell sized by percentage padding (the "aspect ratio" spacer of
+///    MJML heroes: `<td style="width:0.01%;padding-bottom:70%">` beside the cell
+///    holding a `background … / cover` image) resolves the percentage against
+///    its own width, not the table's, and takes a third of the row besides:
+///    the hero is pushed aside and cut to a strip.
+///
 /// This pass restores `display: table-cell`/`table-row` on non-hidden dropped
-/// table children and converts overflowing fixed-height table cells into
-/// `min-height: <h>px !important; height: auto !important`.
+/// table children, converts overflowing fixed-height table cells into
+/// `min-height: <h>px !important; height: auto !important`, and gives
+/// spacer cells no width and their padding in px of the table's width (kept
+/// in step as that width changes: the percentage stays in a data attribute).
 fn rescue_blitz_table_layout(doc: &mut HtmlDocument) -> bool {
     let mut display_fixes: Vec<(NodeId, &'static str)> = Vec::new();
     let mut height_fixes: Vec<(NodeId, f32)> = Vec::new();
+    // Spacer cells: (cell, top %, bottom %, table content width).
+    let mut ratio_fixes: Vec<(NodeId, f32, f32, f32)> = Vec::new();
     let mut stack = vec![doc.root_node().id];
 
     while let Some(node_id) = stack.pop() {
@@ -1343,6 +1353,9 @@ fn rescue_blitz_table_layout(doc: &mut HtmlDocument) -> bool {
         if let Some(parent_display) = display.as_deref() {
             match parent_display {
                 "table-cell" => {
+                    if let Some(fix) = spacer_cell_fix(doc, node_id) {
+                        ratio_fixes.push(fix);
+                    }
                     let layout = node.final_layout();
                     let cell_h = layout.size.height;
                     if cell_h > 0.0 {
@@ -1427,7 +1440,7 @@ fn rescue_blitz_table_layout(doc: &mut HtmlDocument) -> bool {
         stack.extend(children);
     }
 
-    if display_fixes.is_empty() && height_fixes.is_empty() {
+    if display_fixes.is_empty() && height_fixes.is_empty() && ratio_fixes.is_empty() {
         return false;
     }
 
@@ -1471,15 +1484,107 @@ fn rescue_blitz_table_layout(doc: &mut HtmlDocument) -> bool {
         }
     }
 
+    let pct_name = QualName::new(None, ns!(), LocalName::from(SPACER_PCT_ATTR));
+    let mut pct_attrs: Vec<(NodeId, String)> = Vec::new();
+    for (node_id, top, bottom, table_w) in ratio_fixes {
+        let existing = updates
+            .iter()
+            .find(|(id, _)| *id == node_id)
+            .map(|(_, s)| s.clone())
+            .or_else(|| {
+                doc.get_node(node_id)
+                    .and_then(|n| n.element_data())
+                    .and_then(|el| el.attr(local_name!("style")))
+                    .map(str::to_string)
+            })
+            .unwrap_or_default();
+        let px = |frac: f32| format!("{}px", (frac * table_w).round() as u32);
+        let Some(next) = doc
+            .style_attr_set_property(&existing, "width", "0px", true)
+            .and_then(|s| doc.style_attr_set_property(&s, "padding-top", &px(top), true))
+            .and_then(|s| doc.style_attr_set_property(&s, "padding-bottom", &px(bottom), true))
+        else {
+            continue;
+        };
+        if let Some(entry) = updates.iter_mut().find(|(id, _)| *id == node_id) {
+            entry.1 = next;
+        } else {
+            updates.push((node_id, next));
+        }
+        pct_attrs.push((node_id, format!("{top} {bottom}")));
+    }
+
     if updates.is_empty() {
         return false;
     }
 
     let mut mutator = doc.mutate();
+    for (node_id, value) in pct_attrs {
+        mutator.set_attribute(node_id, pct_name.clone(), &value);
+    }
     for (node_id, new_style) in updates {
         mutator.set_attribute(node_id, style_name.clone(), &new_style);
     }
     true
+}
+
+/// The spacer cell's original padding percentages (as fractions, `"top bottom"`),
+/// kept once its style holds px.
+const SPACER_PCT_ATTR: &str = "data-gpui-spacer-pct";
+
+/// For an empty table cell sized by percentage padding: its top and bottom
+/// fractions and the table's content width, unless it already has no width
+/// and that padding in px.
+fn spacer_cell_fix(doc: &HtmlDocument, node_id: NodeId) -> Option<(NodeId, f32, f32, f32)> {
+    let node = doc.get_node(node_id)?;
+    let el = node.element_data()?;
+    let empty = node.children.iter().all(|&c| {
+        doc.get_node(c).is_some_and(|c| {
+            !c.is_element() && c.text_content().trim().is_empty()
+        })
+    });
+    if !empty {
+        return None;
+    }
+    let (top, bottom) = match el.attr(LocalName::from(SPACER_PCT_ATTR)) {
+        Some(saved) => {
+            let mut it = saved.split(' ').map(|v| v.parse::<f32>().ok());
+            (it.next()??, it.next()??)
+        }
+        None => {
+            let styles = node.primary_styles()?;
+            let pad = styles.get_padding();
+            (
+                pad.padding_top.0.to_percentage().map_or(0.0, |p| p.0),
+                pad.padding_bottom.0.to_percentage().map_or(0.0, |p| p.0),
+            )
+        }
+    };
+    if top <= 0.0 && bottom <= 0.0 {
+        return None;
+    }
+    // The cell's containing block: the table's content box.
+    let mut up = node.parent;
+    let table_w = loop {
+        let id = up?;
+        let n = doc.get_node(id)?;
+        if matches!(
+            doc.resolved_style_value(id, "display").as_str(),
+            "table" | "inline-table"
+        ) {
+            let l = n.final_layout();
+            break l.size.width - l.padding.left - l.padding.right - l.border.left - l.border.right;
+        }
+        up = n.parent;
+    };
+    if table_w <= 0.0 {
+        return None;
+    }
+    let l = node.final_layout();
+    let settled = l.size.width < 0.5
+        && (l.padding.top - (top * table_w).round()).abs() < 0.5
+        && (l.padding.bottom - (bottom * table_w).round()).abs() < 0.5;
+    (!settled).then_some((node_id, top, bottom, table_w))
 }
 
 impl Render for BlitzMailView {
@@ -1744,6 +1849,59 @@ fn map_cursor_icon(icon: CursorIcon) -> CursorStyle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn spacer_cells_size_heroes_by_the_table_width() {
+        // MJML's hero: the empty cell's padding gives the row its height, the
+        // other cell shows a `cover` background over the whole width.
+        let html = r#"<!DOCTYPE html><html><body style="margin:0">
+<div style="margin:0 auto;max-width:600px"><table id="t" cellpadding="0" cellspacing="0" style="width:100%"><tr style="vertical-align:top">
+<td id="sp" style="width:0.01%;padding-bottom:70%;mso-padding-bottom-alt:0;"> </td>
+<td id="hero" style="padding:0;vertical-align:top"><div style="padding:24px">Logo</div></td>
+</tr></table></div></body></html>"#;
+        let mut doc = HtmlDocument::from_html(html, DocumentConfig {
+            viewport: Some(Viewport {
+                window_size: (900, 600),
+                hidpi_scale: 1.0,
+                color_scheme: ColorScheme::Light,
+                zoom: 1.0,
+            }),
+            ua_stylesheets: email_ua_stylesheets(),
+            ..Default::default()
+        });
+        // As `ensure_rendered` does.
+        let layout = |doc: &mut HtmlDocument| {
+            doc.resolve_frame(Timestamp::from_duration(Duration::ZERO));
+            for _ in 0..2 {
+                if !rescue_blitz_table_layout(doc) {
+                    break;
+                }
+                doc.set_incremental_layout(false);
+                doc.resolve_frame(Timestamp::from_duration(Duration::ZERO));
+                doc.set_incremental_layout(true);
+            }
+        };
+        let size = |doc: &HtmlDocument, sel: &str| {
+            let id = doc.query_selector(sel).unwrap().unwrap();
+            let l = doc.get_node(id).unwrap().final_layout();
+            (l.size.width, l.size.height)
+        };
+
+        layout(&mut doc);
+        assert_eq!(size(&doc, "#sp").0, 0.0, "the spacer takes no width");
+        assert_eq!(size(&doc, "#hero"), (600.0, 420.0), "70% of the table's 600px");
+        assert!(!rescue_blitz_table_layout(&mut doc), "settled");
+
+        // Narrower: the height follows the new width.
+        doc.set_viewport(Viewport {
+            window_size: (400, 600),
+            hidpi_scale: 1.0,
+            color_scheme: ColorScheme::Light,
+            zoom: 1.0,
+        });
+        layout(&mut doc);
+        assert_eq!(size(&doc, "#hero"), (400.0, 280.0));
+    }
 
     #[::core::prelude::v1::test]
     fn cached_replays_ask_for_a_repaint() {
