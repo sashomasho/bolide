@@ -208,6 +208,8 @@ pub struct AppConfig {
     pub status_icons_position: StatusIconsPosition,
     pub date_position: DatePosition,
     pub recipient_form: RecipientForm,
+    /// Thumbnails of image attachments above their chips (`[display] attachment-thumbnails`).
+    pub attachment_thumbnails: bool,
     /// Per-tag color overrides from `[tag-colors]`.
     pub tag_colors: BTreeMap<String, TagColor>,
     /// Per-tag canonical Lucide icon overrides from `[tag-icons]`.
@@ -265,6 +267,7 @@ impl Default for AppConfig {
             status_icons_position: StatusIconsPosition::BeforeTags,
             date_position: DatePosition::Start,
             recipient_form: RecipientForm::Name,
+            attachment_thumbnails: true,
             tag_colors: BTreeMap::new(),
             tag_icons: BTreeMap::new(),
             save_dir: None,
@@ -1062,6 +1065,12 @@ fn parse_display(val: &toml::Value, cfg: &mut AppConfig) {
                 _ => cfg.errors.push(
                     "`[display] date-position` must be \"start\" or \"end\"".to_string(),
                 ),
+            },
+            "attachment-thumbnails" => match v.as_bool() {
+                Some(b) => cfg.attachment_thumbnails = b,
+                None => cfg
+                    .errors
+                    .push("`[display] attachment-thumbnails` must be true or false".to_string()),
             },
             "recipients" => match v.as_str().map(str::trim) {
                 Some("name") => cfg.recipient_form = RecipientForm::Name,

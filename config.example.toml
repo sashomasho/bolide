@@ -92,6 +92,10 @@
 # hover, the address itself when there is no name) or "full" ("Name <address>").
 # recipients = "full"
 
+# Thumbnails of image attachments (PNG, JPEG, GIF, WebP, BMP) above their
+# chips in the thread view (default true).
+# attachment-thumbnails = false
+
 # Width of the expanded saved-searches sidebar in px (140 - 480, default 220).
 # Dragging the sidebar edge overrides and saves this; double-click resets.
 # sidebar-width = 220

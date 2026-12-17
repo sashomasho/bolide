@@ -58,6 +58,9 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
+use image::Frame;
+use smallvec::smallvec;
 use std::time::Duration;
 
 /// Events emitted from `ThreadView` to `AppView`.
@@ -168,6 +171,17 @@ struct LoadedMessage {
     _subscriptions: Vec<Subscription>,
     /// Reading and parsing the message file (perf stats).
     parse_ms: f32,
+    /// Thumbnails of the image attachments, while expanded (see `request_thumbnails`).
+    thumbs: Thumbs,
+}
+
+/// A message's attachment thumbnails: made in the background once it is
+/// expanded, freed when it collapses.
+enum Thumbs {
+    Idle,
+    Pending,
+    /// By attachment index; images that didn't decode are missing.
+    Ready(HashMap<usize, Arc<RenderImage>>),
 }
 
 impl LoadedMessage {
@@ -543,6 +557,7 @@ impl ThreadView {
                     filtered: Vec::new(),
                     _subscriptions: subscriptions,
                     parse_ms,
+                    thumbs: Thumbs::Idle,
                 }
             })
             .map_err(|err| format!("Failed to load {}: {err:#}", slot.meta.path.display()));
@@ -566,6 +581,66 @@ impl ThreadView {
             && slot.decrypt_error.is_none()
         {
             Self::start_decrypt(slot, cx);
+        }
+        Self::request_thumbnails(slot, cx);
+    }
+
+    /// Start making the thumbnails of an expanded message's image attachments
+    /// (`[display] attachment-thumbnails`), unless they are made or being made.
+    fn request_thumbnails(slot: &mut MessageSlot, cx: &mut Context<Self>) {
+        if !slot.expanded || !AppConfig::global(cx).attachment_thumbnails {
+            return;
+        }
+        let Some(Ok(loaded)) = slot.loaded.as_mut() else {
+            return;
+        };
+        if !matches!(loaded.thumbs, Thumbs::Idle) {
+            return;
+        }
+        let indices: Vec<usize> = loaded
+            .attachments
+            .iter()
+            .filter(|a| attachments::wants_thumbnail(a))
+            .map(|a| a.index)
+            .collect();
+        if indices.is_empty() {
+            return;
+        }
+        loaded.thumbs = Thumbs::Pending;
+        let (id, path) = (slot.meta.id.clone(), slot.meta.path.clone());
+        cx.spawn(async move |this, cx| {
+            let made = cx
+                .background_executor()
+                .spawn(async move { attachments::thumbnails(&path, &indices) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(slot) = this.messages.iter_mut().find(|s| s.meta.id == id) else {
+                    return;
+                };
+                let Some(Ok(loaded)) = slot.loaded.as_mut() else {
+                    return;
+                };
+                // Collapsed (or reloaded) meanwhile: not wanted now.
+                if !slot.expanded || !matches!(loaded.thumbs, Thumbs::Pending) {
+                    return;
+                }
+                loaded.thumbs = Thumbs::Ready(
+                    made.into_iter()
+                        .map(|(ix, img)| (ix, Arc::new(RenderImage::new(smallvec![Frame::new(img)]))))
+                        .collect(),
+                );
+                this.remeasure_message(&id, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Free a collapsed message's thumbnails (GPU textures included).
+    fn drop_thumbnails(loaded: &mut LoadedMessage, window: &mut Window) {
+        if let Thumbs::Ready(map) = std::mem::replace(&mut loaded.thumbs, Thumbs::Idle) {
+            for img in map.into_values() {
+                let _ = window.drop_image(img);
+            }
         }
     }
 
@@ -697,6 +772,7 @@ impl ThreadView {
                 if let Some(blitz) = &loaded.blitz {
                     blitz.update(cx, |b, _| b.drop_cached_images(window));
                 }
+                Self::drop_thumbnails(loaded, window);
             }
         } else {
             self.expand_slot(index, cx);
@@ -718,6 +794,7 @@ impl ThreadView {
         };
         slot.expanded = true;
         Self::load_slot(slot, allow, use_tv, cx);
+        Self::request_thumbnails(slot, cx);
         if let Some(Ok(loaded)) = &slot.loaded {
             if let Some(blitz) = &loaded.blitz {
                 let allow = allow && !loaded.decrypted;
@@ -743,6 +820,7 @@ impl ThreadView {
                 if let Some(blitz) = &loaded.blitz {
                     blitz.update(cx, |b, _| b.drop_cached_images(window));
                 }
+                Self::drop_thumbnails(loaded, window);
             }
         }
         if !self.messages.is_empty() {
@@ -3421,10 +3499,15 @@ impl ThreadView {
                     card = card.child(Self::render_filtered_part(ix, fx, f, cx));
                 }
                 if !loaded.attachments.is_empty() {
+                    let thumbs = match &loaded.thumbs {
+                        Thumbs::Ready(map) if cfg.attachment_thumbnails => Some(map),
+                        _ => None,
+                    };
                     card = card.child(self.render_message_attachments(
                         ix,
                         &slot.meta.path,
                         &loaded.attachments,
+                        thumbs,
                         view,
                         window,
                         cx,
@@ -3445,6 +3528,7 @@ impl ThreadView {
         msg_ix: usize,
         message_path: &PathBuf,
         attachments: &[AttachmentMeta],
+        thumbs: Option<&HashMap<usize, Arc<RenderImage>>>,
         view: &Entity<Self>,
         window: &mut Window,
         cx: &App,
@@ -3461,7 +3545,8 @@ impl ThreadView {
             .flex()
             .flex_row()
             .flex_wrap()
-            .items_center()
+            // Chips line up at the bottom, under the thumbnails.
+            .items_end()
             .gap_1p5();
 
         for att in attachments {
@@ -3478,8 +3563,7 @@ impl ThreadView {
             let name_menu = att.name.clone();
             let att_index = att.index;
 
-            strip = strip.child(
-                div()
+            let chip = div()
                     .id(("att-chip", (msg_ix << 12) | att.index))
                     .flex()
                     .flex_row()
@@ -3543,7 +3627,65 @@ impl ThreadView {
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .child(size_label),
-                    ),
+                    );
+            let Some(thumb) = thumbs.and_then(|m| m.get(&att.index)) else {
+                strip = strip.child(chip);
+                continue;
+            };
+            // Shown at up to 240 × 120 (half its pixels: sharp on HiDPI), a
+            // small image at its own size.
+            let size = thumb.size(0);
+            let (w, h) = (size.width.0 as f32, size.height.0 as f32);
+            let scale = (240.0 / w).min(120.0 / h).min(1.0);
+            let (path_open, name_open) = (message_path.clone(), att.name.clone());
+            let thumb_tip = format!("{} · Click: open · Shift+Click: save", att.name);
+            strip = strip.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    // Centred over its chip (a portrait image is narrower).
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .id(("att-thumb", (msg_ix << 12) | att.index))
+                            .group("att-thumb")
+                            .w(px(w * scale))
+                            .h(px(h * scale))
+                            .rounded_md()
+                            .overflow_hidden()
+                            .border_1()
+                            .border_color(theme.border)
+                            // Hover: the accent border, the image a touch dimmed.
+                            .hover(|s| s.border_color(theme.ring))
+                            .cursor_pointer()
+                            .tooltip(move |window, cx| Tooltip::new(thumb_tip.clone()).build(window, cx))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                window.listener_for(view, move |_this, event: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    let op = if event.modifiers.shift {
+                                        AttachmentOp::Save
+                                    } else {
+                                        AttachmentOp::Open
+                                    };
+                                    cx.emit(ThreadViewEvent::AttachmentAction {
+                                        message_path: path_open.clone(),
+                                        index: att_index,
+                                        name: name_open.clone(),
+                                        op,
+                                    });
+                                }),
+                            )
+                            // The image's own corners: the box's clip is square.
+                            .child(
+                                img(thumb.clone())
+                                    .size_full()
+                                    .rounded_md()
+                                    .group_hover("att-thumb", |s| s.opacity(0.85)),
+                            ),
+                    )
+                    .child(chip),
             );
         }
 

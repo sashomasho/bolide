@@ -487,9 +487,106 @@ fn sniff_risky_content(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// Thumbnail bounds in physical px: twice the 240 × 120 the thread view shows
+/// them in, so they stay sharp on HiDPI screens.
+pub const THUMB_MAX: (u32, u32) = (480, 240);
+/// Bigger image attachments get a plain chip (decoding them costs too much).
+const THUMB_MAX_BYTES: usize = 25 * 1024 * 1024;
+
+/// An image attachment we draw a thumbnail of: a common raster format, by
+/// MIME type or, for generic types, by extension.
+pub fn wants_thumbnail(att: &AttachmentMeta) -> bool {
+    const MIMES: &[&str] = &[
+        "image/png", "image/jpeg", "image/jpg", "image/pjpeg", "image/gif", "image/webp",
+        "image/bmp", "image/x-ms-bmp",
+    ];
+    const EXTS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp"];
+    let generic = matches!(att.mime.as_str(), "application/octet-stream" | "binary/octet-stream" | "");
+    let by_ext = || {
+        Path::new(&att.name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| EXTS.contains(&e.to_ascii_lowercase().as_str()))
+    };
+    att.size > 0
+        && att.size <= THUMB_MAX_BYTES
+        && (MIMES.contains(&att.mime.as_str()) || (generic && by_ext()))
+}
+
+/// Thumbnails of attachments `indices` of a message (decrypted if it was),
+/// as BGRA (what GPUI draws), each within `THUMB_MAX`. Images that don't
+/// decode are left out. Blocking: run it off the UI thread.
+pub fn thumbnails(path: &Path, indices: &[usize]) -> Vec<(usize, image::RgbaImage)> {
+    let Ok(raw) = crate::crypto::read_message(path) else {
+        return Vec::new();
+    };
+    let Some(msg) = MessageParser::default().parse(&raw) else {
+        return Vec::new();
+    };
+    attachment_parts(&msg)
+        .enumerate()
+        .filter(|(ix, _)| indices.contains(ix))
+        .filter_map(|(ix, part)| Some((ix, thumbnail(&part.decoded())?)))
+        .collect()
+}
+
+/// `bytes` decoded, turned upright (EXIF orientation), shrunk to fit
+/// `THUMB_MAX` and converted to BGRA.
+pub fn thumbnail(bytes: &[u8]) -> Option<image::RgbaImage> {
+    use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
+    let mut reader = ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
+    let mut limits = Limits::default();
+    // A small file can still claim a huge canvas.
+    limits.max_image_width = Some(20_000);
+    limits.max_image_height = Some(20_000);
+    limits.max_alloc = Some(256 * 1024 * 1024);
+    reader.limits(limits);
+    let mut decoder = reader.into_decoder().ok()?;
+    let orientation = decoder.orientation().ok();
+    let mut img = DynamicImage::from_decoder(decoder).ok()?;
+    if let Some(o) = orientation {
+        img.apply_orientation(o);
+    }
+    let (w, h) = THUMB_MAX;
+    let small = if img.width() > w || img.height() > h { img.thumbnail(w, h) } else { img };
+    let mut out = small.into_rgba8();
+    for px in out.pixels_mut() {
+        px.0.swap(0, 2);
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn thumbnails_fit_the_bounds_and_come_out_bgra() {
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(1200, 300, image::Rgba([255, 0, 0, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let t = thumbnail(&png).unwrap();
+        assert_eq!(t.dimensions(), (480, 120), "aspect kept");
+        assert_eq!(t.get_pixel(0, 0).0, [0, 0, 255, 255], "red, as BGRA");
+        assert!(thumbnail(b"not an image").is_none());
+    }
+
+    #[::core::prelude::v1::test]
+    fn only_common_raster_images_get_thumbnails() {
+        let att = |name: &str, mime: &str| AttachmentMeta {
+            index: 0,
+            name: name.into(),
+            mime: mime.into(),
+            size: 1000,
+        };
+        assert!(wants_thumbnail(&att("a.jpg", "image/jpeg")));
+        assert!(wants_thumbnail(&att("IMG_1.JPG", "application/octet-stream")));
+        assert!(!wants_thumbnail(&att("a.svg", "image/svg+xml")));
+        assert!(!wants_thumbnail(&att("a.heic", "image/heic")));
+        assert!(!wants_thumbnail(&att("a.pdf", "application/pdf")));
+        assert!(!wants_thumbnail(&AttachmentMeta { size: 0, ..att("a.png", "image/png") }));
+    }
 
     #[::core::prelude::v1::test]
     fn names_stay_safe_inside_folder() {
