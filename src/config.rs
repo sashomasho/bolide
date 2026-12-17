@@ -14,13 +14,15 @@ use gpui_kit::*;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
-/// Preferred color theme mode.
+/// Preferred color theme (`[display] theme`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ThemePref {
     #[default]
     Auto,
     Light,
     Dark,
+    /// A named scheme (`themes.rs`).
+    Named(&'static crate::themes::Palette),
 }
 
 /// Default email body rendering preference.
@@ -863,13 +865,17 @@ fn parse_display(val: &toml::Value, cfg: &mut AppConfig) {
 
     for (key, v) in t {
         match key.as_str() {
-            "theme" => match v.as_str().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            "theme" => match v.as_str().map(|s| s.trim().to_lowercase()).as_deref() {
                 Some("auto") => cfg.theme = ThemePref::Auto,
                 Some("light") => cfg.theme = ThemePref::Light,
                 Some("dark") => cfg.theme = ThemePref::Dark,
-                _ => cfg.errors.push(
-                    "`[display] theme` must be \"auto\", \"light\", or \"dark\"".to_string(),
-                ),
+                Some(name) if crate::themes::find(name).is_some() => {
+                    cfg.theme = ThemePref::Named(crate::themes::find(name).unwrap())
+                }
+                _ => cfg.errors.push(format!(
+                    "`[display] theme` must be \"auto\", \"light\", \"dark\" or one of: {}",
+                    crate::themes::names().join(", ")
+                )),
             },
             "zoom" => {
                 let num = v
@@ -1726,6 +1732,27 @@ query = "tag:flagged"
         assert!(with_widths.errors.is_empty(), "errors: {:?}", with_widths.errors);
         assert_eq!(with_widths.authors_width_px, 360);
         assert_eq!(with_widths.date_width_px, 110);
+    }
+
+    #[::core::prelude::v1::test]
+    fn named_themes_are_read_and_unknown_ones_listed() {
+        let theme = |name: &str| {
+            let cfg = parse_config_str(
+                &format!("[display]\ntheme = \"{name}\"\n"),
+                PathBuf::from("t.toml"),
+            );
+            (cfg.theme, cfg.errors)
+        };
+        match theme("Catppuccin-Latte") {
+            (ThemePref::Named(p), errors) => {
+                assert_eq!(p.name, "catppuccin-latte");
+                assert!(errors.is_empty(), "{errors:?}");
+            }
+            other => panic!("{other:?}"),
+        }
+        let (pref, errors) = theme("solarized");
+        assert_eq!(pref, ThemePref::Auto);
+        assert!(errors[0].contains("tokyonight-storm"), "{}", errors[0]);
     }
 
     #[::core::prelude::v1::test]

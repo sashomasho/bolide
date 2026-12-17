@@ -23,6 +23,7 @@ mod notmuch_db;
 mod sidebar;
 mod recipients;
 mod subject;
+mod themes;
 mod tag_complete;
 mod wheel;
 mod thread_list;
@@ -5958,9 +5959,13 @@ fn apply_window_appearance_and_zoom(initial_zoom: f32, window: &mut Window, cx: 
         ThemePref::Auto => ThemeMode::from(window.appearance()),
         ThemePref::Light => ThemeMode::Light,
         ThemePref::Dark => ThemeMode::Dark,
+        ThemePref::Named(p) if p.dark => ThemeMode::Dark,
+        ThemePref::Named(_) => ThemeMode::Light,
     };
     Theme::change(mode, Some(window), cx);
-    if mode.is_dark() {
+    if let ThemePref::Named(palette) = theme_pref {
+        Theme::update(cx, |theme| themes::apply(theme, palette));
+    } else if mode.is_dark() {
         Theme::update(cx, apply_soft_dark_palette);
     }
 

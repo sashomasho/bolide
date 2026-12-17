@@ -53,8 +53,11 @@
 # icon = "mails"
 
 [display]
-# Color theme: "auto" (follows system light/dark, default), "light", or "dark".
-# theme = "auto"
+# Color theme: "auto" (follows system light/dark, default), "light", "dark",
+# "tokyonight-night" (or "tokyonight"), "tokyonight-storm", "tokyonight-day",
+# "catppuccin-mocha" (or "catppuccin"), "catppuccin-macchiato",
+# "catppuccin-frappe" or "catppuccin-latte". HTML mail keeps its own colours.
+# theme = "catppuccin-mocha"
 
 # Initial application zoom factor (0.6 - 2.5, default 1.0; `--zoom` overrides).
 # zoom = 1.0
