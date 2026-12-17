@@ -85,6 +85,10 @@
 # The date at the "start" (default) or "end" of thread-list rows.
 # date-position = "end"
 
+# What the thread view's To / Cc chips show: "name" (default; the address on
+# hover, the address itself when there is no name) or "full" ("Name <address>").
+# recipients = "full"
+
 # Width of the expanded saved-searches sidebar in px (140 - 480, default 220).
 # Dragging the sidebar edge overrides and saves this; double-click resets.
 # sidebar-width = 220

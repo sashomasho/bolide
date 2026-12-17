@@ -14,7 +14,7 @@ use crate::attachments::{
 };
 use crate::blitz_view::{BlitzMailView, BlitzSizing, BlitzViewEvent};
 use crate::compose::ComposeStart;
-use crate::config::AppConfig;
+use crate::config::{AppConfig, RecipientForm};
 use crate::dates;
 use crate::perf;
 use jiff::Zoned;
@@ -40,6 +40,7 @@ use crate::notmuch_db::{
     DbRevision, TagUpdate, ThreadDetail, ThreadMessageMeta, from_sender_query,
     load_thread_messages_if_changed,
 };
+use crate::recipients::{Recipient, Recipients, chips_that_fit};
 use crate::subject::subject_changed;
 use crate::thread_list::{render_status_icons, render_tag_chip};
 use crate::zoom::AppZoom;
@@ -195,10 +196,13 @@ struct MessageSlot {
     wide_recipients: bool,
     /// All Headers panel, built from `loaded` while `show_headers` is on (see `sync_panels`).
     headers_panel: Option<PanelText>,
-    /// Full recipients panel, built from `meta` while `wide_recipients` is on (see `sync_panels`).
-    recipients_panel: Option<PanelText>,
+    /// `meta`'s To / Cc as people, for the recipient rows and chips.
+    recipients: Rc<Recipients>,
     /// Window Y of the card top at the last paint.
     card_top: Rc<Cell<f32>>,
+    /// Width of the recipient rows at the last paint (0 before), to fit the
+    /// collapsed rows' chips.
+    rcpt_width: Rc<Cell<f32>>,
     /// Distance from the card top to the body (header + meta panel) at the last
     /// paint, for find-in-thread scrolling; `None` until the body was painted.
     body_offset: Rc<Cell<Option<f32>>>,
@@ -213,13 +217,14 @@ struct MessageSlot {
 impl MessageSlot {
     fn new(meta: ThreadMessageMeta, expanded: bool) -> Self {
         Self {
+            recipients: Rc::new(Recipients::parse(&meta.to, &meta.cc)),
             meta,
             expanded,
             show_headers: false,
             wide_recipients: false,
             headers_panel: None,
-            recipients_panel: None,
             card_top: Rc::new(Cell::new(0.0)),
+            rcpt_width: Rc::new(Cell::new(0.0)),
             body_offset: Rc::new(Cell::new(None)),
             loaded: None,
             decrypt_asked: false,
@@ -233,6 +238,9 @@ impl MessageSlot {
     fn replace_meta(&mut self, mut meta: ThreadMessageMeta) {
         if meta.cc.is_empty() && meta.path == self.meta.path {
             meta.cc = std::mem::take(&mut self.meta.cc);
+        }
+        if meta.to != self.meta.to || meta.cc != self.meta.cc {
+            self.recipients = Rc::new(Recipients::parse(&meta.to, &meta.cc));
         }
         self.meta = meta;
     }
@@ -705,7 +713,6 @@ impl ThreadView {
     fn expand_slot(&mut self, ix: usize, cx: &mut Context<Self>) {
         let allow = self.allow_remote_images;
         let use_tv = self.default_use_textview;
-        let subject = self.subject.clone();
         let Some(slot) = self.messages.get_mut(ix) else {
             return;
         };
@@ -717,7 +724,7 @@ impl ThreadView {
                 blitz.update(cx, |b, cx| b.set_allow_remote_images(allow, cx));
             }
         }
-        Self::sync_panels(slot, &subject, cx);
+        Self::sync_panels(slot, cx);
         self.collapsed_match_counts.remove(&ix);
     }
 
@@ -1253,12 +1260,10 @@ impl ThreadView {
     /// Rebuild the open meta panels after a refresh: To, Cc and Subject (own or
     /// the thread's) may have changed, and a reloaded message lost its headers panel.
     fn refresh_panels(&mut self, cx: &mut Context<Self>) {
-        let subject = self.subject.clone();
         for ix in 0..self.messages.len() {
             let slot = &mut self.messages[ix];
             if slot.wide_recipients || slot.show_headers {
-                slot.recipients_panel = None;
-                Self::sync_panels(slot, &subject, cx);
+                Self::sync_panels(slot, cx);
                 self.list_state.remeasure_items(ix..ix + 1);
             }
         }
@@ -1655,10 +1660,9 @@ impl ThreadView {
         PanelText { state, _sub: sub }
     }
 
-    /// Build the meta panels the slot's flags turn on, drop those they turn off.
-    /// The headers panel waits for the message to load; the recipients one needs
-    /// only the notmuch meta.
-    fn sync_panels(slot: &mut MessageSlot, thread_subject: &str, cx: &mut Context<Self>) {
+    /// Build the headers panel when the slot's flag turns it on, drop it when
+    /// off. It waits for the message to load.
+    fn sync_panels(slot: &mut MessageSlot, cx: &mut Context<Self>) {
         if !slot.show_headers {
             slot.headers_panel = None;
         } else if slot.headers_panel.is_none() {
@@ -1666,14 +1670,6 @@ impl ThreadView {
                 let html = headers_to_html(&loaded.headers);
                 slot.headers_panel = Some(Self::panel_text(&slot.meta.id, &html, cx));
             }
-        }
-        if !slot.wide_recipients {
-            slot.recipients_panel = None;
-        } else if slot.recipients_panel.is_none() {
-            let subject = shown_subject(slot);
-            let changed = subject_changed(subject, thread_subject);
-            let html = recipients_to_html(&slot.meta.to, &slot.meta.cc, subject, changed);
-            slot.recipients_panel = Some(Self::panel_text(&slot.meta.id, &html, cx));
         }
     }
 
@@ -1688,7 +1684,6 @@ impl ThreadView {
         if was_collapsed {
             self.expand_slot(ix, cx);
         }
-        let subject = self.subject.clone();
         let slot = &mut self.messages[ix];
         if headers {
             slot.show_headers = was_collapsed || !slot.show_headers;
@@ -1696,7 +1691,7 @@ impl ThreadView {
             slot.wide_recipients = was_collapsed || !slot.wide_recipients;
             slot.show_headers = false;
         }
-        Self::sync_panels(slot, &subject, cx);
+        Self::sync_panels(slot, cx);
         self.list_state.remeasure_items(ix..ix + 1);
         if was_collapsed && !self.find_query.is_empty() {
             self.rebuild_find_matches(cx);
@@ -2974,36 +2969,214 @@ impl ThreadView {
                 } else {
                     own_subject.to_string()
                 };
-                let wide_state = if wide {
-                    slot.recipients_panel.as_ref().map(|p| p.state.clone())
-                } else {
-                    None
+                let recipients = slot.recipients.clone();
+                // Picking yourself out only helps among others.
+                let accent_mine = recipients.to.len() + recipients.cc.len() > 1;
+                let full_form = cfg.recipient_form == RecipientForm::Full;
+                let copy_listener = |text: String, what: String| {
+                    window.listener_for(view, move |_, _: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                        cx.emit(ThreadViewEvent::Toast(format!("Copied {what}"), false));
+                    })
                 };
-                // The one-line rows until the full panel exists.
-                let show_rows = wide_state.is_none();
-
-                let rcpt_row = |id_tag: &'static str, label: &'static str, value: &str| {
-                    let text = format!("{label}: {value}");
-                    div()
-                        .id((id_tag, ix))
-                        .min_w_0()
-                        .flex_1()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(theme.foreground))
-                        .tooltip(move |window, cx| {
-                            Tooltip::new("Show full recipients (,)").build(window, cx)
+                // A chip per person with the address on hover and a copy icon.
+                // Wide (`,`): wrapped, then "Copy all"; else one line, cut
+                // off, a click opening the wide one.
+                // Collapsed: as many whole chips as the line holds, then "+N".
+                let rem = f32::from(window.rem_size());
+                let text_px = px(0.75 * rem);
+                let measure = |text: &str, weight: FontWeight| -> f32 {
+                    let run = TextRun {
+                        len: text.len(),
+                        font: Font {
+                            weight,
+                            ..font(theme.font_family.clone())
+                        },
+                        color: theme.foreground,
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    let line = window.text_system().shape_line(
+                        SharedString::from(text.to_string()),
+                        text_px,
+                        &[run],
+                        None,
+                    );
+                    f32::from(line.width())
+                };
+                let avail = slot.rcpt_width.get();
+                let shown_count = |label: &str, list: &[Recipient]| -> usize {
+                    if wide || avail <= 0.0 {
+                        return list.len();
+                    }
+                    // Paddings, gaps and the dot box, in rems (see the chips below).
+                    let label_w = measure(&format!("{label}:"), FontWeight::NORMAL) + 0.125 * rem;
+                    let widths: Vec<f32> = list
+                        .iter()
+                        .map(|p| {
+                            let text = if full_form { p.full() } else { p.label.clone() };
+                            let weight = if p.mine && accent_mine {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            };
+                            measure(&text, weight) + 1.25 * rem
                         })
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            window.listener_for(view, move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.toggle_recipients_at(ix, cx);
-                            }),
-                        )
-                        .truncate()
-                        .child(text)
+                        .collect();
+                    let badge = |n: usize| measure(&format!("+{n}"), FontWeight::NORMAL) + 0.75 * rem;
+                    // A little slack for rounding.
+                    chips_that_fit(label_w, &widths, badge, avail - 2.0)
+                };
+                let chip_row = |id_tag: &'static str, label: &'static str, list: &[Recipient]| {
+                    let shown = shown_count(label, list);
+                    let mut row = div()
+                        .id((id_tag, ix))
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .text_xs()
+                        .map(|d| {
+                            if wide {
+                                d.flex_wrap()
+                            } else {
+                                d.overflow_hidden()
+                                    .cursor_pointer()
+                                    .tooltip(|window, cx| {
+                                        Tooltip::new("Show full recipients (,)").build(window, cx)
+                                    })
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        window.listener_for(view, move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.toggle_recipients_at(ix, cx);
+                                        }),
+                                    )
+                            }
+                        })
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .mr_0p5()
+                                .text_color(theme.muted_foreground)
+                                .child(format!("{label}:")),
+                        );
+                    for (i, p) in list.iter().take(shown).enumerate() {
+                        let group = SharedString::from(format!("{id_tag}-{ix}-{i}"));
+                        let tip = if p.mine {
+                            format!("{} (you)", p.mailbox())
+                        } else {
+                            p.mailbox()
+                        };
+                        row = row.child(
+                            div()
+                                .id(("rcpt", i))
+                                .group(group.clone())
+                                .flex_shrink_0()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .pl_1()
+                                .rounded_sm()
+                                .hover(|s| s.bg(theme.list_hover))
+                                .map(|d| {
+                                    if p.mine && accent_mine {
+                                        d.text_color(theme.link).font_weight(FontWeight::SEMIBOLD)
+                                    } else {
+                                        d.text_color(theme.foreground)
+                                    }
+                                })
+                                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                                .child(if full_form { p.full() } else { p.label.clone() })
+                                .child(
+                                    // A dot after each name (none after the last),
+                                    // the copy icon in its place on hover: the
+                                    // same box, so nothing moves.
+                                    div()
+                                        .id(("rcpt-copy", i))
+                                        .relative()
+                                        .size_3()
+                                        .flex_shrink_0()
+                                        .cursor_pointer()
+                                        .tooltip(|window, cx| {
+                                            Tooltip::new("Copy the address").build(window, cx)
+                                        })
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            copy_listener(p.address.clone(), p.address.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .absolute()
+                                                .inset_0()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_color(theme.muted_foreground)
+                                                .when(i + 1 == shown, |d| d.opacity(0.))
+                                                .group_hover(group.clone(), |s| s.opacity(0.))
+                                                .child("\u{2022}"),
+                                        )
+                                        .child(
+                                            div()
+                                                .absolute()
+                                                .inset_0()
+                                                .opacity(0.)
+                                                .group_hover(group, |s| s.opacity(1.))
+                                                .child(
+                                                    lucide_icon("copy")
+                                                        .size_3()
+                                                        .text_color(theme.muted_foreground),
+                                                ),
+                                        ),
+                                ),
+                        );
+                    }
+                    if shown < list.len() {
+                        let more = list.len() - shown;
+                        row = row.child(
+                            div()
+                                .id("rcpt-more")
+                                .flex_shrink_0()
+                                .ml_1()
+                                .px_1()
+                                .rounded_sm()
+                                .bg(theme.secondary)
+                                .text_color(theme.muted_foreground)
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(format!("{more} more: show all (,)"))
+                                        .build(window, cx)
+                                })
+                                .child(format!("+{more}")),
+                        );
+                    }
+                    if wide && list.len() > 1 {
+                        let what = format!("{} {label} addresses", list.len());
+                        row = row.child(
+                            div()
+                                .id("rcpt-copy-all")
+                                .ml_1()
+                                .px_1()
+                                .rounded_sm()
+                                .text_color(theme.muted_foreground)
+                                .cursor_pointer()
+                                .hover(|s| s.bg(theme.list_hover).text_color(theme.foreground))
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(format!("Copy all {label} as \"Name <address>, …\""))
+                                        .build(window, cx)
+                                })
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    copy_listener(Recipients::joined(list), what),
+                                )
+                                .child("Copy all"),
+                        );
+                    }
+                    row
                 };
 
                 div()
@@ -3025,37 +3198,41 @@ impl ThreadView {
                             .flex()
                             .flex_col()
                             .gap_0p5()
-                            .when_some(wide_state, |el, state| {
+                            .relative()
+                            .when(!wide, |el| {
+                                // The rows' width, for `shown_count` on the next frame.
+                                let width = slot.rcpt_width.clone();
                                 el.child(
-                                    div()
-                                        .w_full()
-                                        .text_xs()
-                                        .text_color(theme.foreground)
-                                        .child(
-                                            TextView::new(&state)
-                                                .scrollable(false)
-                                                .selectable(true),
-                                        ),
+                                    canvas(
+                                        move |bounds, window, _| {
+                                            let w = f32::from(bounds.size.width);
+                                            if (width.get() - w).abs() > 0.5 {
+                                                width.set(w);
+                                                window.on_next_frame(|window, _| window.refresh());
+                                            }
+                                        },
+                                        |_, _, _, _| {},
+                                    )
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .w_full()
+                                    .h_0(),
                                 )
                             })
-                            .when(show_rows, |el| {
-                                el.when(has_to, |el| {
-                                    el.child(rcpt_row("msg-to", "To", &slot.meta.to))
-                                })
-                                .when(has_cc, |el| {
-                                    el.child(rcpt_row("msg-cc", "Cc", &slot.meta.cc))
-                                })
-                                .child(
-                                    div()
-                                        .flex()
-                                        .min_w_0()
+                            .when(has_to, |el| el.child(chip_row("msg-to", "To", &recipients.to)))
+                            .when(has_cc, |el| el.child(chip_row("msg-cc", "Cc", &recipients.cc)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .min_w_0()
                                         .text_xs()
                                         .text_color(theme.muted_foreground)
                                         .child(div().flex_shrink_0().child("Subject:\u{a0}"))
                                         .child(
                                             div()
                                                 .min_w_0()
-                                                .truncate()
+                                                .when(!wide, |el| el.truncate())
                                                 .when(subject_is_new, |el| {
                                                     // Primary is a fill color; link is
                                                     // the readable one for text.
@@ -3064,8 +3241,7 @@ impl ThreadView {
                                                 })
                                                 .child(own_subject),
                                         ),
-                                )
-                            }),
+                                ),
                     )
                     .child(
                         div()
@@ -4215,32 +4391,6 @@ fn headers_to_html(headers: &[HeaderField]) -> String {
     }
     if out.is_empty() {
         out.push_str("<p>(no headers)</p>");
-    }
-    out
-}
-
-/// Render full To / Cc (and differing Subject) as selectable HTML.
-fn recipients_to_html(to: &str, cc: &str, subject: &str, changed: bool) -> String {
-    let mut out = String::new();
-    for (label, value) in [("To", to), ("Cc", cc)] {
-        if !value.trim().is_empty() {
-            out.push_str("<p><b>");
-            out.push_str(label);
-            out.push_str(":</b> ");
-            out.push_str(&escape_html(value));
-            out.push_str("</p>");
-        }
-    }
-    if !subject.trim().is_empty() {
-        out.push_str("<p><b>Subject:</b> ");
-        if changed {
-            out.push_str("<b>");
-        }
-        out.push_str(&escape_html(subject));
-        if changed {
-            out.push_str("</b>");
-        }
-        out.push_str("</p>");
     }
     out
 }

@@ -63,6 +63,16 @@ pub enum DatePosition {
     End,
 }
 
+/// What a thread view recipient chip shows (`[display] recipients`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RecipientForm {
+    /// The name (the address on hover), or the address when there is none.
+    #[default]
+    Name,
+    /// `Name <address>`.
+    Full,
+}
+
 /// Default expanded sidebar width in base pixels (`140..=480`).
 pub const DEFAULT_SIDEBAR_WIDTH_PX: u32 = 220;
 /// Default thread-list Date column width in base pixels (`64..=200`).
@@ -195,6 +205,7 @@ pub struct AppConfig {
     /// Thread-list status icon placement (`[display] status-icons-position`).
     pub status_icons_position: StatusIconsPosition,
     pub date_position: DatePosition,
+    pub recipient_form: RecipientForm,
     /// Per-tag color overrides from `[tag-colors]`.
     pub tag_colors: BTreeMap<String, TagColor>,
     /// Per-tag canonical Lucide icon overrides from `[tag-icons]`.
@@ -251,6 +262,7 @@ impl Default for AppConfig {
             icon_colors: IconColors::Tag,
             status_icons_position: StatusIconsPosition::End,
             date_position: DatePosition::Start,
+            recipient_form: RecipientForm::Name,
             tag_colors: BTreeMap::new(),
             tag_icons: BTreeMap::new(),
             save_dir: None,
@@ -1045,6 +1057,13 @@ fn parse_display(val: &toml::Value, cfg: &mut AppConfig) {
                     "`[display] date-position` must be \"start\" or \"end\"".to_string(),
                 ),
             },
+            "recipients" => match v.as_str().map(str::trim) {
+                Some("name") => cfg.recipient_form = RecipientForm::Name,
+                Some("full") => cfg.recipient_form = RecipientForm::Full,
+                _ => cfg.errors.push(
+                    "`[display] recipients` must be \"name\" or \"full\"".to_string(),
+                ),
+            },
             "status-icons-position" => match v.as_str().map(str::trim) {
                 Some("end") => cfg.status_icons_position = StatusIconsPosition::End,
                 Some("before-tags") | Some("inline") => {
@@ -1790,6 +1809,7 @@ query = "tag:flagged"
             status-icons-position = "before-tags"
             icon-colors = "none"
             date-position = "end"
+            recipients = "full"
 
             [tag-icons]
             todo = "check_box"
@@ -1805,6 +1825,7 @@ query = "tag:flagged"
         assert_eq!(cfg.icon_colors, IconColors::None);
         assert_eq!(cfg.status_icons_position, StatusIconsPosition::BeforeTags);
         assert_eq!(cfg.date_position, DatePosition::End);
+        assert_eq!(cfg.recipient_form, RecipientForm::Full);
         assert_eq!(cfg.tag_icon("todo"), "square-check");
         let muted = hsla(0.0, 0.0, 0.5, 1.0);
         assert_eq!(cfg.tag_icon_color("todo", muted), muted);

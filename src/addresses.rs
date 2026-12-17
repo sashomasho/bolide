@@ -214,7 +214,7 @@ fn my_name() -> String {
         .unwrap_or_default()
 }
 
-fn my_addresses() -> Result<Vec<String>, String> {
+pub(crate) fn my_addresses() -> Result<Vec<String>, String> {
     let db = notmuch_db::open_ro().map_err(|e| e.to_string())?;
     let mut v: Vec<String> = db.config(ConfigKey::PrimaryEmail).into_iter().collect();
     v.extend(db.config_values(ConfigKey::OtherEmail).into_iter().flatten());
