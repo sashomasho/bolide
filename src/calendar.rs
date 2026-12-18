@@ -410,7 +410,7 @@ impl Zone {
 
     fn instant(&self, dt: DateTime) -> Option<(Timestamp, i32)> {
         match self {
-            Zone::Tz(tz) => tz.to_zoned(dt).ok().map(|z| (z.timestamp(), z.offset().seconds())),
+            Zone::Tz(tz) => tz.to_zoned_datetime(dt).ok().map(|z| (z.timestamp(), z.offset().seconds())),
             Zone::Rules(obs) => {
                 // The observance whose latest onset is at or before `dt`.
                 let to = obs
@@ -421,7 +421,7 @@ impl Zone {
                     .map(|(_, to)| to)
                     .or_else(|| obs.first().map(|o| o.to))?;
                 let tz = TimeZone::fixed(Offset::from_seconds(to).ok()?);
-                tz.to_zoned(dt).ok().map(|z| (z.timestamp(), to))
+                tz.to_zoned_datetime(dt).ok().map(|z| (z.timestamp(), to))
             }
         }
     }
@@ -528,7 +528,7 @@ enum When {
 fn resolve(p: &Prop, vtimezones: &[&Comp]) -> Option<When> {
     Some(match parse_raw(p)? {
         Raw::Date(d) => When::Day(d),
-        Raw::Utc(dt) => When::At(TimeZone::UTC.to_zoned(dt).ok()?.timestamp(), None),
+        Raw::Utc(dt) => When::At(TimeZone::UTC.to_zoned_datetime(dt).ok()?.timestamp(), None),
         Raw::Local(dt, None) => When::Wall(dt, None),
         Raw::Local(dt, Some(tzid)) => {
             let z = zone(&tzid, vtimezones);

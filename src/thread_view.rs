@@ -17,7 +17,7 @@ use crate::compose::ComposeStart;
 use crate::config::{AppConfig, RecipientForm};
 use crate::dates;
 use crate::perf;
-use jiff::Zoned;
+use jiff::ZonedDateTime;
 use crate::find::{count_matches_in_text, find_matches_in_text, highlight_html_matches};
 use crate::icons::lucide_icon;
 use crate::keymap::{
@@ -2897,7 +2897,7 @@ impl ThreadView {
                             .text_color(theme.muted_foreground)
                             .child(dates::format_exact(
                                 slot.meta.date,
-                                Zoned::now().time_zone(),
+                                ZonedDateTime::now().time_zone(),
                                 cfg.time_format,
                             )),
                     ),
@@ -3410,7 +3410,7 @@ impl ThreadView {
             card = card.child(meta_panel);
 
             if let Some(Ok(loaded)) = &slot.loaded {
-                let now = Zoned::now();
+                let now = ZonedDateTime::now();
                 for (ev_ix, entry) in loaded.events.iter().enumerate() {
                     let toggle = |description: bool| {
                         Box::new(window.listener_for(view, move |this, _, _, cx| {

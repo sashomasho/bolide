@@ -3144,7 +3144,7 @@ dependencies = [
  "gpui-kit",
  "html5ever 0.40.1",
  "image",
- "jiff 0.2.46",
+ "jiff 1.1.1",
  "keyboard-types",
  "lettre",
  "mail-parser",

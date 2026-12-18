@@ -42,7 +42,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use jiff::Zoned;
+use jiff::ZonedDateTime;
 use std::collections::{HashMap, HashSet};
 use std::sync::{
     Arc,
@@ -1743,7 +1743,7 @@ impl ThreadListView {
         let authors_w = rems(cfg.authors_width_px as f32 / 16.0);
         let date_label = dates::format_compact(
             row.newest_date,
-            &Zoned::now(),
+            &ZonedDateTime::now(),
             cfg.relative_hours,
             cfg.time_format,
         );

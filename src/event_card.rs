@@ -16,7 +16,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use jiff::civil::{DateTime, Time};
 use jiff::tz::{Offset, TimeZone};
-use jiff::Zoned;
+use jiff::ZonedDateTime;
 
 /// An event and the state of its card.
 pub struct EventEntry {
@@ -98,7 +98,7 @@ struct Local {
 fn to_local(t: &EventTime, tz: &TimeZone) -> Local {
     match t {
         EventTime::Instant { at, .. } => Local {
-            dt: at.to_zoned(tz.clone()).datetime(),
+            dt: at.to_zoned_datetime(tz.clone()).datetime(),
             all_day: false,
             zone: None,
         },
@@ -151,17 +151,17 @@ pub fn zone_note(
     let EventTime::Instant { at, zone: Some(zone) } = start else {
         return None;
     };
-    let local = at.to_zoned(tz.clone());
+    let local = at.to_zoned_datetime(tz.clone());
     if local.offset().seconds() == zone.offset {
         return None;
     }
     let there = TimeZone::fixed(Offset::from_seconds(zone.offset).ok()?);
-    let s = at.to_zoned(there.clone());
+    let s = at.to_zoned_datetime(there.clone());
     let e = match end {
-        Some(EventTime::Instant { at, .. }) => Some(at.to_zoned(there)),
+        Some(EventTime::Instant { at, .. }) => Some(at.to_zoned_datetime(there)),
         _ => None,
     };
-    let hm = |z: &Zoned| time_of_day(z.datetime(), tf);
+    let hm = |z: &ZonedDateTime| time_of_day(z.datetime(), tf);
     // Another day there than here: say which.
     let day_note = if s.date() != local.date() {
         format!("{} ", s.strftime("%a"))
@@ -193,7 +193,7 @@ fn zone_label(label: Option<&str>, offset: i32) -> String {
 }
 
 /// "in 2 days", "tomorrow", "in 3 hours", "now", "past" (relative to the start).
-pub fn relative(start: &EventTime, end: Option<&EventTime>, now: &Zoned) -> Option<String> {
+pub fn relative(start: &EventTime, end: Option<&EventTime>, now: &ZonedDateTime) -> Option<String> {
     let tz = now.time_zone();
     let s = to_local(start, tz);
     let e = end.map(|e| to_local(e, tz));
@@ -412,7 +412,7 @@ pub fn render(
     entry: &EventEntry,
     key: usize,
     actions: CardActions,
-    now: &Zoned,
+    now: &ZonedDateTime,
     tf: TimeFormat,
     cx: &App,
 ) -> AnyElement {
@@ -720,10 +720,10 @@ mod tests {
     };
     use crate::calendar::{EventTime, EventZone, Person};
     use jiff::tz::TimeZone;
-    use jiff::{Timestamp, Zoned};
+    use jiff::{Timestamp, ZonedDateTime};
 
-    fn utc(s: &str) -> Zoned {
-        s.parse::<Timestamp>().unwrap().to_zoned(TimeZone::UTC)
+    fn utc(s: &str) -> ZonedDateTime {
+        s.parse::<Timestamp>().unwrap().to_zoned_datetime(TimeZone::UTC)
     }
     fn at(s: &str) -> EventTime {
         EventTime::Instant {

@@ -11,7 +11,7 @@
 
 use gpui_kit::{Context, Task};
 use jiff::civil::DateTime;
-use jiff::{Timestamp, Zoned};
+use jiff::{Timestamp, ZonedDateTime};
 use std::time::Duration;
 
 /// Default `[display] relative-hours`.
@@ -56,14 +56,14 @@ fn locale_uses_12h() -> bool {
 /// Compact label for `unix_secs` as seen at `now` (see the module docs).
 pub fn format_compact(
     unix_secs: i64,
-    now: &Zoned,
+    now: &ZonedDateTime,
     relative_hours: u32,
     time_format: TimeFormat,
 ) -> String {
     let Ok(ts) = Timestamp::from_second(unix_secs) else {
         return String::new();
     };
-    let zdt = ts.to_zoned(now.time_zone().clone());
+    let zdt = ts.to_zoned_datetime(now.time_zone().clone());
     let age = now.timestamp().as_second() - unix_secs;
     let same_day = zdt.date() == now.date();
     if age >= 0 && age < i64::from(relative_hours) * 3600 && (same_day || age < 3600) {
@@ -99,7 +99,7 @@ pub fn format_exact(unix_secs: i64, tz: &jiff::tz::TimeZone, time_format: TimeFo
     let Ok(ts) = Timestamp::from_second(unix_secs) else {
         return String::new();
     };
-    let zdt = ts.to_zoned(tz.clone());
+    let zdt = ts.to_zoned_datetime(tz.clone());
     format!("{}, {}", zdt.strftime("%a, %b %-d %Y"), time_of_day(zdt.datetime(), time_format))
 }
 
@@ -129,10 +129,10 @@ mod tests {
     use super::*;
     use jiff::tz::TimeZone;
 
-    fn at(now_secs: i64) -> Zoned {
+    fn at(now_secs: i64) -> ZonedDateTime {
         Timestamp::from_second(now_secs)
             .unwrap()
-            .to_zoned(TimeZone::UTC)
+            .to_zoned_datetime(TimeZone::UTC)
     }
 
     // 2025-12-11 (Thursday) 10:00:00 UTC
