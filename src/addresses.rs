@@ -10,7 +10,7 @@ use notmuch::ConfigKey;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::process::Command;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 const MAX_AGE: Duration = Duration::from_secs(600);
@@ -44,9 +44,25 @@ static INDEX: LazyLock<Mutex<Index>> = LazyLock::new(|| {
     })
 });
 
+/// The index, even after a panic elsewhere poisoned its lock: every update
+/// leaves it whole (at worst stale), so completion keeps working.
+fn index() -> MutexGuard<'static, Index> {
+    INDEX.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Clears `building` when the build ends, also if it panics, so a later
+/// call can try again.
+struct Building;
+
+impl Drop for Building {
+    fn drop(&mut self) {
+        index().building = false;
+    }
+}
+
 /// Starts building (or rebuilding a stale) address index in the background.
 pub fn warm_addresses() {
-    let mut ix = INDEX.lock().unwrap();
+    let mut ix = index();
     if ix.building
         || ix.built.is_some_and(|t| t.elapsed() < MAX_AGE)
         || ix.failed.is_some_and(|t| t.elapsed() < RETRY_AFTER)
@@ -56,19 +72,25 @@ pub fn warm_addresses() {
     ix.building = true;
     drop(ix);
     std::thread::spawn(|| {
+        let _building = Building;
         let built = build();
-        let mut ix = INDEX.lock().unwrap();
-        ix.building = false;
-        match built {
+        let mut ix = index();
+        let error = match built {
             Ok(entries) => {
                 ix.entries = Arc::new(entries);
                 ix.built = Some(Instant::now());
                 ix.failed = None;
+                None
             }
             Err(e) => {
-                eprintln!("address completion: {e}");
                 ix.failed = Some(Instant::now());
+                Some(e)
             }
+        };
+        drop(ix);
+        // Not under the lock: printing can panic (stderr a closed pipe).
+        if let Some(e) = error {
+            eprintln!("address completion: {e}");
         }
     });
 }
@@ -78,7 +100,7 @@ pub fn warm_addresses() {
 /// Triggers background warming on first use.
 pub fn complete_address(query: &str, limit: usize) -> Vec<String> {
     warm_addresses();
-    let entries = INDEX.lock().unwrap().entries.clone();
+    let entries = index().entries.clone();
     matches(&entries, query, limit)
 }
 
@@ -346,5 +368,26 @@ mod tests {
         let (out2, caret2) = accept_address_completion(s2, 2, "Ivan <i@x>");
         assert_eq!(out2, "Ivan <i@x>, Bob <b@x>");
         assert_eq!(caret2, "Ivan <i@x>, ".len());
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_poisoned_index_still_answers_and_a_panicked_build_can_retry() {
+        index().building = true;
+        // A panic while holding the lock poisons it ...
+        let _ = std::thread::spawn(|| {
+            let _ix = INDEX.lock().unwrap();
+            panic!("poison the index");
+        })
+        .join();
+        assert!(INDEX.is_poisoned());
+        // ... yet the index can still be read.
+        let _ = index().entries.clone();
+        // A build that panics clears `building` as it unwinds.
+        let _ = std::thread::spawn(|| {
+            let _building = Building;
+            panic!("build failed");
+        })
+        .join();
+        assert!(!index().building);
     }
 }
