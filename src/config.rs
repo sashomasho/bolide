@@ -1343,7 +1343,7 @@ fn apply_reorder_searches(
     // `toml_edit` serializes tables sorted by each table's recorded `position()`.
     // Capture the original ascending position slots so reordered tables keep
     // the `[[searches]]` section in place while emitting in the new order.
-    let mut orig_positions: Vec<usize> = existing.iter().filter_map(|t| t.position()).collect();
+    let mut orig_positions: Vec<isize> = existing.iter().filter_map(|t| t.position()).collect();
     orig_positions.sort_unstable();
     let fallback_pos = orig_positions.last().copied();
 
@@ -1365,7 +1365,7 @@ fn apply_reorder_searches(
     let mut reordered = toml_edit::ArrayOfTables::new();
     for (ix, mut table) in ordered_tables.into_iter().enumerate() {
         if let Some(pos) = orig_positions.get(ix).copied().or(fallback_pos) {
-            table.set_position(pos);
+            table.set_position(Some(pos));
         }
         reordered.push(table);
     }
