@@ -8,7 +8,7 @@ anyhow = "1"
 anyrender = "0.16"
 anyrender_vello_cpu = { version = "0.20", features = ["multithreading"] }
 atomic_refcell = "0.1"
-base64 = "0.22"
+base64 = "0.23"
 blitz-dom = { version = "=0.3.0-beta.8", features = ["floats"] }
 blitz-html = "=0.3.0-beta.8"
 blitz-net = "=0.3.0-beta.8"

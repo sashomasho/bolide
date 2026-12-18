@@ -3133,7 +3133,7 @@ dependencies = [
  "anyrender",
  "anyrender_vello_cpu",
  "atomic_refcell",
- "base64 0.22.1",
+ "base64 0.23.1",
  "blitz-dom",
  "blitz-html",
  "blitz-net",
