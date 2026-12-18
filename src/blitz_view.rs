@@ -24,6 +24,7 @@ use image::{Frame, RgbaImage};
 use smallvec::smallvec;
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::{
     Arc, Mutex,
@@ -302,6 +303,17 @@ pub struct BlitzMailView {
     /// `AutoHeight`: tiles being rasterized on a background thread.
     raster_job: Option<Task<()>>,
     stats: RenderStats,
+    /// Blitz panicked on this document: it is left alone from then on (its
+    /// state is unknown) and a notice is shown. Mail is untrusted input and
+    /// Blitz is a beta; a panic here would otherwise bring down the app.
+    failed: bool,
+    /// `Failed` was emitted and the tiles let go.
+    failure_shown: bool,
+}
+
+/// `f(state)`, or `None` if it panicked.
+fn guarded<S, R>(state: &mut S, f: impl FnOnce(&mut S) -> R) -> Option<R> {
+    catch_unwind(AssertUnwindSafe(|| f(state))).ok()
 }
 
 /// Events emitted by `BlitzMailView` to parent views (e.g. `ThreadView`).
@@ -314,6 +326,9 @@ pub enum BlitzViewEvent {
     LinkHovered(Option<String>),
     /// Right-click on such a link, at `position` (window coordinates).
     LinkMenu { href: String, position: Point<Pixels> },
+    /// Blitz panicked on this message: the view shows a notice instead (see
+    /// `BlitzMailView::failed`), and a text view is the better choice.
+    Failed,
 }
 
 /// `href` when it is worth showing (http, https, mailto, tel), else `None`.
@@ -343,18 +358,25 @@ impl BlitzMailView {
         let pending_nav = Arc::new(Mutex::new(Vec::new()));
         let initial_size = (600, 600);
         let zoom = effective_html_zoom(cx);
-        let doc = Self::build_document(
-            &rt,
-            &font_ctx,
-            net_cache.clone(),
-            &html,
-            allow_remote_images,
-            net_version.clone(),
-            pending_nav.clone(),
-            initial_size,
-            1.0,
-            zoom,
-        );
+        let build = |html: &str| {
+            Self::build_document(
+                &rt,
+                &font_ctx,
+                net_cache.clone(),
+                html,
+                allow_remote_images,
+                net_version.clone(),
+                pending_nav.clone(),
+                initial_size,
+                1.0,
+                zoom,
+            )
+        };
+        // A document Blitz panics on is replaced by an empty one, never used.
+        let (doc, failed) = match catch_unwind(AssertUnwindSafe(|| build(&html))) {
+            Ok(doc) => (doc, false),
+            Err(_) => (build(""), true),
+        };
 
         // Watch for async resource loads (remote images/stylesheets) and repaint when ready.
         let poll_version = net_version.clone();
@@ -417,7 +439,104 @@ impl BlitzMailView {
             wanted: Rc::new(Cell::new((0, 0))),
             raster_job: None,
             stats: RenderStats::default(),
+            failed,
+            failure_shown: false,
         }
+    }
+
+    /// Whether Blitz failed on this message (then only a notice is shown).
+    pub fn failed(&self) -> bool {
+        self.failed
+    }
+
+    /// The pointer moved: Blitz's hover, the cursor and the hovered link.
+    fn mouse_moved(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let buttons = match event.pressed_button {
+            Some(MouseButton::Left) => MouseEventButtons::Primary,
+            Some(MouseButton::Right) => MouseEventButtons::Secondary,
+            Some(MouseButton::Middle) => MouseEventButtons::Auxiliary,
+            _ => MouseEventButtons::None,
+        };
+        let ptr = self.make_pointer_event(
+            event.position,
+            MouseEventButton::Main,
+            buttons,
+            event.modifiers,
+        );
+        let prev_cursor = self.cursor_style;
+        let prev_href = self.hovered_href.clone();
+        let had_selection = self.doc.has_text_selection();
+        let now = self.now_timestamp();
+        {
+            let _guard = self.rt.enter();
+            let mut driver = EventDriver::new(&mut self.doc, NoopEventHandler);
+            driver.handle_ui_event(UiEvent::new(UiEventData::PointerMove(ptr), now));
+        }
+        self.refresh_hover_state();
+
+        let dragging = !buttons.is_empty();
+        let (prev_link, link) = (
+            shown_link(prev_href.as_deref()),
+            shown_link(self.hovered_href.as_deref()),
+        );
+        if link != prev_link {
+            cx.emit(BlitzViewEvent::LinkHovered(link));
+        }
+        let changed = dragging
+            || self.doc.has_changes()
+            || self.doc.has_text_selection() != had_selection
+            || self.cursor_style != prev_cursor
+            || self.hovered_href != prev_href;
+        if changed {
+            if dragging || self.doc.has_changes() {
+                self.dirty = true;
+            }
+            cx.notify();
+        }
+    }
+
+    /// Instead of the message, once Blitz failed on it: the tiles go, and
+    /// the thread view hears of it (and switches to the text view).
+    fn render_failed(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.failure_shown {
+            self.failure_shown = true;
+            self.raster_job = None;
+            self.geometry = None;
+            for (_, tile) in self.tiles.drain() {
+                let _ = window.drop_image(tile.image);
+            }
+            for old in self.retired_images.drain(..) {
+                let _ = window.drop_image(old);
+            }
+            let view = cx.entity();
+            window.defer(cx, move |_window, cx| {
+                view.update(cx, |_this, cx| {
+                    cx.emit(BlitzViewEvent::Failed);
+                    cx.emit(BlitzViewEvent::HeightChanged);
+                });
+            });
+        }
+        div()
+            .w_full()
+            .when(self.sizing == BlitzSizing::FillViewport, |el| el.h_full())
+            .p_4()
+            .bg(rgb(0xffffff))
+            .text_sm()
+            .text_color(rgb(0x6b7280))
+            .child("This message's HTML could not be shown.")
+    }
+
+    /// `f(self)` unless Blitz already failed here; a panic in it marks the
+    /// view failed (the next render shows the notice).
+    fn guard<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
+        if self.failed {
+            return None;
+        }
+        let out = guarded(self, f);
+        if out.is_none() {
+            self.failed = true;
+        }
+        out
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -467,6 +586,12 @@ impl BlitzMailView {
     }
 
     pub fn set_allow_remote_images(&mut self, allow: bool, cx: &mut Context<Self>) {
+        if self.guard(|this| this.set_allow_remote_images_unguarded(allow, cx)).is_none() {
+            cx.notify();
+        }
+    }
+
+    fn set_allow_remote_images_unguarded(&mut self, allow: bool, cx: &mut Context<Self>) {
         if self.allow_remote_images == allow {
             return;
         }
@@ -516,6 +641,19 @@ impl BlitzMailView {
         active_match: Option<usize>,
         cx: &mut Context<Self>,
     ) -> usize {
+        self.guard(|this| this.set_find_highlight_unguarded(query, active_match, cx))
+            .unwrap_or_else(|| {
+                cx.notify();
+                0
+            })
+    }
+
+    fn set_find_highlight_unguarded(
+        &mut self,
+        query: &str,
+        active_match: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> usize {
         if self.find_query == query && self.find_active_match == active_match {
             return self.find_mark_nodes.len();
         }
@@ -550,6 +688,10 @@ impl BlitzMailView {
     /// Logical Y coordinate (within this Blitz pane) of the active highlighted
     /// find match, resolving layout first if the document has pending DOM mutations.
     pub fn active_match_y_logical(&mut self) -> Option<f32> {
+        self.guard(Self::active_match_y_logical_unguarded).flatten()
+    }
+
+    fn active_match_y_logical_unguarded(&mut self) -> Option<f32> {
         let active_ix = self.find_active_match?;
         let mut cur_id = *self.find_mark_nodes.get(active_ix)?;
         if self.dirty || self.rendered_size == (0, 0) {
@@ -590,7 +732,10 @@ impl BlitzMailView {
 
     fn on_network_update(&mut self, cx: &mut Context<Self>) {
         let _guard = self.rt.enter();
-        self.doc.handle_messages();
+        if self.guard(|this| this.doc.handle_messages()).is_none() {
+            cx.notify();
+            return;
+        }
         self.last_net_version = self.net_version.load(Ordering::Acquire);
         self.dirty = true;
         cx.notify();
@@ -673,6 +818,12 @@ impl BlitzMailView {
     }
 
     fn dispatch_pointer(&mut self, data: UiEventData, cx: &mut Context<Self>) {
+        if self.guard(|this| this.dispatch_pointer_unguarded(data, cx)).is_none() {
+            cx.notify();
+        }
+    }
+
+    fn dispatch_pointer_unguarded(&mut self, data: UiEventData, cx: &mut Context<Self>) {
         let now = self.now_timestamp();
         {
             let _guard = self.rt.enter();
@@ -734,7 +885,7 @@ impl BlitzMailView {
     }
 
     fn copy_selection(&mut self, _: &CopySelection, _window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = self.doc.get_selected_text() {
+        if let Some(text) = self.guard(|this| this.doc.get_selected_text()).flatten() {
             if !text.is_empty() {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
@@ -747,7 +898,13 @@ impl BlitzMailView {
         let mut scene = anyrender::recording::Scene::new();
         blitz_paint::paint_scene(&mut scene, &mut self.doc, total_scale as f64, phys_w, phys_h, 0, 0);
         let mut renderer = self.renderer.lock().unwrap_or_else(|e| e.into_inner());
-        let pixels = rasterize(&mut renderer, &scene, phys_w, phys_h)?;
+        let pixels = match rasterize_guarded(&mut renderer, &scene, phys_w, phys_h) {
+            Ok(pixels) => pixels?,
+            Err(()) => {
+                self.failed = true;
+                return None;
+            }
+        };
         self.stats.raster_ms = Some(t0.elapsed().as_secs_f32() * 1000.0);
         self.stats.drawn = 1;
         Some(RenderedTile {
@@ -763,6 +920,12 @@ impl BlitzMailView {
     /// visible ones first). The drawing commands are recorded here, culled to
     /// each tile; only their rasterization moves off the UI thread.
     fn schedule_tiles(&mut self, cx: &mut Context<Self>) {
+        if self.guard(|this| this.schedule_tiles_unguarded(cx)).is_none() {
+            cx.notify();
+        }
+    }
+
+    fn schedule_tiles_unguarded(&mut self, cx: &mut Context<Self>) {
         let Some(geom) = self.geometry else {
             return;
         };
@@ -831,18 +994,29 @@ impl BlitzMailView {
                 .spawn(async move {
                     let mut renderer = renderer.lock().unwrap_or_else(|e| e.into_inner());
                     let t0 = Instant::now();
-                    let drawn = jobs
-                        .into_iter()
-                        .filter_map(|(ix, h, scene)| {
-                            Some((ix, h, rasterize(&mut renderer, &scene, phys_w, h)?))
-                        })
-                        .collect::<Vec<_>>();
-                    (drawn, t0.elapsed().as_secs_f32() * 1000.0)
+                    let mut panicked = false;
+                    let mut drawn = Vec::new();
+                    for (ix, h, scene) in jobs {
+                        match rasterize_guarded(&mut renderer, &scene, phys_w, h) {
+                            Ok(Some(pixels)) => drawn.push((ix, h, pixels)),
+                            Ok(None) => {}
+                            Err(()) => {
+                                panicked = true;
+                                break;
+                            }
+                        }
+                    }
+                    (drawn, t0.elapsed().as_secs_f32() * 1000.0, panicked)
                 })
                 .await;
-            let (drawn, raster_ms) = drawn;
+            let (drawn, raster_ms, panicked) = drawn;
             let _ = this.update(cx, |this, cx| {
                 this.raster_job = None;
+                if panicked {
+                    this.failed = true;
+                    cx.notify();
+                    return;
+                }
                 this.stats.record_ms = record_ms;
                 this.stats.raster_ms = Some(raster_ms);
                 this.stats.drawn = drawn.len();
@@ -1168,6 +1342,19 @@ fn apply_dom_find_highlights(
 
 /// Rasterize `scene` at `w` × `h` physical px into an opaque BGRA image (as
 /// GPUI's `RenderImage` wants), composited over white.
+/// `rasterize`, `Err` if it panicked; the renderer, shared by all views, is
+/// then replaced, as its state is unknown.
+fn rasterize_guarded(
+    renderer: &mut VelloCpuImageRenderer,
+    scene: &anyrender::recording::Scene,
+    w: u32,
+    h: u32,
+) -> Result<Option<RgbaImage>, ()> {
+    guarded(renderer, |r| rasterize(r, scene, w, h)).ok_or_else(|| {
+        *renderer = VelloCpuImageRenderer::new(600, 600);
+    })
+}
+
 fn rasterize(
     renderer: &mut VelloCpuImageRenderer,
     scene: &anyrender::recording::Scene,
@@ -1589,7 +1776,10 @@ fn spacer_cell_fix(doc: &HtmlDocument, node_id: NodeId) -> Option<(NodeId, f32, 
 
 impl Render for BlitzMailView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let height_changed = self.ensure_rendered(window, cx);
+        let height_changed = self.guard(|this| this.ensure_rendered(window, cx)).unwrap_or(false);
+        if self.failed {
+            return self.render_failed(window, cx).into_any_element();
+        }
         let view = cx.entity();
         if height_changed {
             let emit_view = view.clone();
@@ -1623,9 +1813,12 @@ impl Render for BlitzMailView {
                     let dx = f64::from(f32::from(delta.x)) / zoom;
                     let dy = f64::from(f32::from(delta.y)) / zoom;
                     let _guard = this.rt.enter();
-                    if this.doc.scroll_viewport_by_has_changed(dx, dy) {
-                        this.dirty = true;
-                        cx.notify();
+                    match this.guard(|this| this.doc.scroll_viewport_by_has_changed(dx, dy)) {
+                        Some(false) => {}
+                        Some(true) | None => {
+                            this.dirty = true;
+                            cx.notify();
+                        }
                     }
                 },
             )),
@@ -1692,46 +1885,7 @@ impl Render for BlitzMailView {
             }),
         )
         .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
-            let buttons = match event.pressed_button {
-                Some(MouseButton::Left) => MouseEventButtons::Primary,
-                Some(MouseButton::Right) => MouseEventButtons::Secondary,
-                Some(MouseButton::Middle) => MouseEventButtons::Auxiliary,
-                _ => MouseEventButtons::None,
-            };
-            let ptr = this.make_pointer_event(
-                event.position,
-                MouseEventButton::Main,
-                buttons,
-                event.modifiers,
-            );
-            let prev_cursor = this.cursor_style;
-            let prev_href = this.hovered_href.clone();
-            let had_selection = this.doc.has_text_selection();
-            let now = this.now_timestamp();
-            {
-                let _guard = this.rt.enter();
-                let mut driver = EventDriver::new(&mut this.doc, NoopEventHandler);
-                driver.handle_ui_event(UiEvent::new(UiEventData::PointerMove(ptr), now));
-            }
-            this.refresh_hover_state();
-
-            let dragging = !buttons.is_empty();
-            let (prev_link, link) = (
-                shown_link(prev_href.as_deref()),
-                shown_link(this.hovered_href.as_deref()),
-            );
-            if link != prev_link {
-                cx.emit(BlitzViewEvent::LinkHovered(link));
-            }
-            let changed = dragging
-                || this.doc.has_changes()
-                || this.doc.has_text_selection() != had_selection
-                || this.cursor_style != prev_cursor
-                || this.hovered_href != prev_href;
-            if changed {
-                if dragging || this.doc.has_changes() {
-                    this.dirty = true;
-                }
+            if this.guard(|this| this.mouse_moved(event, cx)).is_none() {
                 cx.notify();
             }
         }))
@@ -1812,6 +1966,7 @@ impl Render for BlitzMailView {
                     .child(href),
             )
         })
+        .into_any_element()
     }
 }
 
@@ -1849,6 +2004,23 @@ fn map_cursor_icon(icon: CursorIcon) -> CursorStyle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn a_panic_in_guarded_code_is_none_and_keeps_what_was_done() {
+        let mut n = 0;
+        assert_eq!(guarded(&mut n, |n| { *n += 1; *n }), Some(1));
+        assert_eq!(
+            guarded(&mut n, |n| {
+                *n += 1;
+                if *n > 1 {
+                    panic!("blitz failed");
+                }
+                *n
+            }),
+            None
+        );
+        assert_eq!(n, 2, "the state is left as the panic found it");
+    }
 
     #[::core::prelude::v1::test]
     fn spacer_cells_size_heroes_by_the_table_width() {

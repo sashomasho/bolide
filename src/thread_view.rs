@@ -446,6 +446,18 @@ impl ThreadView {
         }
     }
 
+    /// Blitz failed on message `id`: show its text instead, when it has one
+    /// (else the HTML view's notice stays).
+    fn html_failed(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(ix) = self.messages.iter().position(|s| s.meta.id == id)
+            && let Some(Ok(loaded)) = &mut self.messages[ix].loaded
+            && loaded.text_state.is_some()
+        {
+            loaded.show_text = true;
+        }
+        self.remeasure_message(id, cx);
+    }
+
     fn load_slot(
         slot: &mut MessageSlot,
         allow_remote_images: bool,
@@ -513,6 +525,7 @@ impl ThreadView {
                             BlitzViewEvent::LinkMenu { href, position } => {
                                 this.open_link_menu(href.clone(), *position, cx);
                             }
+                            BlitzViewEvent::Failed => this.html_failed(&id, cx),
                         },
                     ));
                     entity
@@ -545,8 +558,10 @@ impl ThreadView {
                     })
                     .collect();
 
-                let show_text =
-                    blitz.is_none() || (text_state.is_some() && default_use_textview);
+                // Blitz may already have failed on it, building the document.
+                let blitz_failed = blitz.as_ref().is_some_and(|b| b.read(cx).failed());
+                let show_text = blitz.is_none()
+                    || (text_state.is_some() && (default_use_textview || blitz_failed));
                 LoadedMessage {
                     signed,
                     sigs: SigCheck::Checking,
