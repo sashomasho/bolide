@@ -25,6 +25,8 @@ mod recipients;
 mod subject;
 mod themes;
 mod tag_complete;
+#[cfg(test)]
+mod unicode_stress;
 mod wheel;
 mod thread_list;
 mod thread_view;

@@ -1,0 +1,87 @@
+//! Runs the text functions over awkward Unicode, which slicing at the wrong
+//! byte would panic on: wide and combined characters, ones whose lowercase is
+//! longer, prefixes, entities, links. Only "doesn't panic" and "carets land on
+//! a character boundary" are checked.
+
+const NASTY: &[&str] = &[
+    "Среща", "İstanbul", "ǅemal", "ß", "ﬃ", "K", "Ω", "e\u{301}", "👨‍👩‍👧", "🇧🇬", "\u{200b}", "日本語",
+    "Re:", "AW:", "Отг:", "回复：", "<", ">", "&", "&#x1F600;", "&amp;", ";", "\"", "'", "=", "=C3=A4",
+    "http://", "https://ä.bg/ж", "mailto:", "+359 2 123 4567", "tag:", "from:", "-", "+", ",", " ", "\n",
+    "\r\n", ".", "*", "?", "[2]", "(", ")", "@", "x@y.z", "Ä <ä@ö.de>", "\t", "<b>", "</b>", "<!--", "-->",
+];
+
+/// Each piece alone, and each pair joined and spaced.
+fn strings() -> Vec<String> {
+    let mut out: Vec<String> = NASTY.iter().map(|s| s.to_string()).collect();
+    for a in NASTY {
+        for b in NASTY {
+            out.push(format!("{a}{b}"));
+            out.push(format!("{a} {b}{a}"));
+        }
+    }
+    out
+}
+
+fn boundaries(s: &str) -> Vec<usize> {
+    (0..=s.len()).filter(|&i| s.is_char_boundary(i)).collect()
+}
+
+#[::core::prelude::v1::test]
+fn text_functions_survive_unicode() {
+    let tags: Vec<String> = ["inbox", "ärger", "日本", "İ"].iter().map(|s| s.to_string()).collect();
+    for s in &strings() {
+        for q in NASTY {
+            let _ = crate::find::find_matches_in_text(s, q);
+            let _ = crate::find::highlight_html_matches(s, q, Some(0));
+            let _ = crate::find::highlight_html_matches(&format!("<p title=\"{q}\">{s}</p>"), q, None);
+        }
+        let _ = crate::subject::base_subject(s);
+        let _ = crate::subject::subject_changed(s, "Re: x");
+        let _ = crate::compose::re_subject(s);
+        let _ = crate::compose::fwd_subject(s);
+        let _ = crate::compose::eml_name(s);
+        let _ = crate::compose::quote(s);
+        let _ = crate::compose::address_of(s);
+        let _ = crate::compose::signature_block(s);
+        let _ = crate::compose::quoted_part(s);
+        let _ = crate::compose::insert_signature(s, "-- \nä", "ж");
+        let _ = crate::compose::swap_signature(s, "ä", "ö", "");
+        let _ = crate::compose::choose_from(s, s, &["ä@x.bg".into()]);
+        let _ = crate::attachments::safe_name(&s.repeat(40));
+        let _ = crate::attachments::split_name_ext(s);
+        let _ = crate::attachments::attachment_kind(s, s);
+        let _ = crate::attachments::attachment_icon(s, s);
+        let _ = crate::html2text::convert(s);
+        let _ = crate::html2text::short_target(s);
+        let _ = crate::html2text::shows_target(s, s);
+        let _ = crate::mail::plain_text_to_rich_html(s);
+        let _ = crate::tag_complete::bare_address(s);
+        let _ = crate::tag_complete::toggle_remove_tag_token(s, "ä");
+        let _ = crate::tag_complete::complete_query_tags(s, &tags);
+        let _ = crate::calendar::events(
+            format!(
+                "BEGIN:VCALENDAR\nBEGIN:VEVENT\nSUMMARY:{s}\nLOCATION:{s}\nDTSTART:2026{s}\n\
+                 RRULE:FREQ=WEEKLY;BYDAY={s};UNTIL={s}\nDESCRIPTION:{s}\nEND:VEVENT\nEND:VCALENDAR"
+            )
+            .as_bytes(),
+        );
+        for c in boundaries(s) {
+            let _ = crate::addresses::active_address_token(s, c);
+            let (t, k) = crate::addresses::accept_address_completion(s, c, "Ä <ä@x.bg>");
+            assert!(t.is_char_boundary(k), "{s:?} at {c}");
+            let comp = crate::tag_complete::complete_tag_edit(s, c, &tags, &tags[..1]);
+            for tag in comp.candidates.iter().chain(&tags) {
+                let (t, k) = crate::tag_complete::accept_tag_edit(s, &comp, tag);
+                assert!(t.is_char_boundary(k), "{s:?} at {c}");
+                let (t, k) = crate::tag_complete::preview_tag_edit(s, &comp, tag);
+                assert!(t.is_char_boundary(k), "{s:?} at {c}");
+            }
+            if let Some(term) = crate::tag_complete::query_tag_term(s, c) {
+                let (t, k) = crate::tag_complete::accept_query_tag(s, &term, "ärger");
+                assert!(t.is_char_boundary(k), "{s:?} at {c}");
+                let (t, k) = crate::tag_complete::preview_query_tag(s, &term, "日本");
+                assert!(t.is_char_boundary(k), "{s:?} at {c}");
+            }
+        }
+    }
+}
