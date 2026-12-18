@@ -7,7 +7,6 @@ use crate::mail::attachment_parts;
 use anyhow::{Context, Result, anyhow, bail};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use mail_parser::MessageParser;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -49,8 +48,7 @@ pub enum AttachmentOp {
 pub fn list_attachments_from_file(path: &Path) -> Result<Vec<AttachmentMeta>> {
     let raw = crate::crypto::read_message(path)
         .with_context(|| format!("failed to read message file: {}", path.display()))?;
-    let msg = MessageParser::default()
-        .parse(&raw)
+    let msg = crate::mail::parse_message(&raw)
         .ok_or_else(|| anyhow!("failed to parse RFC 5322 / MIME message"))?;
     Ok(crate::mail::extract_attachments(&msg))
 }
@@ -59,8 +57,7 @@ pub fn list_attachments_from_file(path: &Path) -> Result<Vec<AttachmentMeta>> {
 pub fn load_attachment_bytes(path: &Path, index: usize) -> Result<(String, String, Vec<u8>)> {
     let raw = crate::crypto::read_message(path)
         .with_context(|| format!("failed to read message file: {}", path.display()))?;
-    let msg = MessageParser::default()
-        .parse(&raw)
+    let msg = crate::mail::parse_message(&raw)
         .ok_or_else(|| anyhow!("failed to parse RFC 5322 / MIME message"))?;
     let part = attachment_parts(&msg)
         .nth(index)
@@ -101,8 +98,7 @@ pub fn save_attachment(message_path: &Path, index: usize, save_dir: &Path) -> Re
 pub fn save_all_attachments(message_path: &Path, save_dir: &Path) -> Result<Vec<PathBuf>> {
     let raw = crate::crypto::read_message(message_path)
         .with_context(|| format!("failed to read message file: {}", message_path.display()))?;
-    let msg = MessageParser::default()
-        .parse(&raw)
+    let msg = crate::mail::parse_message(&raw)
         .ok_or_else(|| anyhow!("failed to parse RFC 5322 / MIME message"))?;
     fs::create_dir_all(save_dir)
         .with_context(|| format!("failed to create save directory: {}", save_dir.display()))?;
@@ -522,7 +518,7 @@ pub fn thumbnails(path: &Path, indices: &[usize]) -> Vec<(usize, image::RgbaImag
     let Ok(raw) = crate::crypto::read_message(path) else {
         return Vec::new();
     };
-    let Some(msg) = MessageParser::default().parse(&raw) else {
+    let Some(msg) = crate::mail::parse_message(&raw) else {
         return Vec::new();
     };
     attachment_parts(&msg)
@@ -548,8 +544,14 @@ pub fn preview(path: &Path, index: usize) -> Result<image::RgbaImage, String> {
 }
 
 /// `bytes` decoded, turned upright (EXIF orientation), shrunk to fit `max`
-/// and converted to BGRA (what GPUI draws).
+/// and converted to BGRA (what GPUI draws). `None` also when a decoder
+/// panics on a broken file: the bytes come from mail, and a panic in a
+/// background task brings down the app when its result is awaited.
 fn decode_fitted(bytes: &[u8], max: (u32, u32)) -> Option<image::RgbaImage> {
+    std::panic::catch_unwind(|| decode_fitted_unguarded(bytes, max)).ok().flatten()
+}
+
+fn decode_fitted_unguarded(bytes: &[u8], max: (u32, u32)) -> Option<image::RgbaImage> {
     use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
     let mut reader = ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
     let mut limits = Limits::default();

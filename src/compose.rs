@@ -17,7 +17,7 @@ use crate::notmuch_db;
 use lettre::message::header::{ContentTransferEncoding, ContentType, Header, HeaderName, HeaderValue};
 use lettre::message::{Attachment, Body, Mailbox, Mailboxes, MessageBuilder, MultiPart, SinglePart};
 use lettre::Message;
-use mail_parser::{AddressList, HeaderValue as MpHeaderValue, Message as MpMessage, MessageParser};
+use mail_parser::{AddressList, HeaderValue as MpHeaderValue, Message as MpMessage};
 use notmuch::ConfigKey;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -246,8 +246,7 @@ pub fn reply_draft(message_id: &str, reply_all: bool) -> Result<Draft, String> {
         serde_json::from_slice(&out.stdout).map_err(|e| format!("notmuch reply JSON: {e}"))?;
 
     let raw = read_message_file(message_id)?;
-    let msg = MessageParser::default()
-        .parse(&raw)
+    let msg = crate::mail::parse_message(&raw)
         .ok_or_else(|| "could not parse original message".to_string())?;
 
     let ids = identities()?;
@@ -291,8 +290,7 @@ pub fn reply_draft(message_id: &str, reply_all: bool) -> Result<Draft, String> {
 /// or with the original attached whole as `message/rfc822`.
 pub fn forward_draft(message_id: &str, attached: bool) -> Result<Draft, String> {
     let raw = read_message_file(message_id)?;
-    let msg = MessageParser::default()
-        .parse(&raw)
+    let msg = crate::mail::parse_message(&raw)
         .ok_or_else(|| "could not parse original message".to_string())?;
 
     let ids = identities()?;
@@ -377,8 +375,7 @@ pub fn open_draft(message_id: &str) -> Result<Draft, String> {
         return Err("this message is not tagged draft".to_string());
     }
     let raw = read_message_file(message_id)?;
-    let msg = MessageParser::default()
-        .parse(&raw)
+    let msg = crate::mail::parse_message(&raw)
         .ok_or_else(|| "could not parse draft message".to_string())?;
 
     let in_reply_to = header_id_list(&msg, "In-Reply-To");
@@ -987,8 +984,7 @@ fn load_carried(d: &Draft) -> Result<Vec<FilePart>, String> {
         .as_deref()
         .ok_or("attachments without a source message")?;
     let raw = read_message_file(from).map_err(|e| format!("attachments: {e}"))?;
-    let msg = MessageParser::default()
-        .parse(&raw)
+    let msg = crate::mail::parse_message(&raw)
         .ok_or("attachments: could not parse original message")?;
     let parts: Vec<_> = attachment_parts(&msg).collect();
     d.attachments
@@ -1336,6 +1332,7 @@ pub fn recipient_list(d: &Draft) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use mail_parser::MessageParser;
     use super::*;
 
     fn sample_draft() -> Draft {

@@ -129,9 +129,28 @@ fn collect_maildir_files(dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(entries.into_iter().map(|(_, p)| p).collect())
 }
 
+/// `raw` parsed, `None` also when the parser panics on it: mail is untrusted
+/// input, and a panic would bring down the app (on the UI thread directly; in
+/// a background task once its result is awaited).
+pub fn parse_message(raw: &[u8]) -> Option<Message<'_>> {
+    std::panic::catch_unwind(|| MessageParser::default().parse(raw)).ok().flatten()
+}
+
+/// The headers of `raw` parsed, `None` also when the parser panics.
+pub fn parse_headers(raw: &[u8]) -> Option<Message<'_>> {
+    std::panic::catch_unwind(|| MessageParser::default().parse_headers(raw)).ok().flatten()
+}
+
+/// The message ready to show; an error also when a parser or converter
+/// panics on it (see `parse_message`), shown in place of the message.
 pub fn parse_rfc822(raw: &[u8], source_label: String) -> Result<ParsedEmail> {
-    let message = MessageParser::default()
-        .parse(raw)
+    std::panic::catch_unwind(|| parse_rfc822_unguarded(raw, source_label)).unwrap_or_else(|_| {
+        bail!("this message could not be read: the parser failed on it (a bug worth reporting)")
+    })
+}
+
+pub(crate) fn parse_rfc822_unguarded(raw: &[u8], source_label: String) -> Result<ParsedEmail> {
+    let message = parse_message(raw)
         .context("failed to parse RFC 5322 / MIME email")?;
 
     let subject = message

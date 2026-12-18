@@ -25,7 +25,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use mail_parser::{Message, MessageParser, PartKind};
+use mail_parser::{Message, PartKind};
 
 use crate::mail::part_mime;
 
@@ -307,7 +307,7 @@ pub fn filter_message(path: &Path) -> Arc<Vec<FilteredPart>> {
         return hit;
     }
     let out = match crate::crypto::read_message(path) {
-        Ok(raw) => match MessageParser::default().parse(&raw) {
+        Ok(raw) => match crate::mail::parse_message(&raw) {
             Some(msg) => filter_parsed(&msg, &filters),
             None => Vec::new(),
         },
@@ -341,6 +341,7 @@ fn filter_parsed(msg: &Message, filters: &[PartFilter]) -> Vec<FilteredPart> {
 
 #[cfg(test)]
 mod tests {
+    use mail_parser::MessageParser;
     use super::*;
 
     fn filters(toml: &str) -> (Vec<PartFilter>, Vec<String>) {

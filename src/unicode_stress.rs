@@ -1,7 +1,8 @@
 //! Runs the text functions over awkward Unicode, which slicing at the wrong
 //! byte would panic on: wide and combined characters, ones whose lowercase is
 //! longer, prefixes, entities, links. Only "doesn't panic" and "carets land on
-//! a character boundary" are checked.
+//! a character boundary" are checked. Whole messages made of the same
+//! pieces go through what showing a message runs.
 
 const NASTY: &[&str] = &[
     "Среща", "İstanbul", "ǅemal", "ß", "ﬃ", "K", "Ω", "e\u{301}", "👨‍👩‍👧", "🇧🇬", "\u{200b}", "日本語",
@@ -65,6 +66,20 @@ fn text_functions_survive_unicode() {
             )
             .as_bytes(),
         );
+        // A whole message built from it, through what showing one runs
+        // (unguarded: the guard would hide a panic).
+        let raw = format!(
+            "From: {s} <{s}@x.bg>\r\nTo: {s}, \"{s}\" <a@b>\r\nCc: {s}\r\nSubject: {s}\r\n\
+             Date: {s}\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"{s}\"\r\n\r\n\
+             --{s}\r\nContent-Type: text/html; charset={s}\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n\
+             <p>{s}</p><a href=\"{s}\">{s}</a><img src=\"cid:{s}\">\r\n\
+             --{s}\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\n{s}\r\n\
+             --{s}\r\nContent-Type: text/calendar; method=REQUEST\r\n\
+             Content-Disposition: attachment; filename=\"{s}.ics\"\r\n\r\n\
+             BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:{s}\r\nDTSTART:{s}\r\nDURATION:{s}\r\n\
+             ORGANIZER;CN={s}:mailto:{s}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n--{s}--\r\n"
+        );
+        let _ = crate::mail::parse_rfc822_unguarded(raw.as_bytes(), String::new());
         for c in boundaries(s) {
             let _ = crate::addresses::active_address_token(s, c);
             let (t, k) = crate::addresses::accept_address_completion(s, c, "Ä <ä@x.bg>");

@@ -94,7 +94,7 @@ fn parse_list(raw: &str, mine: &dyn Fn(&str) -> bool) -> Vec<Recipient> {
         return Vec::new();
     }
     let header = format!("To: {}\r\n\r\n", raw.replace(['\r', '\n'], " "));
-    let parsed = mail_parser::MessageParser::new().parse_headers(header.as_bytes());
+    let parsed = crate::mail::parse_headers(header.as_bytes());
     let Some(list) = parsed.as_ref().and_then(|m| m.to()).filter(|l| !l.is_empty()) else {
         // Not parseable as addresses: keep the text whole.
         return vec![Recipient {

@@ -556,7 +556,7 @@ fn duration(v: &str) -> Option<i64> {
             _ => {
                 let n: i64 = num.parse().ok()?;
                 num.clear();
-                secs += n * match (c, in_time) {
+                let unit = match (c, in_time) {
                     ('W', false) => 7 * 86400,
                     ('D', false) => 86400,
                     ('H', true) => 3600,
@@ -564,6 +564,8 @@ fn duration(v: &str) -> Option<i64> {
                     ('S', true) => 1,
                     _ => return None,
                 };
+                // A huge count is no duration (not an overflow).
+                secs = secs.checked_add(n.checked_mul(unit)?)?;
             }
         }
     }
@@ -1083,6 +1085,13 @@ END:VEVENT\nEND:VCALENDAR");
         assert_eq!(repeats("FREQ=WEEKLY;BYDAY=1€").as_deref(), Some("weekly"));
         assert_eq!(repeats("FREQ=DAILY;UNTIL=202€0301").as_deref(), Some("daily"));
         assert_eq!(nth_day("1€"), None);
+    }
+
+    #[test]
+    fn huge_durations_are_none() {
+        assert_eq!(duration("PT1H30M"), Some(5400));
+        assert_eq!(duration("P99999999999999W"), None);
+        assert_eq!(duration("P9000000000000000000DT9000000000000000000H"), None);
     }
 
     #[test]
