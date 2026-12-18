@@ -893,10 +893,11 @@ impl BlitzMailView {
     }
 
     /// `FillViewport`: draw the viewport on this thread.
-    fn render_viewport_tile(&mut self, phys_w: u32, phys_h: u32, total_scale: f32) -> Option<RenderedTile> {
+    fn render_viewport_tile(&mut self, phys_w: u32, phys_h: u32) -> Option<RenderedTile> {
         let t0 = Instant::now();
         let mut scene = anyrender::recording::Scene::new();
-        blitz_paint::paint_scene(&mut scene, &mut self.doc, total_scale as f64, phys_w, phys_h, 0, 0);
+        // The document's viewport carries the scale; 1.0 is no extra zoom.
+        blitz_paint::paint_scene(&mut scene, &mut self.doc, 1.0, phys_w, phys_h, 0, 0);
         let mut renderer = self.renderer.lock().unwrap_or_else(|e| e.into_inner());
         let pixels = match rasterize_guarded(&mut renderer, &scene, phys_w, phys_h) {
             Ok(pixels) => pixels?,
@@ -970,10 +971,11 @@ impl BlitzMailView {
                     y: top as f64 / geom.total_scale as f64,
                 });
                 let mut scene = anyrender::recording::Scene::new();
+                // The document's viewport carries the scale; 1.0 is no extra zoom.
                 blitz_paint::paint_scene(
                     &mut scene,
                     &mut self.doc,
-                    geom.total_scale as f64,
+                    1.0,
                     geom.phys_w,
                     h,
                     0,
@@ -1123,7 +1125,7 @@ impl BlitzMailView {
         let mut height_changed = false;
         match self.sizing {
             BlitzSizing::FillViewport => {
-                if let Some(tile) = self.render_viewport_tile(phys_w, viewport_phys_h, total_scale) {
+                if let Some(tile) = self.render_viewport_tile(phys_w, viewport_phys_h) {
                     if let Some(old) = self.tiles.insert(0, tile) {
                         self.retired_images.push(old.image);
                     }
@@ -2362,6 +2364,35 @@ severity = critical<br>
     }
 
     #[::core::prelude::v1::test]
+    fn paints_at_the_viewports_scale_once() {
+        // 50 CSS px at 2x (hidpi) x 1.5 (zoom) is 150 device px, not twice that.
+        let html = r#"<!DOCTYPE html><html><body style="margin:0;background:#fff">
+<div style="width:50px;height:20px;background:#f00"></div></body></html>"#;
+        let mut doc = HtmlDocument::from_html(
+            html,
+            DocumentConfig {
+                viewport: Some(Viewport {
+                    window_size: (400, 200),
+                    hidpi_scale: 2.0,
+                    color_scheme: ColorScheme::Light,
+                    zoom: 1.5,
+                }),
+                ua_stylesheets: email_ua_stylesheets(),
+                ..Default::default()
+            },
+        );
+        doc.resolve_frame(Timestamp::from_duration(Duration::ZERO));
+        let mut scene = anyrender::recording::Scene::new();
+        blitz_paint::paint_scene(&mut scene, &mut doc, 1.0, 400, 200, 0, 0);
+        let mut renderer = VelloCpuImageRenderer::new(400, 200);
+        let img = rasterize(&mut renderer, &scene, 400, 200).unwrap();
+        let red = |x: u32, y: u32| img.get_pixel(x, y).0 == [0, 0, 255, 255]; // BGRA
+        let width = (0..400).filter(|&x| red(x, 10)).count();
+        let height = (0..200).filter(|&y| red(10, y)).count();
+        assert_eq!((width, height), (150, 60));
+    }
+
+    #[::core::prelude::v1::test]
     fn tiles_cover_the_visible_rows() {
         let g = TileGeometry {
             phys_w: 800,
@@ -2393,7 +2424,7 @@ severity = critical<br>
             DocumentConfig {
                 viewport: Some(Viewport {
                     window_size: (400, 800),
-                    hidpi_scale: 1.0,
+                    hidpi_scale: 1.5,
                     color_scheme: ColorScheme::Light,
                     zoom: 1.0,
                 }),
@@ -2402,7 +2433,8 @@ severity = critical<br>
             },
         );
         doc.resolve_frame(Timestamp::from_duration(Duration::ZERO));
-        let (w, h, scale) = (400u32, 256u32, 1.5f64);
+        // As the app paints: the scale is the viewport's, no extra zoom.
+        let (w, h, scale) = (400u32, 256u32, 1.0f64);
         doc.set_viewport_scroll(DomPoint { x: 0.0, y: 200.0 });
 
         let mut renderer = VelloCpuImageRenderer::new(w, h);
