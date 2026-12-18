@@ -318,6 +318,10 @@ pub struct ThreadView {
     pub load_ms: Option<f32>,
     /// Eased wheel and key scrolling of the message list.
     smooth: wheel::Smooth,
+    /// The card element (Blitz body, selectable text) holding focus inside
+    /// this view at the last render, checked after the next frame by
+    /// `reclaim_dropped_focus`.
+    inner_focus: Option<WeakFocusHandle>,
 }
 
 impl EventEmitter<ThreadViewEvent> for ThreadView {}
@@ -407,6 +411,7 @@ impl ThreadView {
 
         Self {
             focus_handle,
+            inner_focus: None,
             hovered_link: None,
             list_state,
             thread_id: detail.thread_id,
@@ -1225,6 +1230,40 @@ impl ThreadView {
                 self.smooth.stop();
                 self.list_state.scroll_to_reveal_item(msg_ix);
             }
+        }
+    }
+
+    /// Notes a card element focused inside this view (one clicked in a body or
+    /// selected text in) and checks it again once the next frame is drawn.
+    fn watch_inner_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focus_handle.is_focused(window) || !self.focus_handle.contains_focused(window, cx) {
+            return;
+        }
+        let Some(focused) = window.focused(cx) else {
+            return;
+        };
+        self.inner_focus = Some(focused.downgrade());
+        let view = cx.entity().downgrade();
+        window.on_next_frame(move |window, cx| {
+            view.update(cx, |this, cx| this.reclaim_dropped_focus(window, cx)).ok();
+        });
+    }
+
+    /// Takes focus back when the focused card left the drawn list (scrolled
+    /// out of view, collapsed): GPUI would send keys to the window root, past
+    /// this view's bindings, and scroll keys would stop working.
+    fn reclaim_dropped_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(inner) = self.inner_focus.take().and_then(|weak| weak.upgrade()) else {
+            return;
+        };
+        // Focus moved on (find bar, a dialog, another view): not ours to undo.
+        if !inner.is_focused(window) {
+            return;
+        }
+        if self.focus_handle.contains_focused(window, cx) {
+            self.inner_focus = Some(inner.downgrade());
+        } else {
+            window.focus(&self.focus_handle, cx);
         }
     }
 
@@ -4344,7 +4383,8 @@ impl ThreadView {
 }
 
 impl Render for ThreadView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.watch_inner_focus(window, cx);
         let bg = cx.theme().background;
         let fg = cx.theme().foreground;
         let view = cx.entity();
