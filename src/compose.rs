@@ -553,6 +553,7 @@ fn tag_origin_after_send(d: &Draft) -> Result<(), String> {
             .find_message(orig)
             .map_err(|e| format!("notmuch find_message: {e}"))?
         {
+            notmuch_db::check_tags([&tag.to_string()]).map_err(|e| e.to_string())?;
             msg.add_tag(tag)
                 .map_err(|e| format!("tagging original +{tag}: {e}"))?;
         }
@@ -681,7 +682,8 @@ pub fn remove_draft(message_id: &str) -> Result<(), String> {
     else {
         return Ok(());
     };
-    let paths: Vec<PathBuf> = msg.filenames().collect();
+    let paths = notmuch_db::message_paths(&msg)
+        .ok_or("the draft's file name is not valid UTF-8")?;
     for path in &paths {
         if path.as_os_str().is_empty() {
             continue;
@@ -713,8 +715,9 @@ fn read_message_file(message_id: &str) -> Result<Vec<u8>, String> {
         .find_message(message_id)
         .map_err(|e| format!("notmuch find_message: {e}"))?
         .ok_or_else(|| format!("message not found: {message_id}"))?;
-    let path = msg.filename();
-    fs::read(path).map_err(|e| format!("could not read {}: {e}", path.display()))
+    let path = notmuch_db::message_path(&msg)
+        .ok_or_else(|| format!("the file name of {message_id} is not valid UTF-8"))?;
+    fs::read(&path).map_err(|e| format!("could not read {}: {e}", path.display()))
 }
 
 fn extract_plain_text(msg: &MpMessage<'_>) -> String {

@@ -8,6 +8,7 @@
 use anyhow::{Context, Result, anyhow};
 use notmuch::{ConfigKey, Database, DatabaseMode, Exclude, Message, Query, Sort};
 use std::collections::{BTreeSet, HashMap};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::{
     Arc,
@@ -87,6 +88,44 @@ pub struct SearchChanges {
     pub changed: Vec<String>,
     /// Subset of `changed` that currently matches the query, newest first.
     pub matching: Vec<ThreadRow>,
+}
+
+/// The notmuch bindings panic on a NUL byte in a string they pass to the
+/// library (`CString::new(..).unwrap()`): a query or tag with one is an error
+/// here instead. Such text can come from a paste or the config.
+fn no_nul(what: &str, text: &str) -> Result<()> {
+    if text.contains('\0') {
+        return Err(anyhow!("{what} contains a NUL character: {text:?}"));
+    }
+    Ok(())
+}
+
+/// `Database::create_query` without its panic on a NUL byte.
+trait QueryExt {
+    fn query(&self, query: &str) -> Result<Query>;
+}
+
+impl QueryExt for Database {
+    fn query(&self, query: &str) -> Result<Query> {
+        no_nul("the query", query)?;
+        Ok(self.create_query(query)?)
+    }
+}
+
+/// Tags the bindings can take (no NUL byte), or the error.
+pub fn check_tags<'a>(tags: impl IntoIterator<Item = &'a String>) -> Result<()> {
+    tags.into_iter().try_for_each(|t| no_nul("a tag", t))
+}
+
+/// The message's file. The bindings panic on a name that isn't UTF-8
+/// (`to_str().unwrap()`): then `None`, and the message can't be opened.
+pub fn message_path(msg: &Message) -> Option<PathBuf> {
+    catch_unwind(AssertUnwindSafe(|| msg.filename().to_path_buf())).ok()
+}
+
+/// All of the message's files; `None` as for `message_path`.
+pub fn message_paths(msg: &Message) -> Option<Vec<PathBuf>> {
+    catch_unwind(AssertUnwindSafe(|| msg.filenames().collect())).ok()
 }
 
 pub fn open_ro() -> Result<Database> {
@@ -185,7 +224,7 @@ pub fn changes_since(query: &str, since: &DbRevision) -> Result<Option<SearchCha
     // Intentionally omit excludes so threads newly tagged spam/deleted show up
     // in `changed` and get dimmed out of the list.
     let q_mod = db
-        .create_query(&format!("lastmod:{}..", since.revision + 1))
+        .query(&format!("lastmod:{}..", since.revision + 1))
         .map_err(|e| anyhow!("lastmod query failed: {e}"))?;
     let mut changed = Vec::new();
     for t in q_mod
@@ -210,7 +249,7 @@ pub fn changes_since(query: &str, since: &DbRevision) -> Result<Option<SearchCha
             q => format!("({q}) and ({ids})"),
         };
         let q = db
-            .create_query(&combined)
+            .query(&combined)
             .map_err(|e| anyhow!("delta search query failed: {e}"))?;
         q.set_sort(Sort::NewestFirst);
         apply_excludes(&db, &q);
@@ -266,7 +305,7 @@ fn run_search(
 
     let q_str = if query.trim().is_empty() { "*" } else { query };
     let q = db
-        .create_query(q_str)
+        .query(q_str)
         .map_err(|e| anyhow!("invalid query `{q_str}`: {e}"))?;
     q.set_sort(Sort::NewestFirst);
     apply_excludes(&db, &q);
@@ -372,7 +411,7 @@ pub fn load_thread_messages_if_changed(
             return Ok(None);
         }
         let q = db
-            .create_query(&format!(
+            .query(&format!(
                 "thread:{thread_id} and lastmod:{}..",
                 since.revision + 1
             ))
@@ -394,7 +433,7 @@ fn load_thread_messages_in_db(
     revision: DbRevision,
 ) -> Result<ThreadDetail> {
     let q = db
-        .create_query(&format!("thread:{thread_id}"))
+        .query(&format!("thread:{thread_id}"))
         .map_err(|e| anyhow!("failed to query thread {thread_id}: {e}"))?;
     q.set_sort(Sort::OldestFirst);
 
@@ -447,7 +486,7 @@ pub fn from_sender_query(from: &str) -> Option<String> {
 pub fn first_sender_query(thread_id: &str) -> Result<Option<String>> {
     let db = open_ro()?;
     let q = db
-        .create_query(&format!("thread:{thread_id}"))
+        .query(&format!("thread:{thread_id}"))
         .map_err(|e| anyhow!("failed to query thread {thread_id}: {e}"))?;
     q.set_sort(Sort::OldestFirst);
     let Some(msg) = q
@@ -482,7 +521,9 @@ fn collect_message_tree(
 
     out.push(ThreadMessageMeta {
         id: msg.id().into_owned(),
-        path: msg.filename().to_path_buf(),
+        // Empty for a file name the bindings can't give: reading it fails
+        // and the card says so.
+        path: message_path(msg).unwrap_or_default(),
         depth,
         from,
         to,
@@ -573,7 +614,7 @@ pub fn tag_thread(
 ) -> Result<TagUpdate> {
     let db = open_rw()?;
     let q = db
-        .create_query(&format!("thread:{thread_id}"))
+        .query(&format!("thread:{thread_id}"))
         .map_err(|e| anyhow!("invalid thread query {thread_id}: {e}"))?;
     let msgs: Vec<Message> = q
         .search_messages()
@@ -599,7 +640,7 @@ pub fn tag_threads(
     let mut ops: Vec<TagOp<'_>> = Vec::new();
     for tid in thread_ids {
         let q = db
-            .create_query(&format!("thread:{tid}"))
+            .query(&format!("thread:{tid}"))
             .map_err(|e| anyhow!("invalid thread query {tid}: {e}"))?;
         for msg in q
             .search_messages()
@@ -699,7 +740,7 @@ pub fn count_unread_for_queries(queries: &[String]) -> Vec<Option<u32>> {
         .iter()
         .map(|query| {
             let uq = unread_query_for(query);
-            let q = db.create_query(&uq).ok()?;
+            let q = db.query(&uq).ok()?;
             apply_excludes(&db, &q);
             q.count_threads().ok()
         })
@@ -707,6 +748,9 @@ pub fn count_unread_for_queries(queries: &[String]) -> Vec<Option<u32>> {
 }
 
 fn apply_tag_ops(db: &Database, ops: &[TagOp<'_>]) -> Result<Vec<TagChange>> {
+    for TagOp { add, remove, .. } in ops {
+        check_tags(add.iter().chain(remove.iter()))?;
+    }
     let sync_flags = db.config_bool(ConfigKey::MaildirFlags).unwrap_or(false);
     db.begin_atomic()
         .map_err(|e| anyhow!("failed to begin notmuch atomic section: {e}"))?;
@@ -767,7 +811,7 @@ fn combine_thread_query(thread_id: &str, query: &str) -> String {
 fn check_thread_matches_query(db: &Database, thread_id: &str, query: &str) -> Result<Option<i32>> {
     let combined = combine_thread_query(thread_id, query);
     let q = db
-        .create_query(&combined)
+        .query(&combined)
         .map_err(|e| anyhow!("invalid query `{combined}`: {e}"))?;
     apply_excludes(db, &q);
     Ok(q.search_threads()
@@ -783,7 +827,7 @@ fn read_back_thread_tags(
     queries: &[String],
 ) -> Result<TagUpdate> {
     let q = db
-        .create_query(&format!("thread:{thread_id}"))
+        .query(&format!("thread:{thread_id}"))
         .map_err(|e| anyhow!("failed to read back thread {thread_id}: {e}"))?;
     let messages: Vec<MessageTags> = q
         .search_messages()
@@ -822,6 +866,15 @@ fn read_back_thread_tags(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nul_bytes_are_errors_not_panics() {
+        assert!(check_tags(&["inbox".to_string(), "ärger".to_string()]).is_ok());
+        let err = check_tags(&["in\0box".to_string()]).unwrap_err().to_string();
+        assert!(err.contains("NUL"), "{err}");
+        assert!(no_nul("the query", "tag:inbox and from:ä").is_ok());
+        assert!(no_nul("the query", "tag:in\0box").is_err());
+    }
 
     #[test]
     fn parses_tag_ops_with_prefixes_and_overrides() {
