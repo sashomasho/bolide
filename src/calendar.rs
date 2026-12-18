@@ -455,8 +455,8 @@ fn weekday(code: &str) -> Option<Weekday> {
 fn nth_day(v: &str) -> Option<(i8, Weekday)> {
     let v = v.trim();
     let split = v.len().checked_sub(2)?;
-    let n = if split == 0 { 1 } else { v[..split].parse::<i8>().ok()? };
-    Some((n, weekday(&v[split..].to_ascii_uppercase())?))
+    let n = if split == 0 { 1 } else { v.get(..split)?.parse::<i8>().ok()? };
+    Some((n, weekday(&v.get(split..)?.to_ascii_uppercase())?))
 }
 
 fn rrule(v: &str) -> HashMap<String, String> {
@@ -668,7 +668,7 @@ fn repeats(v: &str) -> Option<String> {
     }
     if let Some(c) = r.get("COUNT") {
         out += &format!(", {c} times");
-    } else if let Some(u) = r.get("UNTIL").filter(|u| u.len() >= 8) {
+    } else if let Some(u) = r.get("UNTIL").filter(|u| u.get(..8).is_some_and(|d| d.bytes().all(|b| b.is_ascii_digit()))) {
         out += &format!(", until {}-{}-{}", &u[..4], &u[4..6], &u[6..8]);
     }
     Some(out)
@@ -1079,6 +1079,10 @@ END:VEVENT\nEND:VCALENDAR");
         assert_eq!(repeats("FREQ=MONTHLY;BYMONTHDAY=15").as_deref(), Some("monthly on day 15"));
         assert_eq!(repeats("FREQ=DAILY;INTERVAL=3").as_deref(), Some("every 3 days"));
         assert_eq!(repeats("BYDAY=MO"), None);
+        // Junk from a broken invite is left out, not a panic.
+        assert_eq!(repeats("FREQ=WEEKLY;BYDAY=1€").as_deref(), Some("weekly"));
+        assert_eq!(repeats("FREQ=DAILY;UNTIL=202€0301").as_deref(), Some("daily"));
+        assert_eq!(nth_day("1€"), None);
     }
 
     #[test]

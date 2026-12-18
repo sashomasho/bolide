@@ -248,6 +248,12 @@ fn link_pieces(text: &str, phones: bool) -> Vec<Piece<'_>> {
     let mut out = Vec::new();
     let (mut at, mut i) = (0, 0);
     while i < b.len() {
+        // Links and numbers start at ASCII: skip the rest of a wider character
+        // (slicing inside one panics).
+        if !text.is_char_boundary(i) {
+            i += 1;
+            continue;
+        }
         let word_start = i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_');
         let rest = &lower[i..];
         if word_start
@@ -859,5 +865,19 @@ mod tests {
         );
         assert_eq!(link_pieces("call +1 23", true), [Piece::Text("call +1 23")]);
         assert_eq!(link_pieces("xhttps://no", false), [Piece::Text("xhttps://no")]);
+    }
+
+    #[test]
+    fn links_among_wider_characters() {
+        assert_eq!(
+            link_pieces("Зала 5 – https://x.org/ä, тел. +359 2 123 4567 ☎", true),
+            [
+                Piece::Text("Зала 5 – "),
+                Piece::Link { url: "https://x.org/ä".into(), shown: "https://x.org/ä" },
+                Piece::Text(", тел. "),
+                Piece::Link { url: "tel:+35921234567".into(), shown: "+359 2 123 4567" },
+                Piece::Text(" ☎"),
+            ]
+        );
     }
 }
