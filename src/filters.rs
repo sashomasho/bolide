@@ -20,7 +20,9 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{
+    Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
+};
 use std::time::{Duration, Instant};
 
 use mail_parser::{Message, MessageParser, PartKind};
@@ -57,12 +59,23 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 /// The filters of the loaded config (set on load and reload).
 static ACTIVE: RwLock<Vec<PartFilter>> = RwLock::new(Vec::new());
 
+// These locks are taken past a poisoning panic elsewhere: every update
+// leaves them whole, so the filters and the cache keep working.
+
+fn active_read() -> RwLockReadGuard<'static, Vec<PartFilter>> {
+    ACTIVE.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn active_write() -> RwLockWriteGuard<'static, Vec<PartFilter>> {
+    ACTIVE.write().unwrap_or_else(PoisonError::into_inner)
+}
+
 pub fn set_active(filters: Vec<PartFilter>) {
-    *ACTIVE.write().unwrap() = filters;
+    *active_write() = filters;
 }
 
 pub fn active() -> Vec<PartFilter> {
-    ACTIVE.read().unwrap().clone()
+    active_read().clone()
 }
 
 /// `[[part-filter]]` entries; problems go to `errors`.
@@ -141,7 +154,7 @@ impl PartFilter {
 /// Whether one of the active filters takes this part (the calendar card
 /// leaves such parts to it).
 pub fn claims(mime: &str, name: Option<&str>) -> bool {
-    ACTIVE.read().unwrap().iter().any(|f| f.matches(mime, name))
+    active_read().iter().any(|f| f.matches(mime, name))
 }
 
 /// `*` and `?` wildcards (both sides lowercased by the caller).
@@ -277,6 +290,10 @@ type CacheKey = (PathBuf, bool, Vec<PartFilter>);
 static CACHE: Mutex<Option<HashMap<CacheKey, Arc<Vec<FilteredPart>>>>> = Mutex::new(None);
 const CACHE_MAX: usize = 200;
 
+fn cache() -> MutexGuard<'static, Option<HashMap<CacheKey, Arc<Vec<FilteredPart>>>>> {
+    CACHE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// The message's parts the active filters match, filtered. Blocking: run it
 /// off the UI thread.
 pub fn filter_message(path: &Path) -> Arc<Vec<FilteredPart>> {
@@ -286,7 +303,7 @@ pub fn filter_message(path: &Path) -> Arc<Vec<FilteredPart>> {
     }
     let decrypted = crate::crypto::decrypted(path).is_some();
     let key = (path.to_path_buf(), decrypted, filters.clone());
-    if let Some(hit) = CACHE.lock().unwrap().as_ref().and_then(|c| c.get(&key).cloned()) {
+    if let Some(hit) = cache().as_ref().and_then(|c| c.get(&key).cloned()) {
         return hit;
     }
     let out = match crate::crypto::read_message(path) {
@@ -300,7 +317,7 @@ pub fn filter_message(path: &Path) -> Arc<Vec<FilteredPart>> {
         }
     };
     let out = Arc::new(out);
-    let mut cache = CACHE.lock().unwrap();
+    let mut cache = cache();
     let cache = cache.get_or_insert_with(HashMap::new);
     if cache.len() >= CACHE_MAX {
         cache.clear();
@@ -432,5 +449,22 @@ QkVHSU46VkNBTEVOREFSClNVTU1BUlk6w5xuZGVyCkVORDpWQ0FMRU5EQVIK\r\n\
         assert_eq!(out.unwrap(), "HELLO\n text/x f.txt");
         let err = run("echo oops >&2; exit 3", b"", "text/x", None).unwrap_err();
         assert!(err.contains('3') && err.contains("oops"), "{err}");
+    }
+
+    #[::core::prelude::v1::test]
+    fn poisoned_locks_still_answer() {
+        // Panics while holding the locks poison them ...
+        let _ = std::thread::spawn(|| {
+            // (Only a writer's panic poisons a RwLock.)
+            let _active = ACTIVE.write().unwrap();
+            let _cache = CACHE.lock().unwrap();
+            panic!("poison the filter locks");
+        })
+        .join();
+        assert!(ACTIVE.is_poisoned() && CACHE.is_poisoned());
+        // ... yet the filters and the cache can still be used.
+        let _ = active();
+        let _ = claims("text/plain", None);
+        let _ = cache().as_ref().map(HashMap::len);
     }
 }
