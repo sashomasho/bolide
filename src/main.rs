@@ -53,7 +53,8 @@ use keymap::{
     AttachClose, AttachDown, AttachOpen, AttachSave, AttachSaveAll, AttachSaveAs, AttachSelect1,
     AttachSelect2, AttachSelect3, AttachSelect4, AttachSelect5, AttachSelect6, AttachSelect7,
     AttachPreview, AttachSelect8, AttachSelect9, AttachUp, CloseTab, LightboxClose, LightboxNext, LightboxOpen,
-    LightboxPrev, LightboxSave, CompleteAccept, CompleteNext, CompletePrev,
+    LightboxActualSize, LightboxFit, LightboxPrev, LightboxSave, LightboxZoomIn, LightboxZoomOut,
+    CompleteAccept, CompleteNext, CompletePrev,
     ComposeNew, ConfirmOverlay, DismissOverlay, FocusSidebar, HELP_SECTIONS, HelpFilterDone,
     HelpFilterEscape, HelpFocusFilter, HelpPageDown, HelpPageUp, HelpScrollDown, HelpScrollUp,
     MenuDown, MenuSelect,
@@ -65,6 +66,8 @@ use mail::{ParsedEmail, load_email, sample_email};
 use menu::{MenuItem, MenuRequest, MenuRun};
 use notmuch_db::{BatchTagUpdate, DbRevision, TagChange, TagUpdate, parse_tag_ops};
 use sidebar::{SidebarEvent, SidebarMenuTarget, SidebarView};
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -572,6 +575,84 @@ struct LightboxState {
     /// Bumped per load, so a late one for an image stepped past is dropped.
     generation: u64,
     focus_handle: FocusHandle,
+    /// Screen px per image px; `None` fits the image to the window.
+    zoom: Option<f32>,
+    /// How far the image is moved from the middle, in px.
+    pan: (f32, f32),
+    /// A drag in progress: where the mouse went down and the pan then.
+    drag: Option<(Point<Pixels>, (f32, f32))>,
+    /// Where the image area was painted, for zooming about the mouse.
+    stage: Rc<Cell<Bounds<Pixels>>>,
+}
+
+/// The most the lightbox zooms, in screen px per image px.
+const LIGHTBOX_MAX_ZOOM: f32 = 16.0;
+/// The space the lightbox keeps for its bar and the arrows on each side.
+const LIGHTBOX_BAR_H: f32 = 56.0;
+const LIGHTBOX_ARROW_W: f32 = 72.0;
+const LIGHTBOX_BOTTOM: f32 = 32.0;
+
+/// The shown image's size and how far it fits, in px.
+#[derive(Clone, Copy)]
+struct LightboxGeometry {
+    /// The image at 1:1, in px.
+    w: f32,
+    h: f32,
+    /// The scale that fits it in the area (at most 1).
+    fit: f32,
+    /// The area the image is shown in.
+    area_w: f32,
+    area_h: f32,
+}
+
+impl LightboxGeometry {
+    fn of(lb: &LightboxState, window: &Window) -> Option<Self> {
+        let Some(Ok(image)) = &lb.image else {
+            return None;
+        };
+        let size = image.size(0);
+        let scale_factor = window.scale_factor();
+        let (w, h) = (
+            (size.width.0 as f32 / scale_factor).max(1.0),
+            (size.height.0 as f32 / scale_factor).max(1.0),
+        );
+        let viewport = window.viewport_size();
+        let (area_w, area_h) = (
+            (f32::from(viewport.width) - 2.0 * LIGHTBOX_ARROW_W).max(64.0),
+            (f32::from(viewport.height) - LIGHTBOX_BAR_H - LIGHTBOX_BOTTOM).max(64.0),
+        );
+        let fit = (area_w / w).min(area_h / h).min(1.0);
+        Some(Self { w, h, fit, area_w, area_h })
+    }
+
+    fn scale(&self, zoom: Option<f32>) -> f32 {
+        zoom.unwrap_or(self.fit)
+    }
+
+    /// `pan` kept so the image never leaves a gap it could fill: an image
+    /// smaller than the area stays in the middle.
+    fn clamp_pan(&self, scale: f32, pan: (f32, f32)) -> (f32, f32) {
+        clamp_pan(pan, (self.w * scale, self.h * scale), (self.area_w, self.area_h))
+    }
+}
+
+/// `pan` kept so an image of size `shown` covers as much of `area` as it can.
+fn clamp_pan(pan: (f32, f32), shown: (f32, f32), area: (f32, f32)) -> (f32, f32) {
+    let axis = |p: f32, s: f32, a: f32| {
+        let slack = ((s - a) / 2.0).max(0.0);
+        p.clamp(-slack, slack)
+    };
+    (axis(pan.0, shown.0, area.0), axis(pan.1, shown.1, area.1))
+}
+
+/// The pan that keeps the image point under `anchor` (from the area's
+/// middle) in place when the scale goes from `old` to `new`.
+fn pan_about(pan: (f32, f32), anchor: (f32, f32), old: f32, new: f32) -> (f32, f32) {
+    let k = new / old;
+    (
+        anchor.0 - (anchor.0 - pan.0) * k,
+        anchor.1 - (anchor.1 - pan.1) * k,
+    )
 }
 
 struct TagPromptState {
@@ -3390,6 +3471,10 @@ impl AppView {
             image: None,
             generation: 0,
             focus_handle,
+            zoom: None,
+            pan: (0.0, 0.0),
+            drag: None,
+            stage: Rc::new(Cell::new(Bounds::default())),
         });
         self.load_lightbox_image(window, cx);
     }
@@ -3436,6 +3521,9 @@ impl AppView {
             let _ = window.drop_image(old);
         }
         lb.generation += 1;
+        lb.zoom = None;
+        lb.pan = (0.0, 0.0);
+        lb.drag = None;
         let generation = lb.generation;
         let path = lb.message_path.clone();
         let index = lb.items[lb.cursor].index;
@@ -3480,6 +3568,72 @@ impl AppView {
                 let _ = window.drop_image(img);
             }
             self.restore_focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Zoom the lightbox image to `pick(current scale, fit scale)`, keeping the
+    /// point under `anchor` (a window position; the middle without one) in
+    /// place. A scale at or under the fit fits the image again.
+    fn zoom_lightbox(
+        &mut self,
+        anchor: Option<Point<Pixels>>,
+        window: &Window,
+        cx: &mut Context<Self>,
+        pick: impl FnOnce(f32, f32) -> f32,
+    ) {
+        let Some(lb) = &mut self.lightbox else {
+            return;
+        };
+        let Some(g) = LightboxGeometry::of(lb, window) else {
+            return;
+        };
+        let old = g.scale(lb.zoom);
+        let new = pick(old, g.fit).min(LIGHTBOX_MAX_ZOOM.max(g.fit));
+        if new <= g.fit * 1.001 {
+            lb.zoom = None;
+            lb.pan = (0.0, 0.0);
+        } else {
+            let anchor = anchor.map_or((0.0, 0.0), |p| {
+                let middle = lb.stage.get().center();
+                (f32::from(p.x - middle.x), f32::from(p.y - middle.y))
+            });
+            lb.zoom = Some(new);
+            lb.pan = g.clamp_pan(new, pan_about(lb.pan, anchor, old, new));
+        }
+        cx.notify();
+    }
+
+    /// Fit ↔ 1:1 (or twice the size, for an image that already fits at 1:1).
+    fn toggle_lightbox_zoom(
+        &mut self,
+        anchor: Option<Point<Pixels>>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let zoomed = self.lightbox.as_ref().is_some_and(|lb| lb.zoom.is_some());
+        self.zoom_lightbox(anchor, window, cx, |_, fit| {
+            if zoomed {
+                fit
+            } else if fit < 1.0 {
+                1.0
+            } else {
+                2.0
+            }
+        });
+    }
+
+    /// Move the zoomed lightbox image to `to` px from the middle.
+    fn pan_lightbox(&mut self, to: (f32, f32), window: &Window, cx: &mut Context<Self>) {
+        let Some(lb) = &mut self.lightbox else {
+            return;
+        };
+        let Some(g) = LightboxGeometry::of(lb, window) else {
+            return;
+        };
+        let pan = g.clamp_pan(g.scale(lb.zoom), to);
+        if pan != lb.pan {
+            lb.pan = pan;
             cx.notify();
         }
     }
@@ -5259,13 +5413,9 @@ impl AppView {
         let button_hover = hsla(0.0, 0.0, 1.0, 0.20);
 
         // The image at its own size (1:1 on screen pixels), shrunk to fit
-        // between the bar and the arrows.
-        let viewport = window.viewport_size();
-        let scale_factor = window.scale_factor();
-        let (avail_w, avail_h) = (
-            (f32::from(viewport.width) - 2.0 * 72.0).max(64.0),
-            (f32::from(viewport.height) - 56.0 - 32.0).max(64.0),
-        );
+        // between the bar and the arrows, or zoomed and moved.
+        let geometry = LightboxGeometry::of(lb, window);
+        let scale = geometry.map(|g| g.scale(lb.zoom));
         let body: AnyElement = match &lb.image {
             None => div().text_sm().text_color(dim).child("Loading…").into_any_element(),
             Some(Err(err)) => div()
@@ -5274,19 +5424,39 @@ impl AppView {
                 .child(format!("Cannot show {}: {err}", att.name))
                 .into_any_element(),
             Some(Ok(image)) => {
-                let size = image.size(0);
-                let (w, h) = (
-                    size.width.0 as f32 / scale_factor,
-                    size.height.0 as f32 / scale_factor,
-                );
-                let fit = (avail_w / w).min(avail_h / h).min(1.0);
+                let g = geometry.expect("an image has a geometry");
+                let s = g.scale(lb.zoom);
+                let (shown_w, shown_h) = (g.w * s, g.h * s);
+                // The pan as it fits now (the window may have changed size).
+                let pan = g.clamp_pan(s, lb.pan);
+                let movable = shown_w > g.area_w + 0.5 || shown_h > g.area_h + 0.5;
+                let dragging = lb.drag.is_some();
                 img(image.clone())
                     .id("lightbox-image")
-                    .w(px(w * fit))
-                    .h(px(h * fit))
-                    .rounded_md()
-                    // A click on the image itself keeps it open.
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .flex_shrink_0()
+                    .w(px(shown_w))
+                    .h(px(shown_h))
+                    .relative()
+                    .left(px(pan.0))
+                    .top(px(pan.1))
+                    .when(lb.zoom.is_none(), |el| el.rounded_md())
+                    .when(movable, |el| {
+                        if dragging { el.cursor_grabbing() } else { el.cursor_grab() }
+                    })
+                    // A click on the image itself keeps it open: it drags
+                    // the image, and a double click zooms.
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            if event.click_count >= 2 {
+                                this.toggle_lightbox_zoom(Some(event.position), window, cx);
+                            } else if let Some(lb) = &mut this.lightbox {
+                                lb.drag = Some((event.position, pan));
+                                cx.notify();
+                            }
+                        }),
+                    )
                     .into_any_element()
             }
         };
@@ -5306,7 +5476,7 @@ impl AppView {
             div()
                 .id(id)
                 .flex_shrink_0()
-                .w(px(72.0))
+                .w(px(LIGHTBOX_ARROW_W))
                 .h_full()
                 .flex()
                 .items_center()
@@ -5347,6 +5517,47 @@ impl AppView {
                 this.lightbox_op(AttachmentOp::Save, window, cx)
             }))
             .on_action(cx.listener(|this, _: &LightboxClose, window, cx| this.close_lightbox(window, cx)))
+            .on_action(cx.listener(|this, _: &LightboxZoomIn, window, cx| {
+                this.zoom_lightbox(None, window, cx, |s, _| s * 1.25)
+            }))
+            .on_action(cx.listener(|this, _: &LightboxZoomOut, window, cx| {
+                this.zoom_lightbox(None, window, cx, |s, _| s / 1.25)
+            }))
+            .on_action(cx.listener(|this, _: &LightboxFit, window, cx| {
+                this.zoom_lightbox(None, window, cx, |_, fit| fit)
+            }))
+            .on_action(cx.listener(|this, _: &LightboxActualSize, window, cx| {
+                this.zoom_lightbox(None, window, cx, |_, _| 1.0)
+            }))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                let Some((from, pan)) = this.lightbox.as_ref().and_then(|lb| lb.drag) else {
+                    return;
+                };
+                if event.pressed_button != Some(MouseButton::Left) {
+                    // Let go outside the window.
+                    if let Some(lb) = &mut this.lightbox {
+                        lb.drag = None;
+                    }
+                    cx.notify();
+                    return;
+                }
+                let moved = event.position - from;
+                this.pan_lightbox(
+                    (pan.0 + f32::from(moved.x), pan.1 + f32::from(moved.y)),
+                    window,
+                    cx,
+                );
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if let Some(lb) = &mut this.lightbox
+                        && lb.drag.take().is_some()
+                    {
+                        cx.notify();
+                    }
+                }),
+            )
             // A click beside the image closes it.
             .on_mouse_down(
                 MouseButton::Left,
@@ -5359,7 +5570,7 @@ impl AppView {
             .flex_col()
             .child(
                 div()
-                    .h(px(56.0))
+                    .h(px(LIGHTBOX_BAR_H))
                     .flex_shrink_0()
                     .px_4()
                     .flex()
@@ -5393,6 +5604,53 @@ impl AppView {
                                     }),
                             ),
                     )
+                    .when_some(scale, |el, s| {
+                        el.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .child(button("lightbox-zoom-out", "zoom-out", "Zoom out (-)").on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.zoom_lightbox(None, window, cx, |s, _| s / 1.25);
+                                    }),
+                                ))
+                                .child(
+                                    div()
+                                        .id("lightbox-zoom-level")
+                                        .w(px(52.0))
+                                        .py_1()
+                                        .rounded_md()
+                                        .flex()
+                                        .justify_center()
+                                        .text_xs()
+                                        .text_color(dim)
+                                        .hover(|st| st.bg(button_bg).text_color(fg))
+                                        .cursor_pointer()
+                                        .tooltip(|window, cx| {
+                                            Tooltip::new("Fit (0) · actual size (1)").build(window, cx)
+                                        })
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _, window, cx| {
+                                                cx.stop_propagation();
+                                                this.toggle_lightbox_zoom(None, window, cx);
+                                            }),
+                                        )
+                                        .child(format!("{:.0}%", s * 100.0)),
+                                )
+                                .child(button("lightbox-zoom-in", "zoom-in", "Zoom in (+)").on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.zoom_lightbox(None, window, cx, |s, _| s * 1.25);
+                                    }),
+                                )),
+                        )
+                    })
                     .child(
                         button("lightbox-open", "external-link", "Open in another app (Enter)").on_mouse_down(
                             MouseButton::Left,
@@ -5428,12 +5686,45 @@ impl AppView {
                     .child(arrow("lightbox-prev", "chevron-left", "Previous (←)", -1))
                     .child(
                         div()
+                            .id("lightbox-stage")
                             .flex_1()
                             .min_w_0()
                             .h_full()
+                            .relative()
+                            .overflow_hidden()
                             .flex()
                             .items_center()
                             .justify_center()
+                            // The wheel zooms about the mouse; a touchpad's
+                            // swipe moves a zoomed image (Ctrl+swipe zooms).
+                            .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
+                                cx.stop_propagation();
+                                let zoom_by = match event.delta {
+                                    ScrollDelta::Lines(lines) => 1.2f32.powf(lines.y),
+                                    ScrollDelta::Pixels(d) if event.modifiers.control => {
+                                        (f32::from(d.y) * 0.005).exp()
+                                    }
+                                    ScrollDelta::Pixels(d) => {
+                                        if let Some(pan) = this.lightbox.as_ref().map(|lb| lb.pan) {
+                                            this.pan_lightbox(
+                                                (pan.0 + f32::from(d.x), pan.1 + f32::from(d.y)),
+                                                window,
+                                                cx,
+                                            );
+                                        }
+                                        return;
+                                    }
+                                };
+                                if zoom_by != 1.0 {
+                                    this.zoom_lightbox(Some(event.position), window, cx, |s, _| s * zoom_by);
+                                }
+                            }))
+                            .child({
+                                let stage = lb.stage.clone();
+                                canvas(move |bounds, _, _| stage.set(bounds), |_, _, _, _| {})
+                                    .absolute()
+                                    .size_full()
+                            })
                             .child(body),
                     )
                     .child(arrow("lightbox-next", "chevron-right", "Next (→)", 1)),
@@ -6467,4 +6758,31 @@ fn main() {
                 .detach_and_log_err(cx);
             }
         });
+}
+
+#[cfg(test)]
+mod lightbox_tests {
+    use super::{clamp_pan, pan_about};
+
+    #[::core::prelude::v1::test]
+    fn a_smaller_image_stays_in_the_middle() {
+        assert_eq!(clamp_pan((40.0, -30.0), (300.0, 200.0), (800.0, 600.0)), (0.0, 0.0));
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_larger_image_moves_only_until_its_edge() {
+        // 400 px wider than the area: 200 px each way; 100 px taller: 50.
+        assert_eq!(clamp_pan((500.0, -10.0), (1200.0, 700.0), (800.0, 600.0)), (200.0, -10.0));
+        assert_eq!(clamp_pan((-500.0, -90.0), (1200.0, 700.0), (800.0, 600.0)), (-200.0, -50.0));
+    }
+
+    #[::core::prelude::v1::test]
+    fn zooming_keeps_the_point_under_the_mouse() {
+        let (pan, anchor, old, new) = ((10.0, -20.0), (100.0, 50.0), 0.5, 2.0);
+        let image_point = |pan: (f32, f32), s: f32| ((anchor.0 - pan.0) / s, (anchor.1 - pan.1) / s);
+        let after = pan_about(pan, anchor, old, new);
+        assert_eq!(image_point(pan, old), image_point(after, new));
+        // About the middle, a centred image stays centred.
+        assert_eq!(pan_about((0.0, 0.0), (0.0, 0.0), 1.0, 3.0), (0.0, 0.0));
+    }
 }

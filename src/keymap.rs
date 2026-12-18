@@ -167,6 +167,10 @@ actions!(
         LightboxOpen,
         LightboxSave,
         LightboxClose,
+        LightboxZoomIn,
+        LightboxZoomOut,
+        LightboxFit,
+        LightboxActualSize,
     ]
 );
 
@@ -311,7 +315,7 @@ pub const HELP_SECTIONS: &[HelpSection] = &[
             HelpEntry { keys: "F", description: "More from focused sender (new search tab)" },
             HelpEntry { keys: "/  or  Ctrl+f", description: "Find in thread (n/p step matches, Esc clears)" },
             HelpEntry { keys: "A", description: "Attachments bar (j/k/1-9 choose, v preview, Enter open, s save, a save as, S save all)" },
-            HelpEntry { keys: "click a thumbnail", description: "Image preview (←/→ or h/l step, Enter open, s save, Esc close)" },
+            HelpEntry { keys: "click a thumbnail", description: "Image preview (←/→ or h/l step, +/- or wheel zoom, 0 fit, 1 actual size, drag to pan, double-click fit/actual, Enter open, s save, Esc close)" },
             HelpEntry { keys: "r / R", description: "Reply to sender / reply to all" },
             HelpEntry { keys: "f / Alt+f", description: "Forward inline / forward as .eml attachment" },
             HelpEntry { keys: "e", description: "Edit focused message (when tagged draft)" },
@@ -799,6 +803,18 @@ pub fn bind_keys_with_config(cx: &mut App, config: &AppConfig) -> Vec<String> {
         KeyBinding::new("s", LightboxSave, Some("Lightbox")),
         KeyBinding::new("escape", LightboxClose, Some("Lightbox")),
         KeyBinding::new("q", LightboxClose, Some("Lightbox")),
+        // Before the global Ctrl zoom: in the lightbox it zooms the image.
+        KeyBinding::new("+", LightboxZoomIn, Some("Lightbox")),
+        KeyBinding::new("=", LightboxZoomIn, Some("Lightbox")),
+        KeyBinding::new("shift-=", LightboxZoomIn, Some("Lightbox")),
+        KeyBinding::new("ctrl-=", LightboxZoomIn, Some("Lightbox")),
+        KeyBinding::new("ctrl-+", LightboxZoomIn, Some("Lightbox")),
+        KeyBinding::new("ctrl-shift-=", LightboxZoomIn, Some("Lightbox")),
+        KeyBinding::new("-", LightboxZoomOut, Some("Lightbox")),
+        KeyBinding::new("ctrl--", LightboxZoomOut, Some("Lightbox")),
+        KeyBinding::new("0", LightboxFit, Some("Lightbox")),
+        KeyBinding::new("ctrl-0", LightboxFit, Some("Lightbox")),
+        KeyBinding::new("1", LightboxActualSize, Some("Lightbox")),
         KeyBinding::new("ctrl-c", CopySelection, Some("BlitzMailView")),
         KeyBinding::new("cmd-c", CopySelection, Some("BlitzMailView")),
         KeyBinding::new("escape", QueryEscape, Some("QueryBar")),
