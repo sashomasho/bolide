@@ -239,6 +239,19 @@ pub fn to_rems(width: Option<Pixels>, window: &Window) -> Option<f32> {
     width.map(|w| f32::from(w) / rem.max(1.0))
 }
 
+/// Beside the preview, the accent line along the bottom edge of the focused
+/// pane's toolbar, over the toolbar's own 1px border: it shows which pane
+/// keys go to and moves nothing. The toolbar must be `relative()`.
+pub fn focus_line(cx: &App) -> Div {
+    div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom(px(-1.0))
+        .h(px(2.0))
+        .bg(cx.theme().list_active_border)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

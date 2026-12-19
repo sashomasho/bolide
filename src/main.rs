@@ -3066,13 +3066,9 @@ impl AppView {
         &self,
         list: &Entity<ThreadListView>,
         preview: &PreviewPane,
-        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        // An accent line over the pane that has focus (query bar included).
-        let list_focused = list.focus_handle(cx).contains_focused(window, cx)
-            || list.read(cx).query_focused(window, cx);
-        let preview_focused = preview.has_focus(window, cx);
+        // The pane with focus underlines its own toolbar (`toolbar::focus_line`).
         let theme = cx.theme();
         let list_w = rems(AppConfig::global(cx).preview_list_width_px as f32 / 16.0);
         let dragging = self.split_drag.is_some();
@@ -3140,7 +3136,6 @@ impl AppView {
                     .h_full()
                     .flex()
                     .flex_col()
-                    .child(focus_line(list_focused, accent))
                     .child(div().flex_1().min_h_0().child(list.clone())),
             )
             .child(divider)
@@ -3151,7 +3146,6 @@ impl AppView {
                     .h_full()
                     .flex()
                     .flex_col()
-                    .child(focus_line(preview_focused, accent))
                     .child(div().flex_1().min_h_0().child(pane)),
             )
             .into_any_element()
@@ -6779,14 +6773,6 @@ impl AppView {
 }
 
 /// The 2px line over a split pane: the accent while it has focus.
-fn focus_line(focused: bool, accent: Hsla) -> Div {
-    div()
-        .h(px(2.0))
-        .w_full()
-        .flex_shrink_0()
-        .bg(if focused { accent } else { transparent_black() })
-}
-
 fn format_tag_label(add: &[String], remove: &[String]) -> String {
     let mut parts = Vec::with_capacity(add.len() + remove.len());
     for tag in add {
@@ -6814,7 +6800,7 @@ impl Render for AppView {
         }
         let active_body: AnyElement = match self.tabs.get(self.active_tab).map(|t| &t.kind) {
             Some(TabKind::Search { view, preview, .. }) if AppConfig::global(cx).preview_pane => {
-                self.render_split(view, preview, window, cx)
+                self.render_split(view, preview, cx)
             }
             Some(TabKind::Search { view, .. }) => {
                 div().flex_1().min_h_0().size_full().child(view.clone()).into_any_element()

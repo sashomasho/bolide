@@ -1313,6 +1313,10 @@ impl ThreadListView {
     }
 
     fn render_query_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Beside the preview, the list (query bar included) underlines its
+        // toolbar while it has focus.
+        let pane_focused = AppConfig::global(cx).preview_pane
+            && (self.focus_handle.contains_focused(window, cx) || self.query_focused(window, cx));
         let theme = cx.theme();
         let border = theme.border;
         let bg = theme.secondary;
@@ -1583,11 +1587,13 @@ impl ThreadListView {
                     this.step_history(-1, window, cx);
                 }
             }))
+            .relative()
             .flex()
             .flex_col()
             .bg(bg)
             .border_b_1()
             .border_color(border)
+            .when(pane_focused, |el| el.child(toolbar::focus_line(cx)))
             .child(
                 // The buttons keep their room and the query takes what is left
                 // (6rem at least; buttons that don't fit go into "⋯"). When

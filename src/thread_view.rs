@@ -2624,6 +2624,10 @@ impl ThreadView {
             .bg(bg)
             .border_b_1()
             .border_color(border)
+            // As the preview, it underlines its toolbar while it has focus.
+            .when(self.preview && self.focus_handle.contains_focused(window, cx), |el| {
+                el.child(toolbar::focus_line(cx))
+            })
             .child(toolbar::width_probe(self.toolbar_width.clone(), cx.entity_id()))
             .child(nav_group)
             .child(
