@@ -73,6 +73,8 @@ struct Catppuccin {
     overlay2: u32,
     text: u32,
     blue: u32,
+    /// The accent Catppuccin's own app ports use by default.
+    mauve: u32,
     sapphire: u32,
     peach: u32,
     red: u32,
@@ -87,8 +89,8 @@ const fn catppuccin(name: &'static str, dark: bool, c: &Catppuccin) -> Palette {
         fg: c.text,
         muted: c.overlay2,
         border: if dark { c.surface0 } else { c.crust },
-        sel_bg: mix(c.blue, if dark { 20 } else { 16 }, c.base),
-        accent: c.blue,
+        sel_bg: mix(c.mauve, if dark { 20 } else { 16 }, c.base),
+        accent: c.mauve,
         on_accent: if dark { c.crust } else { 0xffffff },
         bar_bg: c.mantle,
         overlay_bg: if dark { c.surface0 } else { c.base },
@@ -104,22 +106,22 @@ const fn catppuccin(name: &'static str, dark: bool, c: &Catppuccin) -> Palette {
 const MOCHA: Catppuccin = Catppuccin {
     base: 0x1e1e2e, mantle: 0x181825, crust: 0x11111b, surface0: 0x313244, surface1: 0x45475a,
     surface2: 0x585b70, overlay2: 0x9399b2, text: 0xcdd6f4,
-    blue: 0x89b4fa, sapphire: 0x74c7ec, peach: 0xfab387, red: 0xf38ba8, green: 0xa6e3a1,
+    blue: 0x89b4fa, mauve: 0xcba6f7, sapphire: 0x74c7ec, peach: 0xfab387, red: 0xf38ba8, green: 0xa6e3a1,
 };
 const MACCHIATO: Catppuccin = Catppuccin {
     base: 0x24273a, mantle: 0x1e2030, crust: 0x181926, surface0: 0x363a4f, surface1: 0x494d64,
     surface2: 0x5b6078, overlay2: 0x939ab7, text: 0xcad3f5,
-    blue: 0x8aadf4, sapphire: 0x7dc4e4, peach: 0xf5a97f, red: 0xed8796, green: 0xa6da95,
+    blue: 0x8aadf4, mauve: 0xc6a0f6, sapphire: 0x7dc4e4, peach: 0xf5a97f, red: 0xed8796, green: 0xa6da95,
 };
 const FRAPPE: Catppuccin = Catppuccin {
     base: 0x303446, mantle: 0x292c3c, crust: 0x232634, surface0: 0x414559, surface1: 0x51576d,
     surface2: 0x626880, overlay2: 0x949cbb, text: 0xc6d0f5,
-    blue: 0x8caaee, sapphire: 0x85c1dc, peach: 0xef9f76, red: 0xe78284, green: 0xa6d189,
+    blue: 0x8caaee, mauve: 0xca9ee6, sapphire: 0x85c1dc, peach: 0xef9f76, red: 0xe78284, green: 0xa6d189,
 };
 const LATTE: Catppuccin = Catppuccin {
     base: 0xeff1f5, mantle: 0xe6e9ef, crust: 0xdce0e8, surface0: 0xccd0da, surface1: 0xbcc0cc,
     surface2: 0xacb0be, overlay2: 0x7c7f93, text: 0x4c4f69,
-    blue: 0x1e66f5, sapphire: 0x209fb5, peach: 0xfe640b, red: 0xd20f39, green: 0x40a02b,
+    blue: 0x1e66f5, mauve: 0x8839ef, sapphire: 0x209fb5, peach: 0xfe640b, red: 0xd20f39, green: 0x40a02b,
 };
 
 /// Tokyo Night (folke/tokyonight.nvim), from its named colours.
@@ -397,5 +399,8 @@ mod tests {
         // Storm only changes the surfaces.
         let storm = find("tokyonight-storm").unwrap();
         assert_eq!((storm.bg, storm.accent), (0x24283b, 0x7aa2f7));
+        // Catppuccin's accent is mauve, as in its own ports; links stay blue.
+        let mocha = find("catppuccin").unwrap();
+        assert_eq!((mocha.accent, mocha.link), (0xcba6f7, 0x89b4fa));
     }
 }
