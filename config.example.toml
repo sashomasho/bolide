@@ -122,6 +122,9 @@
 # preview-pane = false
 # preview-list-width = 440   # 280 - 1200 px; drag the divider, double-click resets
 # preview-row-lines = 3      # 2 puts the tags at the end of the subject line
+# Room around those lines: "compact", "normal" (default) or "comfortable".
+# (`line-spacing` is for the wide layout.)
+# preview-row-spacing = "normal"
 
 # Seconds a previewed unread thread shows before it is marked read
 # (0: at once; negative: only when you move into the preview).

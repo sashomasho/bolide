@@ -55,6 +55,27 @@ pub enum StatusIconsPosition {
     Fixed,
 }
 
+/// How roomy the stacked thread-list rows beside the preview pane are
+/// (`[display] preview-row-spacing`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RowSpacing {
+    Compact,
+    #[default]
+    Normal,
+    Comfortable,
+}
+
+impl RowSpacing {
+    /// Space above and below a row's lines together, in rems.
+    pub fn padding_rem(self) -> f32 {
+        match self {
+            RowSpacing::Compact => 0.375,
+            RowSpacing::Normal => 0.875,
+            RowSpacing::Comfortable => 1.5,
+        }
+    }
+}
+
 /// Where the date sits in thread-list rows (`[display] date-position`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DatePosition {
@@ -194,6 +215,8 @@ pub struct AppConfig {
     pub preview_list_width_px: u32,
     /// Lines per thread-list row while the preview pane shows (`[display] preview-row-lines`, 2 or 3).
     pub preview_row_lines: u32,
+    /// Padding of those rows (`[display] preview-row-spacing`).
+    pub preview_row_spacing: RowSpacing,
     /// Seconds a thread shows in the preview before it is marked read
     /// (`[display] preview-read-delay`, default 2; negative: only on entering the preview).
     pub preview_read_delay: f32,
@@ -265,6 +288,7 @@ impl Default for AppConfig {
             preview_pane: false,
             preview_list_width_px: DEFAULT_PREVIEW_LIST_WIDTH_PX,
             preview_row_lines: 3,
+            preview_row_spacing: RowSpacing::Normal,
             preview_read_delay: 2.0,
             relative_hours: DEFAULT_RELATIVE_HOURS,
             time_format: TimeFormat::Locale,
@@ -1094,6 +1118,15 @@ fn parse_display(val: &toml::Value, cfg: &mut AppConfig) {
                     .errors
                     .push("`[display] preview-row-lines` must be 2 or 3".to_string()),
             },
+            "preview-row-spacing" => match v.as_str().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+                Some("compact") => cfg.preview_row_spacing = RowSpacing::Compact,
+                Some("normal") => cfg.preview_row_spacing = RowSpacing::Normal,
+                Some("comfortable") => cfg.preview_row_spacing = RowSpacing::Comfortable,
+                _ => cfg.errors.push(
+                    "`[display] preview-row-spacing` must be \"compact\", \"normal\" or \"comfortable\""
+                        .to_string(),
+                ),
+            },
             "preview-read-delay" => match v
                 .as_float()
                 .or_else(|| v.as_integer().map(|n| n as f64))
@@ -1561,6 +1594,7 @@ mod tests {
         assert!(!def.preview_pane);
         assert_eq!(def.preview_list_width_px, DEFAULT_PREVIEW_LIST_WIDTH_PX);
         assert_eq!(def.preview_row_lines, 3);
+        assert_eq!(def.preview_row_spacing, RowSpacing::Normal);
 
         let cfg = parse_config_str(
             r#"
@@ -1568,6 +1602,7 @@ mod tests {
             preview-pane = true
             preview-list-width = 520
             preview-row-lines = 2
+            preview-row-spacing = "compact"
             preview-read-delay = -1
             "#,
             PathBuf::from("preview.toml"),
@@ -1576,6 +1611,7 @@ mod tests {
         assert!(cfg.preview_pane);
         assert_eq!(cfg.preview_list_width_px, 520);
         assert_eq!(cfg.preview_row_lines, 2);
+        assert_eq!(cfg.preview_row_spacing, RowSpacing::Compact);
         assert_eq!(cfg.preview_read_delay, -1.0);
 
         let bad = parse_config_str(
@@ -1584,11 +1620,13 @@ mod tests {
             preview-pane = "yes"
             preview-list-width = 100
             preview-row-lines = 4
+            preview-row-spacing = "airy"
             preview-read-delay = 0.5
             "#,
             PathBuf::from("preview.toml"),
         );
-        assert_eq!(bad.errors.len(), 3, "errors: {:?}", bad.errors);
+        assert_eq!(bad.errors.len(), 4, "errors: {:?}", bad.errors);
+        assert_eq!(bad.preview_row_spacing, RowSpacing::Normal);
         assert_eq!(bad.preview_read_delay, 0.5);
         assert_eq!(bad.preview_list_width_px, DEFAULT_PREVIEW_LIST_WIDTH_PX);
     }

@@ -18,7 +18,7 @@ Native-Wayland **notmuch** email client prototype in pure Rust using [GPUI](http
     - `Ctrl+Q`: quit
 - **Preview pane (`[display] preview-pane`, `Ctrl+\` or the tab-bar button)**:
   - The selected thread shows beside the list, following the cursor (debounced, loaded in the background); `Enter` moves into it, `q` / `Esc` back, `J` / `K` step the list.
-  - List rows stack authors and date, subject, and tags on 2 or 3 lines (`preview-row-lines`); the wide layout's column settings (`line-spacing`, `date-position`, `date-width`, `authors-width`) don't apply there.
+  - List rows stack authors and date, subject, and tags on 2 or 3 lines (`preview-row-lines`), compact to comfortable (`preview-row-spacing`); the wide layout's column settings (`line-spacing`, `date-position`, `date-width`, `authors-width`) don't apply there.
   - Unread threads are marked read after `preview-read-delay` seconds, or on moving into the preview. The divider is draggable (`preview-list-width`).
   - HTML mail wider than the pane (fixed-width newsletter tables) is scaled down to fit, to half size at most.
   - Toolbars stay on one row: buttons that don't fit go into a `⋯` menu, and a cramped query field takes the whole row while focused.

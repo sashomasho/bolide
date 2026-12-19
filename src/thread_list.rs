@@ -15,7 +15,8 @@ use crate::wheel;
 use crate::menu::{self, MenuItem, MenuRequest, MenuRun};
 use crate::toolbar::{self, Tool, ToolbarColors};
 use crate::config::{
-    AppConfig, DEFAULT_AUTHORS_WIDTH_PX, DEFAULT_DATE_WIDTH_PX, DatePosition, StatusIconsPosition,
+    AppConfig, DEFAULT_AUTHORS_WIDTH_PX, DEFAULT_DATE_WIDTH_PX, DatePosition, RowSpacing,
+    StatusIconsPosition,
 };
 use crate::icons::{lucide_icon, tag_icon_tooltip};
 use crate::keymap::{
@@ -1686,7 +1687,7 @@ impl ThreadListView {
         let stacked = cfg.preview_pane;
         let lines = cfg.preview_row_lines;
         let row_height = if stacked {
-            stacked_row_height(lines)
+            stacked_row_height(lines, cfg.preview_row_spacing)
         } else {
             rems(cfg.row_height_px as f32 / 16.0)
         };
@@ -2556,8 +2557,8 @@ pub(crate) fn render_tag_chip(
 /// we only apply the right-edge fade mask when the Date column is narrower
 /// than the date text.
 /// Height of a thread-list row stacked on `lines` lines beside the preview pane.
-pub fn stacked_row_height(lines: u32) -> Rems {
-    rems(0.875 + lines as f32 * 1.375)
+pub fn stacked_row_height(lines: u32, spacing: RowSpacing) -> Rems {
+    rems(spacing.padding_rem() + lines as f32 * 1.375)
 }
 
 fn estimate_date_px(label: &str, bold: bool) -> f32 {
