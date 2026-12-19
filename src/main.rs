@@ -7094,7 +7094,7 @@ fn apply_soft_dark_palette(theme: &mut Theme) {
     c.list_even = hex(0x242424);
     c.list_head = hex(0x262626);
     c.list_hover = hex(0x2d2d2d);
-    c.list_active = hex(0x34363a);
+    c.list_active = hex(0x3d3f44);
     c.list_active_border = hex(0xa9adb3);
     c.secondary = hex(0x282828);
     c.secondary_hover = hex(0x313131);
