@@ -1351,12 +1351,17 @@ impl ThreadListView {
 
         let sep = || div().w(px(1.0)).h_4().mx_1().bg(border).flex_shrink_0();
 
+        // Wraps (and drops below the query) when the list is narrow.
         let toolbar = div()
             .flex()
             .flex_row()
+            .flex_wrap()
+            .justify_end()
             .items_center()
             .gap_0p5()
             .flex_shrink_0()
+            .max_w_full()
+            .ml_auto()
             .when(mark_count > 0, |el| {
                 let clear_tip = format!(
                     "Clear {mark_count} marked thread{} (Esc)",
@@ -1680,24 +1685,37 @@ impl ThreadListView {
             .border_b_1()
             .border_color(border)
             .child(
+                // The query keeps at least 14rem; the buttons wrap to a
+                // second line rather than squeezing it.
                 div()
                     .flex()
                     .flex_row()
+                    .flex_wrap()
                     .items_center()
-                    .gap_2()
+                    .gap_x_2()
+                    .gap_y_1()
                     .px_3()
                     .py_1p5()
                     .child(
-                        lucide_icon("search")
-                            .size_4()
-                            .flex_shrink_0()
-                            .text_color(muted_fg),
-                    )
-                    .child(
                         div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
                             .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&self.query_input).small().cleanable(true)),
+                            .min_w(rems(14.0))
+                            .child(
+                                lucide_icon("search")
+                                    .size_4()
+                                    .flex_shrink_0()
+                                    .text_color(muted_fg),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(Input::new(&self.query_input).small().cleanable(true)),
+                            ),
                     )
                     .child(toolbar),
             )

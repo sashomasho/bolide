@@ -2300,12 +2300,17 @@ impl ThreadView {
 
         let sep = || div().w(px(1.0)).h_4().mx_1().bg(border).flex_shrink_0();
 
+        // Wraps (and drops below the subject) when the view is narrow.
         let mut toolbar = div()
             .flex()
             .flex_row()
+            .flex_wrap()
+            .justify_end()
             .items_center()
             .gap_0p5()
             .flex_shrink_0()
+            .max_w_full()
+            .ml_auto()
             .child(
                 tool_btn(
                     "tv-archive",
@@ -2689,12 +2694,15 @@ impl ThreadView {
             None
         };
 
+        // The subject keeps at least 10rem; the toolbar wraps to a second
+        // line rather than squeezing it out.
         div()
             .flex()
             .flex_row()
+            .flex_wrap()
             .items_center()
-            .justify_between()
-            .gap_3()
+            .gap_x_3()
+            .gap_y_1()
             .px_3()
             .py_1p5()
             .bg(bg)
@@ -2707,7 +2715,7 @@ impl ThreadView {
                     .flex_row()
                     .items_center()
                     .gap_2p5()
-                    .min_w_0()
+                    .min_w(rems(10.0))
                     .flex_1()
                     .child(
                         div()
