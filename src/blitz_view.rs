@@ -293,6 +293,10 @@ pub struct BlitzMailView {
     /// The narrowest the email lays out, in CSS px, once it has been seen to
     /// overflow; later widths compute their `fit` from it before layout.
     min_content_css: Option<f32>,
+    /// Set once scaling down was seen not to help: what overflows follows
+    /// the pane's edge (a box Blitz keeps narrower than its content), so the
+    /// email stays at full size and the sliver past the edge is clipped.
+    fit_disabled: bool,
     cursor_style: CursorStyle,
     hovered_href: Option<String>,
     dirty: bool,
@@ -436,6 +440,7 @@ impl BlitzMailView {
             zoom,
             fit: 1.0,
             min_content_css: None,
+            fit_disabled: false,
             cursor_style: CursorStyle::Arrow,
             hovered_href: None,
             dirty: true,
@@ -1053,6 +1058,9 @@ impl BlitzMailView {
     /// The scale-down that fits the email's known minimum width into a pane
     /// `logical_w` wide at `base_zoom` (1 while it fits or is unknown).
     fn fit_for(&self, logical_w: f32, base_zoom: f32) -> f32 {
+        if self.fit_disabled {
+            return 1.0;
+        }
         fit_factor(logical_w / base_zoom.max(0.1), self.min_content_css)
     }
 
@@ -1141,12 +1149,36 @@ impl BlitzMailView {
         // is scaled down to fit, like a phone mail app, rather than clipped.
         // Usually `fit_for` already knew its width; a pass or two settles a
         // new or changed one (a smaller zoom can switch its media queries).
-        for _ in 0..FIT_PASSES {
+        // A sliver past the edge is clipped rather than scaling the email.
+        // And when scaling down leaves the overflow as wide as it was, it
+        // follows the edge and no scale fits it: back to full size, for good.
+        let mut prev_overflow: Option<f32> = None;
+        for pass in 0..=FIT_PASSES {
             let viewport_css = logical_w / zoom;
             let content_css = measure_content_width_css(&self.doc);
-            if content_css <= viewport_css + 1.0 {
+            let overflow = content_css - viewport_css;
+            if overflow <= OVERFLOW_SLACK_CSS {
                 break;
             }
+            if prev_overflow.is_some_and(|prev| !scaling_helped(prev, overflow)) {
+                self.fit_disabled = true;
+                self.min_content_css = None;
+                self.fit = 1.0;
+                zoom = base_zoom;
+                self.zoom = zoom;
+                self.doc.set_viewport(Viewport {
+                    window_size: (phys_w, viewport_phys_h),
+                    hidpi_scale: scale,
+                    color_scheme: ColorScheme::Light,
+                    zoom,
+                });
+                self.layout_document(now);
+                break;
+            }
+            if pass == FIT_PASSES || self.fit_disabled {
+                break;
+            }
+            prev_overflow = Some(overflow);
             self.min_content_css = Some(content_css);
             let fit = self.fit_for(logical_w, base_zoom);
             if (fit - self.fit).abs() < 0.005 {
@@ -1536,6 +1568,16 @@ fn force_html5_parsing(html: &str) -> std::borrow::Cow<'_, str> {
 const MIN_FIT: f32 = 0.5;
 /// Layouts allowed after the first to settle the fit.
 const FIT_PASSES: usize = 2;
+/// Overflow (CSS px) clipped instead of scaled away: a logo a few px wider
+/// than its cell shouldn't shrink the whole email.
+const OVERFLOW_SLACK_CSS: f32 = 24.0;
+
+/// Whether scaling down shrank an overflow (CSS px, before and after) the
+/// way fixed-width content does. One that follows the pane's edge stays
+/// about as wide however far the email is scaled.
+fn scaling_helped(before: f32, after: f32) -> bool {
+    after < before * 0.75
+}
 
 /// The zoom factor (`MIN_FIT..=1`) that fits `min_content_css` into
 /// `viewport_css` (CSS px at the unscaled zoom).
@@ -2124,6 +2166,45 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn an_overflow_that_follows_the_edge_is_not_scaled_away() {
+        // Bitbucket's footer: a logo wider than its right-aligned 100px cell.
+        // Blitz keeps the cell at 100px, so the logo pokes past the pane's
+        // edge by the same amount however the email is scaled.
+        let footer = |logo: u32| {
+            format!(
+                r#"<!DOCTYPE html><html><body style="margin:0"><table width="100%" style="width:100%"><tr>
+<td>Unwatch this pull request to stop receiving email updates.</td>
+<td width="100" align="right" style="width:100px;text-align:right"><img width="{logo}" height="18"></td>
+</tr></table></body></html>"#
+            )
+        };
+        let overflow_at = |html: &str, zoom: f32| {
+            let mut doc = HtmlDocument::from_html(html, DocumentConfig {
+                viewport: Some(Viewport {
+                    window_size: (900, 600),
+                    hidpi_scale: 1.0,
+                    color_scheme: ColorScheme::Light,
+                    zoom,
+                }),
+                ua_stylesheets: email_ua_stylesheets(),
+                ..Default::default()
+            });
+            doc.resolve_frame(Timestamp::from_duration(Duration::ZERO));
+            measure_content_width_css(&doc) - 900.0 / zoom
+        };
+
+        // The real one is a sliver: clipped, never a reason to scale.
+        let real = overflow_at(&footer(126), 1.0);
+        assert!(real > 1.0 && real <= OVERFLOW_SLACK_CSS, "{real}");
+
+        // A wider one overflows as much at any scale: scaling gives up.
+        let wide = footer(300);
+        let (before, after) = (overflow_at(&wide, 1.0), overflow_at(&wide, 0.8));
+        assert!(before > OVERFLOW_SLACK_CSS, "{before}");
+        assert!(!scaling_helped(before, after), "{before} -> {after}");
+    }
+
+    #[::core::prelude::v1::test]
     fn fixed_width_cells_fit_after_scaling_down() {
         // A newsletter footer: ten 35px icon cells with 5px padding each side
         // can't shrink below 450px, whatever the media queries do. Nested in
@@ -2154,7 +2235,9 @@ mod tests {
         assert!((fit - 300.0 / 450.0).abs() < 0.01, "{fit}");
         doc.set_viewport(viewport(fit));
         doc.resolve_frame(Timestamp::from_duration(Duration::ZERO));
-        assert!(measure_content_width_css(&doc) <= 300.0 / fit + 1.0, "fits once scaled");
+        let after = measure_content_width_css(&doc) - 300.0 / fit;
+        assert!(after <= 1.0, "fits once scaled");
+        assert!(scaling_helped(wide - 300.0, after));
     }
 
     #[::core::prelude::v1::test]
