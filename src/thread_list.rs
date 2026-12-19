@@ -1790,21 +1790,7 @@ impl ThreadListView {
                 strip = strip.child(render_tag_chip("row-tag", ix, tag, cfg, theme.is_dark(), theme.muted_foreground));
             }
             if !hidden_tags.is_empty() {
-                let tip = hidden_tags.join(", ");
-                strip = strip.child(
-                    div()
-                        .id(("row-tag-more", ix))
-                        .px_1p5()
-                        .py_0p5()
-                        .rounded_sm()
-                        .border_1()
-                        .border_color(theme.border)
-                        .text_color(theme.muted_foreground)
-                        .text_xs()
-                        .font_weight(FontWeight::NORMAL)
-                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                        .child(format!("+{}", hidden_tags.len())),
-                );
+                strip = strip.child(render_more_tags("row-tag-more", ix, &hidden_tags, cx));
             }
             Some(strip)
         };
@@ -2615,14 +2601,39 @@ pub(crate) fn render_tag_chip(
 /// How many tags a row may show: a fixed count, or the room (in rems) the
 /// strip has.
 #[derive(Clone, Copy, Debug)]
-enum TagBudget {
+pub(crate) enum TagBudget {
     Count(usize),
     Width(f32),
 }
 
+/// The "+N" badge for tags left out of a strip; its tooltip names them.
+pub(crate) fn render_more_tags(id: &'static str, ix: usize, hidden: &[String], cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let tip = hidden.join(", ");
+    div()
+        .id((id, ix))
+        .flex_shrink_0()
+        .px_1p5()
+        .py_0p5()
+        .rounded_sm()
+        .border_1()
+        .border_color(theme.border)
+        .text_color(theme.muted_foreground)
+        .text_xs()
+        .font_weight(FontWeight::NORMAL)
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .child(format!("+{}", hidden.len()))
+        .into_any_element()
+}
+
 /// Estimated width in rems of a `text_xs()` tag pill, padding included.
-fn tag_pill_rem(tag: &str) -> f32 {
-    let em: f32 = tag
+pub(crate) fn tag_pill_rem(tag: &str) -> f32 {
+    text_em(tag) * 0.75 + 0.75
+}
+
+/// Estimated width of `text` in ems of the UI font.
+pub(crate) fn text_em(text: &str) -> f32 {
+    text
         .chars()
         .map(|c| match c {
             'i' | 'l' | 'j' | 't' | 'f' | 'r' | '.' | ',' | ':' | '\'' | '|' => 0.32,
@@ -2632,13 +2643,12 @@ fn tag_pill_rem(tag: &str) -> f32 {
             // Wide scripts and symbols.
             _ => 0.75,
         })
-        .sum();
-    em * 0.75 + 0.75
+        .sum()
 }
 
 /// How many of `tags` (in order) fit in `budget`, keeping room for the
 /// "+N" badge when some are left out. `is_icon` tags take an icon's width.
-fn fit_tags(tags: &[&String], budget: TagBudget, is_icon: impl Fn(&str) -> bool) -> usize {
+pub(crate) fn fit_tags(tags: &[&String], budget: TagBudget, is_icon: impl Fn(&str) -> bool) -> usize {
     let room = match budget {
         TagBudget::Count(n) => return tags.len().min(n),
         TagBudget::Width(room) => room,

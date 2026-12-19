@@ -43,7 +43,9 @@ use crate::notmuch_db::{
 };
 use crate::recipients::{Recipient, Recipients, chips_that_fit};
 use crate::subject::subject_changed;
-use crate::thread_list::{render_status_icons, render_tag_chip};
+use crate::thread_list::{
+    TagBudget, fit_tags, render_more_tags, render_status_icons, render_tag_chip, text_em,
+};
 use crate::zoom::AppZoom;
 use gpui_kit::component::{
     ActiveTheme, Sizable,
@@ -2693,13 +2695,46 @@ impl ThreadView {
         ) {
             tags_el = tags_el.child(status_icons);
         }
-        for tag in slot
-            .meta
-            .tags
-            .iter()
-            .filter(|t| !cfg.is_tag_hidden(t))
-            .take(4)
-        {
+        let date_label = dates::format_exact(
+            slot.meta.date,
+            ZonedDateTime::now().time_zone(),
+            cfg.time_format,
+        );
+        let can_toggle = slot.expanded
+            && matches!(&slot.loaded, Some(Ok(loaded)) if loaded.can_toggle());
+        // The tags get what the header row leaves once the sender keeps a
+        // few words and the toggle and date have their room; what doesn't
+        // fit goes into a "+N" badge. When that row is too narrow for more
+        // than a tag or two, the toggle and tags move to a second line under
+        // the sender, where they have the card's width. Before the view is
+        // measured, one line and four tags.
+        let all_tags: Vec<&String> = slot.meta.tags.iter().filter(|t| !cfg.is_tag_hidden(t)).collect();
+        let is_icon = |t: &str| cfg.pill_icon(t).is_some();
+        let mark_rem = if any_marked { 1.5 } else { 0.0 };
+        // The sender's start: list and card padding, the card's border,
+        // the thread indent, the mark box and the chevron.
+        let lead_rem = 1.0 + 0.85 + indent_rems + mark_rem + 1.4;
+        let (two_lines, shown) = match toolbar::to_rems(self.toolbar_width.get(), window) {
+            Some(width) => {
+                let icons = cfg.resolve_status_slots(&slot.meta.tags).iter().filter(|s| s.is_some()).count();
+                let icons_rem = if icons == 0 { 0.0 } else { icons as f32 * 1.25 };
+                let toggle_rem = if can_toggle { text_em("Show Plain Text") * 0.75 + 1.75 } else { 0.0 };
+                let date_rem = text_em(&date_label) * 0.75 + 0.5;
+                // The row's other edge: card padding and border, list
+                // padding and the scrollbar.
+                let room = width - lead_rem - 1.0 - 0.85 - 1.0;
+                let one_line = room - 6.0 - 0.75 - date_rem - toggle_rem - icons_rem;
+                let fits = fit_tags(&all_tags, TagBudget::Width(one_line), is_icon);
+                if one_line < 0.0 || (fits < all_tags.len() && one_line < 10.0) {
+                    let second = room - toggle_rem - icons_rem;
+                    (true, fit_tags(&all_tags, TagBudget::Width(second), is_icon))
+                } else {
+                    (false, fits)
+                }
+            }
+            None => (false, fit_tags(&all_tags, TagBudget::Count(4), is_icon)),
+        };
+        for tag in &all_tags[..shown] {
             tags_el = tags_el.child(render_tag_chip(
                 "msg-tag",
                 ix,
@@ -2709,6 +2744,12 @@ impl ThreadView {
                 theme.muted_foreground,
             ));
         }
+        if shown < all_tags.len() {
+            let hidden: Vec<String> = all_tags[shown..].iter().map(|t| t.to_string()).collect();
+            tags_el = tags_el.child(render_more_tags("msg-tag-more", ix, &hidden, cx));
+        }
+        let has_tag_line = !all_tags.is_empty()
+            || cfg.resolve_status_slots(&slot.meta.tags).iter().any(|s| s.is_some());
 
         // Per-message HTML (Blitz) <-> Plain Text (TextView) toggle when both parts exist.
         let renderer_toggle: Option<AnyElement> = if slot.expanded {
@@ -2781,13 +2822,49 @@ impl ThreadView {
             theme.secondary
         };
 
-        let header = div()
-            .id(("msg-header", ix))
+        let sender = div()
             .flex()
             .flex_row()
             .items_center()
-            .justify_between()
-            .gap_3()
+            .gap_2()
+            .min_w_0()
+            .flex_1()
+            .when_some(mark_box, |el, box_el| el.child(box_el))
+            .child(
+                div()
+                    .w(rems(0.9))
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(chevron),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .text_sm()
+                    .font_weight(from_weight)
+                    .truncate()
+                    .child(slot.meta.from.clone()),
+            );
+        let toggle = renderer_toggle.map(|btn| {
+            div()
+                .flex_shrink_0()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .child(btn)
+        });
+        let date = div()
+            .flex_shrink_0()
+            .whitespace_nowrap()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(date_label);
+        let header = div()
+            .id(("msg-header", ix))
+            .flex()
+            .when(two_lines, |el| el.flex_col().gap_1p5())
+            .when(!two_lines, |el| el.flex_row().items_center().justify_between().gap_3())
             .px_3()
             .py_2()
             .bg(header_bg)
@@ -2826,65 +2903,44 @@ impl ThreadView {
                     }
                 }),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .min_w_0()
-                    .flex_1()
-                    .when_some(mark_box, |el, box_el| el.child(box_el))
-                    .child(
-                        div()
-                            .w(rems(0.9))
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(chevron),
-                    )
-                    .child(
+            .map(|el| {
+                if two_lines {
+                    el.child(
                         div()
                             .flex()
-                            .flex_col()
-                            .min_w_0()
-                            .flex_1()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(from_weight)
-                                    .truncate()
-                                    .child(slot.meta.from.clone()),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .flex_shrink_0()
-                    .when_some(renderer_toggle, |el, btn| {
+                            .flex_row()
+                            .items_center()
+                            .gap_3()
+                            .child(sender)
+                            .child(date),
+                    )
+                    .when(toggle.is_some() || has_tag_line, |el| {
                         el.child(
                             div()
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                    cx.stop_propagation();
-                                })
-                                .child(btn),
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                // Under the sender, past the chevron.
+                                .pl(rems(mark_rem + 1.4))
+                                .when_some(toggle, |el, t| el.child(t))
+                                .child(tags_el),
                         )
                     })
-                    .child(tags_el)
-                    .child(
+                } else {
+                    el.child(sender).child(
                         div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(dates::format_exact(
-                                slot.meta.date,
-                                ZonedDateTime::now().time_zone(),
-                                cfg.time_format,
-                            )),
-                    ),
-            );
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .flex_shrink_0()
+                            .when_some(toggle, |el, t| el.child(t))
+                            .child(tags_el)
+                            .child(date),
+                    )
+                }
+            });
 
         let mut card = div()
             .w_full()
