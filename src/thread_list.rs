@@ -1650,6 +1650,7 @@ impl ThreadListView {
         marked: bool,
         any_marked: bool,
         stale: bool,
+        list_rem: Option<f32>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let theme = cx.theme();
@@ -1754,13 +1755,29 @@ impl ThreadListView {
             icon_pos == StatusIconsPosition::End,
         );
 
-        let visible_tags: Vec<&String> = row
-            .tags
-            .iter()
-            .filter(|t| !cfg.is_tag_hidden(t))
-            .take(6)
-            .collect();
-        let tag_strip = if visible_tags.is_empty() {
+        let all_tags: Vec<&String> = row.tags.iter().filter(|t| !cfg.is_tag_hidden(t)).collect();
+        // Beside the preview with the tags on a line of their own, they get
+        // the row's width; sharing a line with the subject, about half of it.
+        // Elsewhere (or before the list is measured) a fixed count.
+        let tag_budget = match list_rem {
+            Some(width) if stacked => {
+                let slots = cfg.resolve_status_slots(&row.tags);
+                let icons = if icon_pos == StatusIconsPosition::Fixed {
+                    slots.len()
+                } else {
+                    slots.iter().filter(|s| s.is_some()).count()
+                };
+                let icons_rem = if icons == 0 { 0.0 } else { icons as f32 * 1.25 + 0.125 };
+                let mark_rem = if any_marked { 1.5 } else { 0.0 };
+                // Row padding, the scrollbar's gutter and a margin for the estimate.
+                let room = width - 1.5 - 1.0 - mark_rem - icons_rem;
+                TagBudget::Width(if lines >= 3 { room } else { room * 0.5 })
+            }
+            _ => TagBudget::Count(6),
+        };
+        let shown = fit_tags(&all_tags, tag_budget, |t| cfg.pill_icon(t).is_some());
+        let hidden_tags: Vec<String> = all_tags[shown..].iter().map(|t| t.to_string()).collect();
+        let tag_strip = if all_tags.is_empty() {
             None
         } else {
             let mut strip = div()
@@ -1769,8 +1786,25 @@ impl ThreadListView {
                 .items_center()
                 .gap_1()
                 .flex_shrink_0();
-            for tag in visible_tags {
+            for tag in &all_tags[..shown] {
                 strip = strip.child(render_tag_chip("row-tag", ix, tag, cfg, theme.is_dark(), theme.muted_foreground));
+            }
+            if !hidden_tags.is_empty() {
+                let tip = hidden_tags.join(", ");
+                strip = strip.child(
+                    div()
+                        .id(("row-tag-more", ix))
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(theme.border)
+                        .text_color(theme.muted_foreground)
+                        .text_xs()
+                        .font_weight(FontWeight::NORMAL)
+                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                        .child(format!("+{}", hidden_tags.len())),
+                );
             }
             Some(strip)
         };
@@ -2375,12 +2409,14 @@ impl Render for ThreadListView {
                     let selected = this.selected_index;
                     let focused = this.focus_handle.contains_focused(window, cx);
                     let any_marked = !this.marked.is_empty();
+                    // The toolbar spans the list, so its width is the rows' width.
+                    let list_rem = toolbar::to_rems(this.toolbar_width.get(), window);
                     range
                         .filter_map(|ix| {
                             this.threads.get(ix).cloned().map(|row| {
                                 let marked = this.marked.contains(&row.id);
                                 let stale = this.stale_threads.contains(&row.id);
-                                Self::render_row(&row, ix, ix == selected, focused, marked, any_marked, stale, cx)
+                                Self::render_row(&row, ix, ix == selected, focused, marked, any_marked, stale, list_rem, cx)
                             })
                         })
                         .collect()
@@ -2576,6 +2612,56 @@ pub(crate) fn render_tag_chip(
 /// Approximate width (in base `1.0x` pixels) of a `text_xs()` date label so
 /// we only apply the right-edge fade mask when the Date column is narrower
 /// than the date text.
+/// How many tags a row may show: a fixed count, or the room (in rems) the
+/// strip has.
+#[derive(Clone, Copy, Debug)]
+enum TagBudget {
+    Count(usize),
+    Width(f32),
+}
+
+/// Estimated width in rems of a `text_xs()` tag pill, padding included.
+fn tag_pill_rem(tag: &str) -> f32 {
+    let em: f32 = tag
+        .chars()
+        .map(|c| match c {
+            'i' | 'l' | 'j' | 't' | 'f' | 'r' | '.' | ',' | ':' | '\'' | '|' => 0.32,
+            'm' | 'w' | 'M' | 'W' => 0.88,
+            c if c.is_uppercase() => 0.68,
+            c if c.is_ascii() => 0.56,
+            // Wide scripts and symbols.
+            _ => 0.75,
+        })
+        .sum();
+    em * 0.75 + 0.75
+}
+
+/// How many of `tags` (in order) fit in `budget`, keeping room for the
+/// "+N" badge when some are left out. `is_icon` tags take an icon's width.
+fn fit_tags(tags: &[&String], budget: TagBudget, is_icon: impl Fn(&str) -> bool) -> usize {
+    let room = match budget {
+        TagBudget::Count(n) => return tags.len().min(n),
+        TagBudget::Width(room) => room,
+    };
+    const GAP: f32 = 0.25;
+    let widths: Vec<f32> = tags
+        .iter()
+        .map(|t| if is_icon(t) { 1.0 } else { tag_pill_rem(t) } + GAP)
+        .collect();
+    if widths.iter().sum::<f32>() <= room + GAP {
+        return tags.len();
+    }
+    let mut used = 0.0;
+    for (n, w) in widths.iter().enumerate() {
+        let badge = tag_pill_rem(&format!("+{}", tags.len() - n - 1)) + GAP;
+        if used + w + badge > room + GAP {
+            return n;
+        }
+        used += w;
+    }
+    tags.len()
+}
+
 /// Height of a thread-list row stacked on `lines` lines beside the preview pane.
 pub fn stacked_row_height(lines: u32, spacing: RowSpacing) -> Rems {
     rems(spacing.padding_rem() + lines as f32 * 1.375)
@@ -2659,4 +2745,35 @@ pub(crate) fn render_status_icons(
     }
 
     Some(strip)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tags(names: &[&str]) -> Vec<String> {
+        names.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[::core::prelude::v1::test]
+    fn tags_fill_the_room_and_leave_space_for_the_badge() {
+        let owned = tags(&["archive", "boza", "deleted", "draft", "work", "later", "todo"]);
+        let all: Vec<&String> = owned.iter().collect();
+        let no_icons = |_: &str| false;
+        // A fixed count stops there.
+        assert_eq!(fit_tags(&all, TagBudget::Count(6), no_icons), 6);
+        // Plenty of room: every tag.
+        assert_eq!(fit_tags(&all, TagBudget::Width(100.0), no_icons), all.len());
+        // Tight room: fewer, and what is shown plus the badge fits.
+        let room = 12.0;
+        let n = fit_tags(&all, TagBudget::Width(room), no_icons);
+        assert!(n > 0 && n < all.len());
+        let used: f32 = all[..n].iter().map(|t| tag_pill_rem(t) + 0.25).sum::<f32>()
+            + tag_pill_rem(&format!("+{}", all.len() - n));
+        assert!(used <= room, "{used} > {room}");
+        // Icon tags take an icon's width, so more of them fit.
+        assert!(fit_tags(&all, TagBudget::Width(room), |_| true) > n);
+        // No room at all: only the badge.
+        assert_eq!(fit_tags(&all, TagBudget::Width(0.0), no_icons), 0);
+    }
 }
