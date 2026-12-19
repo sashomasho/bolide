@@ -2740,6 +2740,8 @@ impl ThreadView {
         let slot = &self.messages[ix];
         let theme = cx.theme();
         let focused = ix == self.focused_index;
+        // The focused card's border fades while focus is outside this view.
+        let view_focused = self.focus_handle.contains_focused(window, cx);
         let marked = self.marked.contains(&slot.meta.id);
         let any_marked = !self.marked.is_empty();
         let indent_rems = (slot.meta.depth.min(5) as f32) * 1.0;
@@ -2969,8 +2971,10 @@ impl ThreadView {
             .rounded_md()
             .overflow_hidden()
             .border_1()
-            .border_color(if focused {
+            .border_color(if focused && view_focused {
                 theme.list_active_border
+            } else if focused {
+                theme.list_active_border.opacity(0.4)
             } else if marked {
                 theme.primary
             } else {

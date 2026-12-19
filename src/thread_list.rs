@@ -1090,6 +1090,11 @@ impl ThreadListView {
         });
     }
 
+    /// Whether the query bar has focus.
+    pub fn query_focused(&self, window: &Window, cx: &App) -> bool {
+        self.query_input.read(cx).focus_handle(cx).contains_focused(window, cx)
+    }
+
     pub fn focus_query_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.query_edited = false;
         self.query_walk = None;
@@ -1727,6 +1732,7 @@ impl ThreadListView {
         row: &ThreadRow,
         ix: usize,
         selected: bool,
+        list_focused: bool,
         marked: bool,
         any_marked: bool,
         stale: bool,
@@ -1734,8 +1740,15 @@ impl ThreadListView {
     ) -> Stateful<Div> {
         let theme = cx.theme();
         let gone = row.tags.iter().any(|t| t == "deleted" || t == "spam");
-        let row_bg = if selected {
+        // The selection fades while focus is elsewhere (preview, query bar,
+        // sidebar), so the bright one always marks where keys go.
+        let selected_bg = if list_focused {
             theme.list_active
+        } else {
+            theme.list_active.opacity(0.45)
+        };
+        let row_bg = if selected {
+            selected_bg
         } else if marked {
             theme.primary.opacity(0.16)
         } else if ix % 2 == 1 {
@@ -1744,7 +1757,7 @@ impl ThreadListView {
             theme.background
         };
         let hover_bg = if selected {
-            theme.list_active
+            selected_bg
         } else if marked {
             theme.primary.opacity(0.24)
         } else {
@@ -2434,15 +2447,16 @@ impl Render for ThreadListView {
             let list = uniform_list(
                 "notmuch-thread-list",
                 count,
-                cx.processor(|this, range: std::ops::Range<usize>, _window, cx| {
+                cx.processor(|this, range: std::ops::Range<usize>, window, cx| {
                     let selected = this.selected_index;
+                    let focused = this.focus_handle.contains_focused(window, cx);
                     let any_marked = !this.marked.is_empty();
                     range
                         .filter_map(|ix| {
                             this.threads.get(ix).cloned().map(|row| {
                                 let marked = this.marked.contains(&row.id);
                                 let stale = this.stale_threads.contains(&row.id);
-                                Self::render_row(&row, ix, ix == selected, marked, any_marked, stale, cx)
+                                Self::render_row(&row, ix, ix == selected, focused, marked, any_marked, stale, cx)
                             })
                         })
                         .collect()
