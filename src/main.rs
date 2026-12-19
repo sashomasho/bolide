@@ -4529,6 +4529,32 @@ impl AppView {
                     }))
                     .child(lucide_icon("square-pen").size_4()),
             )
+            .child(div().flex_1())
+            .child({
+                // Preview pane toggle, lit while the pane shows.
+                let on = AppConfig::global(cx).preview_pane;
+                let accent = theme.primary;
+                let tip = if on {
+                    "Hide the preview pane (Ctrl+\\)"
+                } else {
+                    "Show a preview pane beside the list (Ctrl+\\)"
+                };
+                div()
+                    .id("toggle-preview-pane")
+                    .mb_1()
+                    .p_1p5()
+                    .rounded_md()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(if on { accent } else { muted_fg })
+                    .when(on, |el| el.bg(bg_inactive_hover))
+                    .hover(move |s| s.bg(bg_inactive_hover).text_color(if on { accent } else { fg }))
+                    .cursor_pointer()
+                    .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_preview(window, cx)))
+                    .child(lucide_icon("panel-right").size_4())
+            })
     }
 
     fn render_help_overlay(&self, cx: &mut Context<Self>) -> impl IntoElement {
