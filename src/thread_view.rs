@@ -4258,6 +4258,7 @@ impl ThreadView {
             .flex_row()
             .items_center()
             .justify_between()
+            .gap_4()
             .px_3()
             .py_1()
             .bg(theme.secondary)
@@ -4267,18 +4268,22 @@ impl ThreadView {
             .text_color(theme.muted_foreground)
             .child(
                 div()
+                    .min_w_0()
+                    .flex_1()
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap_2()
-                    .child(format!(
+                    .overflow_hidden()
+                    .child(div().flex_shrink_0().child(format!(
                         "Message {}/{}",
                         self.focused_index + 1,
                         self.messages.len().max(1)
-                    ))
+                    )))
                     .when_some(mark_badge, |el, badge| {
                         el.child("·").child(
                             div()
+                                .flex_shrink_0()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.primary)
                                 .child(badge),
@@ -4294,7 +4299,7 @@ impl ThreadView {
                                 .child(link.to_string()),
                         ),
                         None => el.when_some(self.perf_text(cx), |el, text| {
-                            el.child("·").child(text)
+                            el.child("·").child(div().min_w_0().truncate().child(text))
                         }),
                     }),
             )
@@ -4304,6 +4309,7 @@ impl ThreadView {
                     .flex_row()
                     .items_center()
                     .gap_3()
+                    .flex_shrink_0()
                     .children(perf::meter_element(cx))
                     .when(zoom_pct != 100, |el| {
                         el.child(

@@ -200,6 +200,9 @@ pub struct ThreadListView {
     active_drag: Option<ColumnDrag>,
     /// Width of the query bar row at the last layout, to fit its buttons.
     toolbar_width: Rc<Cell<Option<Pixels>>>,
+    /// Show the window-wide frame meter and zoom badge in the status bar
+    /// (off beside a previewed thread, whose status bar shows them).
+    pub window_status: bool,
 }
 
 /// Suggestions being walked, and what was typed before.
@@ -319,6 +322,7 @@ impl ThreadListView {
             status: SearchStatus::Searching { first_ms: None },
             active_drag: None,
             toolbar_width: Rc::default(),
+            window_status: true,
         };
 
         view.start_search(initial_query, false, cx);
@@ -2284,8 +2288,8 @@ impl ThreadListView {
                     .items_center()
                     .gap_3()
                     .flex_shrink_0()
-                    .children(perf::meter_element(cx))
-                    .when(zoom_pct != 100, |el| {
+                    .when(self.window_status, |el| el.children(perf::meter_element(cx)))
+                    .when(self.window_status && zoom_pct != 100, |el| {
                         el.child(
                             div()
                                 .id("list-zoom-reset")

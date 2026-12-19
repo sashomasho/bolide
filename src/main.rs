@@ -6772,6 +6772,13 @@ impl Render for AppView {
         let fg = cx.theme().foreground;
         let danger = cx.theme().danger;
         let danger_fg = cx.theme().danger_foreground;
+        // The frame meter and zoom badge are for the whole window: beside a
+        // previewed thread they show once, in the preview's status bar at the
+        // window's right edge, not also in the list's.
+        if let Some(TabKind::Search { view, preview, .. }) = self.tabs.get(self.active_tab).map(|t| &t.kind) {
+            let beside = AppConfig::global(cx).preview_pane && preview.shown.is_some();
+            view.update(cx, |list, _| list.window_status = !beside);
+        }
         let active_body: AnyElement = match self.tabs.get(self.active_tab).map(|t| &t.kind) {
             Some(TabKind::Search { view, preview, .. }) if AppConfig::global(cx).preview_pane => {
                 self.render_split(view, preview, window, cx)
