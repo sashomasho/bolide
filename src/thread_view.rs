@@ -322,6 +322,9 @@ pub struct ThreadView {
     /// this view at the last render, checked after the next frame by
     /// `reclaim_dropped_focus`.
     inner_focus: Option<WeakFocusHandle>,
+    /// Shown in the preview pane beside the list: no back button, and it
+    /// leaves focus with the list when it opens.
+    preview: bool,
 }
 
 impl EventEmitter<ThreadViewEvent> for ThreadView {}
@@ -337,11 +340,14 @@ impl ThreadView {
         detail: ThreadDetail,
         allow_remote_images: bool,
         default_use_textview: bool,
+        preview: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let focus_handle = cx.focus_handle();
-        window.focus(&focus_handle, cx);
+        if !preview {
+            window.focus(&focus_handle, cx);
+        }
 
         let any_unread = detail.messages.iter().any(|m| m.unread);
         let last_ix = detail.messages.len().saturating_sub(1);
@@ -411,6 +417,7 @@ impl ThreadView {
 
         Self {
             focus_handle,
+            preview,
             inner_focus: None,
             hovered_link: None,
             list_state,
@@ -1265,6 +1272,11 @@ impl ThreadView {
         } else {
             window.focus(&self.focus_handle, cx);
         }
+    }
+
+    /// Whether any message of the thread is unread.
+    pub fn has_unread(&self) -> bool {
+        self.messages.iter().any(|s| s.meta.unread)
     }
 
     pub fn focus_thread(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2612,7 +2624,7 @@ impl ThreadView {
             .items_center()
             .gap_0p5()
             .flex_shrink_0()
-            .child(
+            .when(!self.preview, |el| el.child(
                 tool_btn(
                     "tv-back",
                     "arrow-left",
@@ -2623,7 +2635,7 @@ impl ThreadView {
                 .on_click(cx.listener(|_this, _, _, cx| {
                     cx.emit(ThreadViewEvent::Close);
                 })),
-            )
+            ))
             .child(
                 tool_btn(
                     "tv-prev-thread",

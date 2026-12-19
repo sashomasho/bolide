@@ -108,6 +108,16 @@
 # date-width = 88       # 48 - 200
 # authors-width = 280   # 120 - 560
 
+# Preview pane: the selected thread shows beside the list (Ctrl+\ toggles
+# and saves this). Enter moves into the preview, q / Esc back to the list;
+# Shift+Enter or a double-click opens the thread in its own tab.
+# preview-pane = false
+# preview-list-width = 440   # 280 - 1200 px; drag the divider, double-click resets
+# preview-row-lines = 3      # list rows beside the preview: 2 or 3 lines
+# Seconds a previewed unread thread shows before it is marked read
+# (0: at once; negative: only when you move into the preview).
+# preview-read-delay = 2
+
 # Dates in the thread list and message headers: "now" / "5m ago" / "3h ago"
 # for mail younger than `relative-hours` (same day only; 0 disables), then
 # the time today, "Yesterday", the weekday within a week, "Dec 3" this year,

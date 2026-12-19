@@ -20,7 +20,7 @@ use crate::icons::{lucide_icon, tag_icon_tooltip};
 use crate::keymap::{
     CompleteAccept, CompleteNext, CompletePrev, ListArchive, ListBottom, ListClearMarks,
     ListDelete, ListDown, ListEditTags, ListHalfPageDown, ListHalfPageUp, ListMarkAll,
-    ListNextUnread, ListOpen, ListPageDown, ListPageUp, ListPrevUnread, ListRefresh, ListSearch,
+    ListNextUnread, ListOpen, ListOpenTab, ListPageDown, ListPageUp, ListPrevUnread, ListRefresh, ListSearch,
     ListSender, ListSpam, ListToggleFlag, ListToggleMark, ListToggleUnread, ListTop, ListUp,
     ListVisual, QueryEscape, SaveCurrentSearch, UndoTag, ZoomReset,
 };
@@ -55,8 +55,11 @@ const BULK_CONFIRM_THRESHOLD: usize = 500;
 /// Events emitted from `ThreadListView` to `AppView`.
 #[derive(Clone, Debug)]
 pub enum ThreadListEvent {
+    /// `in_tab`: open in a thread tab even when the preview pane shows
+    /// (Shift+Enter, double-click); otherwise the preview takes it.
     OpenThread {
         thread_id: String,
+        in_tab: bool,
     },
     QueryChanged {
         query: String,
@@ -814,7 +817,8 @@ impl ThreadListView {
         };
 
         let mut items = vec![
-            item("external-link", "Open".into(), key(&ListOpen), on_row(|this, ix, cx| this.open_thread_at(ix, cx))),
+            item("external-link", "Open".into(), key(&ListOpen), on_row(|this, ix, cx| this.open_thread_at(ix, false, cx))),
+            item("app-window", "Open in tab".into(), key(&ListOpenTab), on_row(|this, ix, cx| this.open_thread_at(ix, true, cx))),
             item(
                 "user-search",
                 "More from sender".into(),
@@ -903,13 +907,19 @@ impl ThreadListView {
         self.select_index(next, cx);
     }
 
-    fn open_thread_at(&mut self, index: usize, cx: &mut Context<Self>) {
+    fn open_thread_at(&mut self, index: usize, in_tab: bool, cx: &mut Context<Self>) {
         if let Some(row) = self.threads.get(index) {
             self.selected_index = index;
             cx.emit(ThreadListEvent::OpenThread {
                 thread_id: row.id.clone(),
+                in_tab,
             });
         }
+    }
+
+    /// The thread under the cursor, for the preview pane.
+    pub fn selected_thread_id(&self) -> Option<&str> {
+        self.threads.get(self.selected_index).map(|r| r.id.as_str())
     }
 
     /// Update a thread row's tags, unread status, matched count, and stale
@@ -1694,6 +1704,7 @@ impl ThreadListView {
             .when_some(suggest_strip, |el, strip| el.child(strip))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_row(
         row: &ThreadRow,
         ix: usize,
@@ -1736,7 +1747,15 @@ impl ThreadListView {
         let cfg = AppConfig::global(cx);
         let zoom = AppZoom::factor(cx);
         let strike_thickness = px((2.0 * zoom).max(1.5));
-        let row_height = rems(cfg.row_height_px as f32 / 16.0);
+        // Beside the preview pane the list is narrow: authors, subject and
+        // tags stack on two or three lines instead of sharing one.
+        let stacked = cfg.preview_pane;
+        let lines = cfg.preview_row_lines;
+        let row_height = if stacked {
+            stacked_row_height(lines)
+        } else {
+            rems(cfg.row_height_px as f32 / 16.0)
+        };
         let row_separators = cfg.row_separators;
         let date_width_px = cfg.date_width_px;
         let date_w = rems(date_width_px as f32 / 16.0);
@@ -1747,6 +1766,7 @@ impl ThreadListView {
             cfg.relative_hours,
             cfg.time_format,
         );
+        let stacked_date = stacked.then(|| date_label.clone());
         let date_overflows = estimate_date_px(&date_label, row.unread) > date_width_px as f32;
         let date_at_end = cfg.date_position == DatePosition::End;
         let row_group: SharedString = format!("thread-row-g-{ix}").into();
@@ -1907,9 +1927,78 @@ impl ThreadListView {
             (Some(date_cell), None)
         };
 
+        let strike = move |mut el: Div| {
+            if gone {
+                el.text_style().strikethrough = Some(StrikethroughStyle {
+                    thickness: strike_thickness,
+                    ..Default::default()
+                });
+            }
+            el
+        };
+
         // Dim the row's contents (keeping the selection highlight/left bar crisp)
         // when the thread no longer matches the active query.
-        let content = div()
+        let content = if let Some(date_label) = stacked_date {
+            let authors_line = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(strike(div().flex_1().min_w_0().truncate().text_color(fg)).child(row.authors.clone()))
+                .when_some(count_badge, |el, badge| el.child(badge.flex_shrink_0()))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(date_label),
+                );
+            let subject = strike(div().flex_1().min_w_0().truncate().text_color(theme.foreground))
+                .child(row.subject.clone());
+            let meta = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1p5()
+                .flex_shrink_0()
+                .overflow_hidden()
+                .when_some(meta_strip, |el, meta| el.child(meta))
+                .when_some(trailing_icons, |el, icons| el.child(icons));
+            let column = if lines >= 3 {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .flex_1()
+                    .min_w_0()
+                    .child(authors_line)
+                    .child(div().flex().flex_row().child(subject))
+                    .child(meta.h(rems(1.25)))
+            } else {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .flex_1()
+                    .min_w_0()
+                    .child(authors_line)
+                    .child(div().flex().flex_row().items_center().gap_2().child(subject).child(meta))
+            };
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .font_weight(weight)
+                .when(stale || gone, |el| el.opacity(if gone { 0.45 } else { 0.4 }))
+                .when_some(mark_box, |el, box_el| el.child(box_el))
+                .child(column)
+        } else {
+            div()
             .flex_1()
             .min_w_0()
             .flex()
@@ -1962,7 +2051,8 @@ impl ThreadListView {
                     .child(row.subject.clone()),
             )
             .when_some(trailing_icons, |el, icons| el.child(icons))
-            .when_some(date_last, |el, date| el.child(date));
+            .when_some(date_last, |el, date| el.child(date))
+        };
 
         div()
             .id(("thread-row", ix))
@@ -1997,7 +2087,7 @@ impl ThreadListView {
                     } else {
                         this.select_index(ix, cx);
                         if event.click_count >= 2 {
-                            this.open_thread_at(ix, cx);
+                            this.open_thread_at(ix, true, cx);
                         }
                     }
                 }),
@@ -2301,7 +2391,8 @@ impl Render for ThreadListView {
                 0.75 + mark_offset_rem + date_rem + 0.75 + authors_rem + 0.375,
             )
         };
-        let show_handles = count > 0;
+        // Stacked rows (beside the preview pane) have no columns to resize.
+        let show_handles = count > 0 && !cfg.preview_pane;
 
         let body: AnyElement = if count == 0 {
             let empty_msg = match &self.status {
@@ -2466,8 +2557,11 @@ impl Render for ThreadListView {
                             });
                         }
                     }))
+                    .on_action(cx.listener(|this, _: &ListOpenTab, _, cx| {
+                        this.open_thread_at(this.selected_index, true, cx);
+                    }))
                     .on_action(cx.listener(|this, _: &ListOpen, _, cx| {
-                        this.open_thread_at(this.selected_index, cx);
+                        this.open_thread_at(this.selected_index, false, cx);
                     }))
                     .flex_1()
                     .min_h_0()
@@ -2526,6 +2620,11 @@ pub(crate) fn render_tag_chip(
 /// Approximate width (in base `1.0x` pixels) of a `text_xs()` date label so
 /// we only apply the right-edge fade mask when the Date column is narrower
 /// than the date text.
+/// Height of a thread-list row stacked on `lines` lines beside the preview pane.
+pub fn stacked_row_height(lines: u32) -> Rems {
+    rems(0.875 + lines as f32 * 1.375)
+}
+
 fn estimate_date_px(label: &str, bold: bool) -> f32 {
     let scale = if bold { 1.08 } else { 1.0 };
     let base: f32 = label

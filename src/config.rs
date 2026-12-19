@@ -81,6 +81,8 @@ pub const DEFAULT_SIDEBAR_WIDTH_PX: u32 = 220;
 pub const DEFAULT_DATE_WIDTH_PX: u32 = 88;
 /// Default thread-list Authors+count column width in base pixels (`120..=560`).
 pub const DEFAULT_AUTHORS_WIDTH_PX: u32 = 280;
+/// Default thread-list width beside the preview pane in base pixels (`280..=1200`).
+pub const DEFAULT_PREVIEW_LIST_WIDTH_PX: u32 = 440;
 /// Default interval (in seconds) to poll notmuch for external changes (`0` disables).
 pub const DEFAULT_POLL_SECONDS: u32 = 30;
 
@@ -185,6 +187,16 @@ pub struct AppConfig {
     pub date_width_px: u32,
     /// Thread-list Authors (+ count pill) column width in base pixels (`120..=560`, default `280`).
     pub authors_width_px: u32,
+    /// Show the selected thread in a preview pane beside the list (`[display] preview-pane`).
+    pub preview_pane: bool,
+    /// Width of the thread list when the preview pane shows, in base pixels
+    /// (`[display] preview-list-width`, `280..=1200`, default `440`).
+    pub preview_list_width_px: u32,
+    /// Lines per thread-list row while the preview pane shows (`[display] preview-row-lines`, 2 or 3).
+    pub preview_row_lines: u32,
+    /// Seconds a thread shows in the preview before it is marked read
+    /// (`[display] preview-read-delay`, default 2; negative: only on entering the preview).
+    pub preview_read_delay: f32,
     /// Dates younger than this many hours show as "5m ago" / "3h ago"
     /// (`[display] relative-hours`, `0..=168`, default 12, 0 disables).
     pub relative_hours: u32,
@@ -250,6 +262,10 @@ impl Default for AppConfig {
             sidebar_collapsed: false,
             date_width_px: DEFAULT_DATE_WIDTH_PX,
             authors_width_px: DEFAULT_AUTHORS_WIDTH_PX,
+            preview_pane: false,
+            preview_list_width_px: DEFAULT_PREVIEW_LIST_WIDTH_PX,
+            preview_row_lines: 3,
+            preview_read_delay: 2.0,
             relative_hours: DEFAULT_RELATIVE_HOURS,
             time_format: TimeFormat::Locale,
             scroll_speed: 1.0,
@@ -1059,6 +1075,35 @@ fn parse_display(val: &toml::Value, cfg: &mut AppConfig) {
                     "`[display] icon-colors` must be \"tag\" or \"none\"".to_string(),
                 ),
             },
+            "preview-pane" => match v.as_bool() {
+                Some(b) => cfg.preview_pane = b,
+                None => cfg
+                    .errors
+                    .push("`[display] preview-pane` must be true or false".to_string()),
+            },
+            "preview-list-width" => match v.as_integer() {
+                Some(n) if (280..=1200).contains(&n) => cfg.preview_list_width_px = n as u32,
+                _ => cfg.errors.push(
+                    "`[display] preview-list-width` must be an integer between 280 and 1200"
+                        .to_string(),
+                ),
+            },
+            "preview-row-lines" => match v.as_integer() {
+                Some(n @ (2 | 3)) => cfg.preview_row_lines = n as u32,
+                _ => cfg
+                    .errors
+                    .push("`[display] preview-row-lines` must be 2 or 3".to_string()),
+            },
+            "preview-read-delay" => match v
+                .as_float()
+                .or_else(|| v.as_integer().map(|n| n as f64))
+            {
+                Some(f) if f.is_finite() && f <= 600.0 => cfg.preview_read_delay = f as f32,
+                _ => cfg.errors.push(
+                    "`[display] preview-read-delay` must be a number of seconds (negative: never)"
+                        .to_string(),
+                ),
+            },
             "date-position" => match v.as_str().map(str::trim) {
                 Some("start") => cfg.date_position = DatePosition::Start,
                 Some("end") => cfg.date_position = DatePosition::End,
@@ -1509,6 +1554,44 @@ fn needs_dark_text(rgb: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn parses_preview_pane_settings() {
+        let def = AppConfig::default();
+        assert!(!def.preview_pane);
+        assert_eq!(def.preview_list_width_px, DEFAULT_PREVIEW_LIST_WIDTH_PX);
+        assert_eq!(def.preview_row_lines, 3);
+
+        let cfg = parse_config_str(
+            r#"
+            [display]
+            preview-pane = true
+            preview-list-width = 520
+            preview-row-lines = 2
+            preview-read-delay = -1
+            "#,
+            PathBuf::from("preview.toml"),
+        );
+        assert!(cfg.errors.is_empty(), "errors: {:?}", cfg.errors);
+        assert!(cfg.preview_pane);
+        assert_eq!(cfg.preview_list_width_px, 520);
+        assert_eq!(cfg.preview_row_lines, 2);
+        assert_eq!(cfg.preview_read_delay, -1.0);
+
+        let bad = parse_config_str(
+            r#"
+            [display]
+            preview-pane = "yes"
+            preview-list-width = 100
+            preview-row-lines = 4
+            preview-read-delay = 0.5
+            "#,
+            PathBuf::from("preview.toml"),
+        );
+        assert_eq!(bad.errors.len(), 3, "errors: {:?}", bad.errors);
+        assert_eq!(bad.preview_read_delay, 0.5);
+        assert_eq!(bad.preview_list_width_px, DEFAULT_PREVIEW_LIST_WIDTH_PX);
+    }
 
     #[::core::prelude::v1::test]
     fn parses_full_valid_config() {

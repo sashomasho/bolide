@@ -341,7 +341,7 @@ mod tests {
     fn icons_used_by_menus_and_cards_exist() {
         for name in [
             "funnel", "external-link", "copy", "lock", "lock-open", "triangle-alert", "shield",
-            "shield-check", "shield-alert", "shield-x",
+            "shield-check", "shield-alert", "shield-x", "app-window", "panel-right",
         ] {
             assert!(ALL_ICONS.iter().any(|n| n == name), "missing icon {name}");
         }

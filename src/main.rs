@@ -62,7 +62,7 @@ use keymap::{
     MenuDown, MenuSelect,
     MenuUp, NewSearchTab, NextTab, OpenSavedSearch, PrevTab, Quit, SaveCurrentSearch, SelectTab1, SelectTab2,
     SelectTab3, SelectTab4, SelectTab5, SelectTab6, SelectTab7, SelectTab8, SelectTab9, ToggleHelp,
-    ToggleSidebar, TogglePerf, UndoTag, ZoomIn, ZoomOut, ZoomReset,
+    ToggleSidebar, TogglePerf, TogglePreview, UndoTag, ZoomIn, ZoomOut, ZoomReset,
 };
 use mail::{ParsedEmail, load_email, sample_email};
 use menu::{MenuItem, MenuRequest, MenuRun};
@@ -678,11 +678,49 @@ struct TagWalk {
     sel: Option<usize>,
 }
 
+/// Wait after the list cursor stops before loading the preview, so holding
+/// `j` doesn't load every thread it passes.
+const PREVIEW_DEBOUNCE: Duration = Duration::from_millis(120);
+
+/// The preview pane beside a search tab's list (`[display] preview-pane`).
+#[derive(Default)]
+struct PreviewPane {
+    /// The thread the list cursor is on: loading, or shown.
+    wanted: Option<String>,
+    shown: Option<PreviewThread>,
+    /// Move focus into the preview once `wanted` shows (Enter came first).
+    focus_when_shown: bool,
+    load_task: Option<Task<()>>,
+    /// Marks the shown thread read after `preview-read-delay`.
+    read_task: Option<Task<()>>,
+}
+
+struct PreviewThread {
+    view: Entity<ThreadView>,
+    thread_id: String,
+    _sub: Subscription,
+}
+
+impl PreviewPane {
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.shown
+            .as_ref()
+            .is_some_and(|p| p.view.focus_handle(cx).contains_focused(window, cx))
+    }
+}
+
 enum TabKind {
     Search {
         view: Entity<ThreadListView>,
         query: String,
+        preview: PreviewPane,
         _sub: Subscription,
+        /// Follows the list cursor for the preview pane.
+        _observe: Subscription,
     },
     Thread {
         view: Entity<ThreadView>,
@@ -829,6 +867,9 @@ struct AppView {
     default_use_textview: bool,
     allow_remote_images: bool,
     sidebar_drag: Option<(Pixels, u32)>,
+    /// Dragging the divider between the thread list and the preview pane:
+    /// `(start x, start list width)`.
+    split_drag: Option<(Pixels, u32)>,
     last_db_rev: Option<DbRevision>,
     checking_db_rev: bool,
     config_stamp: Option<ConfigStamp>,
@@ -1002,6 +1043,7 @@ impl AppView {
             default_use_textview: default_mode == ViewMode::Textview,
             allow_remote_images,
             sidebar_drag: None,
+            split_drag: None,
             last_db_rev: None,
             checking_db_rev: false,
             config_stamp: initial_config_stamp,
@@ -1068,19 +1110,38 @@ impl AppView {
                 }
                 this.sidebar.update(cx, |s, cx| s.refresh_counts(cx));
                 for tab in &this.tabs {
-                    match &tab.kind {
-                        TabKind::Search { view, .. } => {
-                            view.update(cx, |list, cx| list.on_db_revision(rev.clone(), cx));
-                        }
-                        TabKind::Thread { view, .. } => {
-                            view.update(cx, |t, cx| t.on_db_revision(rev.clone(), cx));
-                        }
-                        TabKind::Compose { .. } => {}
+                    if let TabKind::Search { view, .. } = &tab.kind {
+                        view.update(cx, |list, cx| list.on_db_revision(rev.clone(), cx));
                     }
+                }
+                for view in this.thread_views() {
+                    view.update(cx, |t, cx| t.on_db_revision(rev.clone(), cx));
                 }
             });
         })
         .detach();
+    }
+
+    /// Every open thread view: thread tabs and the search tabs' previews.
+    fn thread_views(&self) -> Vec<Entity<ThreadView>> {
+        self.tabs
+            .iter()
+            .filter_map(|tab| match &tab.kind {
+                TabKind::Thread { view, .. } => Some(view.clone()),
+                TabKind::Search { preview, .. } => preview.shown.as_ref().map(|p| p.view.clone()),
+                TabKind::Compose { .. } => None,
+            })
+            .collect()
+    }
+
+    fn notify_lists_and_compose(&self, cx: &mut Context<Self>) {
+        for tab in &self.tabs {
+            match &tab.kind {
+                TabKind::Search { view, .. } => view.update(cx, |_, cx| cx.notify()),
+                TabKind::Compose { view, .. } => view.update(cx, |_, cx| cx.notify()),
+                TabKind::Thread { .. } => {}
+            }
+        }
     }
 
     fn focus_active_tab(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1139,8 +1200,12 @@ impl AppView {
             &view,
             window,
             move |this, _list, event: &ThreadListEvent, window, cx| match event {
-                ThreadListEvent::OpenThread { thread_id } => {
-                    this.open_thread_from_tab(tab_id, thread_id, window, cx);
+                ThreadListEvent::OpenThread { thread_id, in_tab } => {
+                    if *in_tab || !AppConfig::global(cx).preview_pane {
+                        this.open_thread_from_tab(tab_id, thread_id, window, cx);
+                    } else {
+                        this.enter_preview(tab_id, thread_id, window, cx);
+                    }
                 }
                 ThreadListEvent::QueryChanged { query } => {
                     if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) {
@@ -1214,13 +1279,19 @@ impl AppView {
             },
         );
 
+        let observe = cx.observe_in(&view, window, move |this, _list, window, cx| {
+            this.sync_preview(tab_id, window, cx);
+        });
+
         let focus_view = view.clone();
         self.tabs.push(WorkspaceTab {
             id: tab_id,
             kind: TabKind::Search {
                 view,
                 query,
+                preview: PreviewPane::default(),
                 _sub: sub,
+                _observe: observe,
             },
         });
         self.active_tab = self.tabs.len() - 1;
@@ -1528,17 +1599,15 @@ impl AppView {
         match result {
             Ok(batch) => {
                 // Propagate live tag updates to EVERY open search tab and matching thread tab.
+                let thread_views = self.thread_views();
                 for update in &batch.updates {
                     for tab in &self.tabs {
-                        match &tab.kind {
-                            TabKind::Search { view, .. } => {
-                                view.update(cx, |list, cx| list.apply_tag_update(update, cx));
-                            }
-                            TabKind::Thread { view, .. } => {
-                                view.update(cx, |t, cx| t.apply_tag_update(update, cx));
-                            }
-                            TabKind::Compose { .. } => {}
+                        if let TabKind::Search { view, .. } = &tab.kind {
+                            view.update(cx, |list, cx| list.apply_tag_update(update, cx));
                         }
+                    }
+                    for view in &thread_views {
+                        view.update(cx, |t, cx| t.apply_tag_update(update, cx));
                     }
                 }
                 self.sidebar.update(cx, |s, cx| s.refresh_counts(cx));
@@ -2043,16 +2112,40 @@ impl AppView {
         let subject = detail.subject.clone();
         let allow_remote = self.allow_remote_images;
         let use_tv = self.default_use_textview;
-        let view = cx.new(|cx| ThreadView::new(detail, allow_remote, use_tv, window, cx));
+        let view = cx.new(|cx| ThreadView::new(detail, allow_remote, use_tv, false, window, cx));
         view.update(cx, |v, _| v.load_ms = Some(load_ms));
         if had_unread {
             self.mark_thread_read_silently(thread_id.to_string(), cx);
         }
-        let sub = cx.subscribe_in(
-            &view,
+        let sub = self.subscribe_thread_view(&view, tab_id, false, window, cx);
+        Ok(TabKind::Thread {
+            view,
+            thread_id: thread_id.to_string(),
+            subject,
+            source_list,
+            _sub: sub,
+        })
+    }
+
+    /// Route a thread view's events. `tab_id` is its thread tab, or with
+    /// `preview` the search tab whose preview pane shows it.
+    fn subscribe_thread_view(
+        &mut self,
+        view: &Entity<ThreadView>,
+        tab_id: u64,
+        preview: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.subscribe_in(
+            view,
             window,
             move |this, _view, event: &ThreadViewEvent, window, cx| match event {
+                ThreadViewEvent::Close if preview => this.focus_preview_list(tab_id, window, cx),
                 ThreadViewEvent::Close => this.close_tab_by_id(tab_id, window, cx),
+                ThreadViewEvent::StepThread(delta) if preview => {
+                    this.step_preview(tab_id, *delta, cx);
+                }
                 ThreadViewEvent::StepThread(delta) => {
                     this.step_thread_in_tab(tab_id, *delta, window, cx);
                 }
@@ -2174,14 +2267,218 @@ impl AppView {
                     this.open_compose_tab(start.clone(), window, cx);
                 }
             },
-        );
-        Ok(TabKind::Thread {
-            view,
-            thread_id: thread_id.to_string(),
-            subject,
-            source_list,
-            _sub: sub,
+        )
+    }
+
+    fn preview_mut(&mut self, tab_id: u64) -> Option<(&Entity<ThreadListView>, &mut PreviewPane)> {
+        self.tabs.iter_mut().find(|t| t.id == tab_id).and_then(|t| match &mut t.kind {
+            TabKind::Search { view, preview, .. } => Some((&*view, preview)),
+            _ => None,
         })
+    }
+
+    /// Make a search tab's preview follow its list cursor (debounced).
+    fn sync_preview(&mut self, tab_id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if !AppConfig::global(cx).preview_pane {
+            return;
+        }
+        let Some((list, preview)) = self.preview_mut(tab_id) else {
+            return;
+        };
+        let selected = list.read(cx).selected_thread_id().map(str::to_string);
+        if preview.wanted == selected {
+            return;
+        }
+        preview.wanted = selected.clone();
+        preview.read_task = None;
+        preview.focus_when_shown = false;
+        let Some(thread_id) = selected else {
+            let had_focus = preview.has_focus(window, cx);
+            preview.clear();
+            if had_focus {
+                self.focus_preview_list(tab_id, window, cx);
+            }
+            cx.notify();
+            return;
+        };
+        if preview.shown.as_ref().is_some_and(|p| p.thread_id == thread_id) {
+            // Back on the thread already shown (e.g. `j` then `k`).
+            preview.load_task = None;
+            let unread = preview.shown.as_ref().is_some_and(|p| p.view.read(cx).has_unread());
+            self.schedule_preview_read(tab_id, thread_id, unread, cx);
+            return;
+        }
+        // The first thread shows at once; later ones wait for the cursor to settle.
+        let delay = if preview.shown.is_some() {
+            PREVIEW_DEBOUNCE
+        } else {
+            Duration::ZERO
+        };
+        preview.load_task = Some(cx.spawn_in(window, async move |this, cx| {
+            if !delay.is_zero() {
+                cx.background_executor().timer(delay).await;
+            }
+            let id = thread_id.clone();
+            let t0 = std::time::Instant::now();
+            let res = cx
+                .background_executor()
+                .spawn(async move { notmuch_db::load_thread_messages(&id) })
+                .await;
+            let load_ms = perf::ms_since(t0);
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.show_preview(tab_id, thread_id, res, load_ms, window, cx);
+            });
+        }));
+    }
+
+    fn show_preview(
+        &mut self,
+        tab_id: u64,
+        thread_id: String,
+        res: anyhow::Result<notmuch_db::ThreadDetail>,
+        load_ms: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((_, preview)) = self.preview_mut(tab_id) else {
+            return;
+        };
+        if preview.wanted.as_deref() != Some(thread_id.as_str()) {
+            return;
+        }
+        preview.load_task = None;
+        let detail = match res {
+            Ok(detail) => detail,
+            Err(err) => {
+                preview.shown = None;
+                self.show_toast(format!("Could not preview thread {thread_id}: {err:#}"), true, cx);
+                cx.notify();
+                return;
+            }
+        };
+        // Stepping with J/K inside the preview keeps focus there.
+        let take_focus = preview.has_focus(window, cx) || std::mem::take(&mut preview.focus_when_shown);
+        let unread = detail.messages.iter().any(|m| m.unread);
+        let (allow_remote, use_tv) = (self.allow_remote_images, self.default_use_textview);
+        let view = cx.new(|cx| ThreadView::new(detail, allow_remote, use_tv, true, window, cx));
+        view.update(cx, |v, _| v.load_ms = Some(load_ms));
+        let sub = self.subscribe_thread_view(&view, tab_id, true, window, cx);
+        if let Some((_, preview)) = self.preview_mut(tab_id) {
+            preview.shown = Some(PreviewThread {
+                view: view.clone(),
+                thread_id: thread_id.clone(),
+                _sub: sub,
+            });
+        }
+        if take_focus {
+            view.update(cx, |t, cx| t.focus_thread(window, cx));
+            if unread {
+                self.mark_thread_read_silently(thread_id, cx);
+            }
+        } else {
+            self.schedule_preview_read(tab_id, thread_id, unread, cx);
+        }
+        cx.notify();
+    }
+
+    /// Mark a previewed unread thread read once it has shown for
+    /// `preview-read-delay` seconds (never when negative).
+    fn schedule_preview_read(&mut self, tab_id: u64, thread_id: String, unread: bool, cx: &mut Context<Self>) {
+        let delay = AppConfig::global(cx).preview_read_delay;
+        let Some((_, preview)) = self.preview_mut(tab_id) else {
+            return;
+        };
+        preview.read_task = None;
+        if !unread || delay < 0.0 {
+            return;
+        }
+        preview.read_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs_f32(delay))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let still_shown = this.preview_mut(tab_id).is_some_and(|(_, p)| {
+                    p.shown.as_ref().is_some_and(|s| s.thread_id == thread_id)
+                        && p.wanted.as_deref() == Some(thread_id.as_str())
+                });
+                if still_shown {
+                    this.mark_thread_read_silently(thread_id, cx);
+                }
+            });
+        }));
+    }
+
+    /// Enter on a list row with the preview pane: move into the preview
+    /// (once it has loaded, if it is still loading).
+    fn enter_preview(&mut self, tab_id: u64, thread_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_preview(tab_id, window, cx);
+        let Some((_, preview)) = self.preview_mut(tab_id) else {
+            return;
+        };
+        match &preview.shown {
+            Some(shown) if shown.thread_id == thread_id => {
+                let view = shown.view.clone();
+                preview.read_task = None;
+                view.update(cx, |t, cx| t.focus_thread(window, cx));
+                if view.read(cx).has_unread() {
+                    self.mark_thread_read_silently(thread_id.to_string(), cx);
+                }
+            }
+            _ => preview.focus_when_shown = true,
+        }
+        cx.notify();
+    }
+
+    /// `q` / Esc in the preview: back to its list.
+    fn focus_preview_list(&mut self, tab_id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((list, _)) = self.preview_mut(tab_id) {
+            list.clone().update(cx, |l, cx| l.focus_list(window, cx));
+        }
+    }
+
+    /// `J` / `K` in the preview: move the list cursor; the preview follows.
+    fn step_preview(&mut self, tab_id: u64, delta: isize, cx: &mut Context<Self>) {
+        if let Some((list, _)) = self.preview_mut(tab_id) {
+            list.clone().update(cx, |l, cx| {
+                l.step_and_get_thread_id(delta, cx);
+            });
+        }
+    }
+
+    /// Show or drop every search tab's preview after `preview-pane` changed.
+    fn refresh_previews(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let on = AppConfig::global(cx).preview_pane;
+        let mut refocus = None;
+        let ids: Vec<u64> = self.tabs.iter().filter(|t| t.is_search()).map(|t| t.id).collect();
+        for id in ids {
+            if on {
+                self.sync_preview(id, window, cx);
+            } else if let Some((list, preview)) = self.preview_mut(id) {
+                if preview.has_focus(window, cx) {
+                    refocus = Some(list.clone());
+                }
+                preview.clear();
+            }
+            if let Some((list, _)) = self.preview_mut(id) {
+                list.update(cx, |_, cx| cx.notify());
+            }
+        }
+        if let Some(list) = refocus {
+            list.update(cx, |l, cx| l.focus_list(window, cx));
+        }
+        cx.notify();
+    }
+
+    fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let on = !AppConfig::global(cx).preview_pane;
+        cx.global_mut::<AppConfig>().preview_pane = on;
+        let path = AppConfig::global(cx).path.clone();
+        if let Err(err) = config::set_display_bool_on_disk(&path, "preview-pane", on) {
+            self.show_toast(format!("Could not save preview-pane: {err:#}"), true, cx);
+        } else {
+            self.config_stamp = config_file_stamp(&path);
+        }
+        self.refresh_previews(window, cx);
     }
 
     fn open_thread_from_tab(
@@ -2342,7 +2639,7 @@ impl AppView {
     /// display theme/font/zoom/html-zoom/row styling, tag colors & icons,
     /// saved searches, attachment/database settings, and `[keys.*]` bindings.
     fn reload_config_live(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (path, old_theme, old_font, old_zoom, old_html_zoom, old_keys) = {
+        let (path, old_theme, old_font, old_zoom, old_html_zoom, old_keys, old_preview) = {
             let old = AppConfig::global(cx);
             (
                 old.path.clone(),
@@ -2351,6 +2648,7 @@ impl AppView {
                 old.zoom,
                 old.html_zoom,
                 old.keys.clone(),
+                old.preview_pane,
             )
         };
 
@@ -2360,6 +2658,7 @@ impl AppView {
             reloaded.theme != old_theme || reloaded.font_family != old_font || keys_changed;
         let zoom_changed = reloaded.zoom != old_zoom;
         let html_zoom_changed = (reloaded.html_zoom - old_html_zoom).abs() > 0.001;
+        let preview_changed = reloaded.preview_pane != old_preview;
 
         self.default_use_textview = reloaded.body == BodyPref::Text;
         self.allow_remote_images = reloaded.allow_remote_images;
@@ -2389,18 +2688,16 @@ impl AppView {
         }
 
         self.sidebar.update(cx, |s, cx| s.reload_from_config(cx));
-        for tab in &self.tabs {
-            match &tab.kind {
-                TabKind::Search { view, .. } => view.update(cx, |_, cx| cx.notify()),
-                TabKind::Thread { view, .. } => {
-                    if zoom_changed || html_zoom_changed {
-                        view.update(cx, |t, cx| t.on_zoom_changed(cx));
-                    } else {
-                        view.update(cx, |_, cx| cx.notify());
-                    }
-                }
-                TabKind::Compose { view, .. } => view.update(cx, |_, cx| cx.notify()),
+        self.notify_lists_and_compose(cx);
+        for view in self.thread_views() {
+            if zoom_changed || html_zoom_changed {
+                view.update(cx, |t, cx| t.on_zoom_changed(cx));
+            } else {
+                view.update(cx, |_, cx| cx.notify());
             }
+        }
+        if preview_changed {
+            self.refresh_previews(window, cx);
         }
 
         if !errors.is_empty() {
@@ -2425,12 +2722,9 @@ impl AppView {
         let reloaded = load_config(Some(&path));
         cx.set_global(reloaded);
         self.sidebar.update(cx, |s, cx| s.reload_from_config(cx));
-        for tab in &self.tabs {
-            match &tab.kind {
-                TabKind::Search { view, .. } => view.update(cx, |_, cx| cx.notify()),
-                TabKind::Thread { view, .. } => view.update(cx, |_, cx| cx.notify()),
-                TabKind::Compose { view, .. } => view.update(cx, |_, cx| cx.notify()),
-            }
+        self.notify_lists_and_compose(cx);
+        for view in self.thread_views() {
+            view.update(cx, |_, cx| cx.notify());
         }
         cx.notify();
     }
@@ -2699,6 +2993,119 @@ impl AppView {
             self.sidebar.update(cx, |_, cx| cx.notify());
             cx.notify();
         }
+    }
+
+    fn start_or_reset_split_drag(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        if event.click_count >= 2 {
+            self.split_drag = None;
+            cx.global_mut::<AppConfig>().preview_list_width_px = config::DEFAULT_PREVIEW_LIST_WIDTH_PX;
+            self.persist_display_width("preview-list-width", config::DEFAULT_PREVIEW_LIST_WIDTH_PX, cx);
+            return;
+        }
+        let start_w = AppConfig::global(cx).preview_list_width_px;
+        self.split_drag = Some((event.position.x, start_w));
+        cx.notify();
+    }
+
+    fn update_split_drag(&mut self, event: &MouseMoveEvent, window: &Window, cx: &mut Context<Self>) {
+        let Some((start_x, start_w)) = self.split_drag else {
+            return;
+        };
+        if !event.dragging() {
+            self.finish_split_drag(cx);
+            return;
+        }
+        let rem_px: f32 = window.rem_size().into();
+        let scale = if rem_px > 0.0 { 16.0 / rem_px } else { 1.0 };
+        let dx_screen: f32 = (event.position.x - start_x).into();
+        let next_w = (start_w as i32 + (dx_screen * scale).round() as i32).clamp(280, 1200) as u32;
+        if AppConfig::global(cx).preview_list_width_px != next_w {
+            cx.global_mut::<AppConfig>().preview_list_width_px = next_w;
+            cx.notify();
+        }
+    }
+
+    fn finish_split_drag(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, start_w)) = self.split_drag.take() {
+            let final_w = AppConfig::global(cx).preview_list_width_px;
+            if final_w != start_w {
+                self.persist_display_width("preview-list-width", final_w, cx);
+            } else {
+                cx.notify();
+            }
+        }
+    }
+
+    /// A search tab's body beside its preview pane, split by a draggable divider.
+    fn render_split(
+        &self,
+        list: &Entity<ThreadListView>,
+        preview: &PreviewPane,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let list_w = rems(AppConfig::global(cx).preview_list_width_px as f32 / 16.0);
+        let dragging = self.split_drag.is_some();
+        let accent = theme.list_active_border;
+        let border = theme.border;
+        let muted = theme.muted_foreground;
+        let divider = div()
+            .id("preview-split-handle")
+            .group("preview-split-g")
+            .relative()
+            .w(px(1.0))
+            .h_full()
+            .flex_shrink_0()
+            .bg(if dragging { accent } else { border })
+            .child(
+                // A wider grab area than the 1px line.
+                div()
+                    .id("preview-split-grab")
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(-4.0))
+                    .w(px(9.0))
+                    .cursor_col_resize()
+                    .group_hover("preview-split-g", move |s| s.bg(accent.opacity(0.35)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.start_or_reset_split_drag(event, cx);
+                        }),
+                    ),
+            );
+        let pane: AnyElement = match &preview.shown {
+            Some(shown) => shown.view.clone().into_any_element(),
+            None => {
+                let msg = if preview.load_task.is_some() {
+                    "Loading thread…"
+                } else {
+                    "No thread selected"
+                };
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_sm()
+                    .text_color(muted)
+                    .child(msg)
+                    .into_any_element()
+            }
+        };
+        div()
+            .flex_1()
+            .min_h_0()
+            .size_full()
+            .flex()
+            .flex_row()
+            // Half the width at most, so a narrow window still has room to read.
+            .child(div().w(list_w).max_w(relative(0.5)).flex_shrink_0().h_full().child(list.clone()))
+            .child(divider)
+            .child(div().flex_1().min_w_0().h_full().child(pane))
+            .into_any_element()
     }
 
     fn finish_sidebar_drag(&mut self, cx: &mut Context<Self>) {
@@ -3867,14 +4274,9 @@ impl AppView {
             None => AppZoom::reset(window, cx),
         };
         if changed {
-            for tab in &self.tabs {
-                match &tab.kind {
-                    TabKind::Search { view, .. } => view.update(cx, |_, cx| cx.notify()),
-                    TabKind::Thread { view, .. } => {
-                        view.update(cx, |t, cx| t.on_zoom_changed(cx));
-                    }
-                    TabKind::Compose { view, .. } => view.update(cx, |_, cx| cx.notify()),
-                }
+            self.notify_lists_and_compose(cx);
+            for view in self.thread_views() {
+                view.update(cx, |t, cx| t.on_zoom_changed(cx));
             }
             cx.notify();
         }
@@ -6311,6 +6713,9 @@ impl Render for AppView {
         let danger = cx.theme().danger;
         let danger_fg = cx.theme().danger_foreground;
         let active_body: AnyElement = match self.tabs.get(self.active_tab).map(|t| &t.kind) {
+            Some(TabKind::Search { view, preview, .. }) if AppConfig::global(cx).preview_pane => {
+                self.render_split(view, preview, cx)
+            }
             Some(TabKind::Search { view, .. }) => {
                 div().flex_1().min_h_0().size_full().child(view.clone()).into_any_element()
             }
@@ -6378,19 +6783,30 @@ impl Render for AppView {
             .bg(bg)
             .text_color(fg)
             .when(sidebar_dragging, |el| el.cursor_col_resize())
+            .when(self.split_drag.is_some(), |el| el.cursor_col_resize())
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 this.update_sidebar_drag(event, window, cx);
+                this.update_split_drag(event, window, cx);
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.finish_sidebar_drag(cx)),
+                cx.listener(|this, _, _, cx| {
+                    this.finish_sidebar_drag(cx);
+                    this.finish_split_drag(cx);
+                }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.finish_sidebar_drag(cx)),
+                cx.listener(|this, _, _, cx| {
+                    this.finish_sidebar_drag(cx);
+                    this.finish_split_drag(cx);
+                }),
             )
             .on_action(cx.listener(|this, _: &FocusSidebar, window, cx| {
                 this.sidebar.update(cx, |s, cx| s.focus_sidebar(window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &TogglePreview, window, cx| {
+                this.toggle_preview(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
                 this.sidebar
