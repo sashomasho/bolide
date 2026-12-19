@@ -30,6 +30,7 @@ mod unicode_stress;
 mod wheel;
 mod thread_list;
 mod thread_view;
+mod toolbar;
 mod zoom;
 
 use attachments::{

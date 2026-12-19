@@ -13,6 +13,7 @@ use crate::dates;
 use crate::perf;
 use crate::wheel;
 use crate::menu::{self, MenuItem, MenuRequest, MenuRun};
+use crate::toolbar::{self, Tool, ToolbarColors};
 use crate::config::{
     AppConfig, DEFAULT_AUTHORS_WIDTH_PX, DEFAULT_DATE_WIDTH_PX, DatePosition, StatusIconsPosition,
 };
@@ -43,7 +44,9 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use jiff::ZonedDateTime;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -194,6 +197,8 @@ pub struct ThreadListView {
     address_sugg: Option<(String, Vec<String>)>,
     status: SearchStatus,
     active_drag: Option<ColumnDrag>,
+    /// Width of the query bar row at the last layout, to fit its buttons.
+    toolbar_width: Rc<Cell<Option<Pixels>>>,
 }
 
 /// Suggestions being walked, and what was typed before.
@@ -219,6 +224,12 @@ struct HistoryWalk {
     /// Caret (byte) in `typed`.
     caret: usize,
 }
+
+/// Narrowest the query field gets beside the buttons, in rems.
+const QUERY_MIN_REM: f32 = 6.0;
+/// While the query field is at least this wide beside all the buttons, it
+/// doesn't take the whole row on focus (in rems).
+const QUERY_ROOMY_REM: f32 = 24.0;
 
 /// Most suggestions the search bar shows at once.
 const QUERY_SUGGESTIONS: usize = 12;
@@ -306,6 +317,7 @@ impl ThreadListView {
             address_sugg: None,
             status: SearchStatus::Searching { first_ms: None },
             active_drag: None,
+            toolbar_width: Rc::default(),
         };
 
         view.start_search(initial_query, false, cx);
@@ -1299,10 +1311,7 @@ impl ThreadListView {
         let theme = cx.theme();
         let border = theme.border;
         let bg = theme.secondary;
-        let fg = theme.foreground;
         let muted_fg = theme.muted_foreground;
-        let hover_bg = theme.list_hover;
-        let active_bg = theme.list_active;
         let active_fg = theme.list_active_border;
 
         let primary = theme.primary;
@@ -1322,254 +1331,139 @@ impl ThreadListView {
         let is_unread = targets.iter().any(|r| r.unread);
         let is_flagged = targets.iter().any(|r| r.tags.iter().any(|t| t == "flagged"));
 
-        let tool_btn = |id: &'static str,
-                        icon: &'static str,
-                        tip: String,
-                        active: bool,
-                        enabled: bool| {
-            let icon_color = if active { active_fg } else { muted_fg };
-            div()
-                .id(id)
-                .w_7()
-                .h_7()
-                .rounded_md()
-                .flex()
-                .items_center()
-                .justify_center()
-                .flex_shrink_0()
-                .bg(if active {
-                    active_bg
-                } else {
-                    transparent_black()
-                })
-                .when(!enabled, |el| el.opacity(0.35))
-                .when(enabled, |el| {
-                    el.cursor_pointer()
-                        .hover(move |s| {
-                            s.bg(if active { active_bg } else { hover_bg })
-                                .text_color(if active { active_fg } else { fg })
-                        })
-                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                })
-                .child(lucide_icon(icon).size_4().text_color(icon_color))
+        let weak = cx.weak_entity();
+        // Runs `f` on this list (from a button, or the overflow menu).
+        let on = |f: fn(&mut Self, &mut Context<Self>)| {
+            let weak = weak.clone();
+            MenuRun::new(move |_, cx| {
+                let _ = weak.update(cx, |this, cx| f(this, cx));
+            })
         };
 
-        let sep = || div().w(px(1.0)).h_4().mx_1().bg(border).flex_shrink_0();
-
-        // Wraps (and drops below the query) when the list is narrow.
-        let toolbar = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .justify_end()
-            .items_center()
-            .gap_0p5()
-            .flex_shrink_0()
-            .max_w_full()
-            .ml_auto()
-            .when(mark_count > 0, |el| {
-                let clear_tip = format!(
-                    "Clear {mark_count} marked thread{} (Esc)",
-                    if mark_count == 1 { "" } else { "s" }
-                );
-                el.child(
-                    div()
-                        .id("tb-clear-marks")
-                        .h_6()
-                        .px_2()
-                        .rounded_full()
-                        .bg(primary)
-                        .text_color(primary_fg)
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_1()
-                        .cursor_pointer()
-                        .hover(move |s| s.opacity(0.85))
-                        .tooltip(move |window, cx| Tooltip::new(clear_tip.clone()).build(window, cx))
-                        .on_click(cx.listener(|this, _, _, cx| this.clear_marks(cx)))
-                        .child(format!("{mark_count}"))
-                        .child(lucide_icon("x").size_3().text_color(primary_fg)),
-                )
-                .child(sep())
-            })
-            .child(
-                tool_btn(
-                    "tb-archive",
-                    if in_inbox { "archive" } else { "inbox" },
-                    format!(
-                        "{}{target_suffix}",
-                        if in_inbox {
-                            "Archive (a)"
-                        } else {
-                            "Move to inbox (a)"
-                        }
-                    ),
-                    false,
-                    has_sel,
-                )
-                .when(has_sel, |el| {
-                    el.on_click(cx.listener(|this, _, _, cx| {
-                        this.toggle_tag_on_targets("inbox", "Moved to inbox", "Archived", true, cx);
-                    }))
-                }),
-            )
-            .child(
-                tool_btn(
-                    "tb-spam",
-                    "octagon-alert",
-                    format!(
-                        "{}{target_suffix}",
-                        if is_spam {
-                            "Not spam (S)"
-                        } else {
-                            "Mark spam (S)"
-                        }
-                    ),
-                    is_spam,
-                    has_sel,
-                )
-                .when(has_sel, |el| {
-                    el.on_click(cx.listener(|this, _, _, cx| {
-                        this.toggle_exclude_tag_on_targets(
-                            "spam",
-                            "Marked spam",
-                            "Removed spam",
-                            cx,
-                        );
-                    }))
-                }),
-            )
-            .child(
-                tool_btn(
-                    "tb-delete",
-                    "trash",
-                    format!(
-                        "{}{target_suffix}",
-                        if is_deleted {
-                            "Undelete (D)"
-                        } else {
-                            "Delete (D)"
-                        }
-                    ),
-                    is_deleted,
-                    has_sel,
-                )
-                .when(has_sel, |el| {
-                    el.on_click(cx.listener(|this, _, _, cx| {
-                        this.toggle_exclude_tag_on_targets(
-                            "deleted",
-                            "Marked deleted",
-                            "Undeleted",
-                            cx,
-                        );
-                    }))
-                }),
-            )
-            .child(sep())
-            .child(
-                tool_btn(
-                    "tb-unread",
-                    if is_unread { "mail-open" } else { "mail" },
-                    format!(
-                        "{}{target_suffix}",
-                        if is_unread {
-                            "Mark read (N)"
-                        } else {
-                            "Mark unread (N)"
-                        }
-                    ),
-                    is_unread,
-                    has_sel,
-                )
-                .when(has_sel, |el| {
-                    el.on_click(cx.listener(|this, _, _, cx| {
-                        this.toggle_tag_on_targets(
-                            "unread",
-                            "Marked unread",
-                            "Marked read",
-                            false,
-                            cx,
-                        );
-                    }))
-                }),
-            )
-            .child(
-                tool_btn(
-                    "tb-flag",
-                    "star",
-                    format!(
-                        "{}{target_suffix}",
-                        if is_flagged {
-                            "Unflag (*)"
-                        } else {
-                            "Flag (*)"
-                        }
-                    ),
-                    is_flagged,
-                    has_sel,
-                )
-                .when(has_sel, |el| {
-                    el.on_click(cx.listener(|this, _, _, cx| {
-                        this.toggle_tag_on_targets("flagged", "Flagged", "Unflagged", false, cx);
-                    }))
-                }),
-            )
-            .child(
-                tool_btn(
-                    "tb-tags",
-                    "tag",
-                    format!("Edit tags (l){target_suffix}"),
-                    false,
-                    has_sel,
-                )
-                .when(has_sel, |el| {
-                    el.on_click(cx.listener(|this, _, _, cx| {
-                        this.edit_tags_on_targets(cx);
-                    }))
-                }),
-            )
-            .child(sep())
-            .child(
-                tool_btn(
-                    "tb-refresh",
-                    "refresh-cw",
-                    "Refresh ($ / r)".to_string(),
-                    false,
-                    true,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.refresh(cx);
-                })),
-            )
-            .child(
-                tool_btn(
-                    "tb-undo",
-                    "undo-2",
-                    "Undo last tag change (u)".to_string(),
-                    false,
-                    true,
-                )
-                .on_click(|_, window, cx| {
-                    window.dispatch_action(Box::new(UndoTag), cx);
-                }),
-            )
-            .child(
-                tool_btn(
-                    "tb-save-search",
-                    "bookmark-plus",
-                    "Save current search (W)".to_string(),
-                    false,
-                    true,
-                )
-                .on_click(|_, window, cx| {
-                    window.dispatch_action(Box::new(SaveCurrentSearch), cx);
-                }),
+        let mark_pill = (mark_count > 0).then(|| {
+            let clear_tip = format!(
+                "Clear {mark_count} marked thread{} (Esc)",
+                if mark_count == 1 { "" } else { "s" }
             );
+            div()
+                .id("tb-clear-marks")
+                .h_6()
+                .px_2()
+                .flex_shrink_0()
+                .rounded_full()
+                .bg(primary)
+                .text_color(primary_fg)
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .cursor_pointer()
+                .hover(move |s| s.opacity(0.85))
+                .tooltip(move |window, cx| Tooltip::new(clear_tip.clone()).build(window, cx))
+                .on_click(cx.listener(|this, _, _, cx| this.clear_marks(cx)))
+                .child(format!("{mark_count}"))
+                .child(lucide_icon("x").size_3().text_color(primary_fg))
+        });
+
+        let tools = vec![
+            Tool::button(
+                "tb-archive",
+                if in_inbox { "archive" } else { "inbox" },
+                format!(
+                    "{}{target_suffix}",
+                    if in_inbox { "Archive (a)" } else { "Move to inbox (a)" }
+                ),
+                false,
+                has_sel,
+                on(|this, cx| this.toggle_tag_on_targets("inbox", "Moved to inbox", "Archived", true, cx)),
+            ),
+            Tool::button(
+                "tb-spam",
+                "octagon-alert",
+                format!(
+                    "{}{target_suffix}",
+                    if is_spam { "Not spam (S)" } else { "Mark spam (S)" }
+                ),
+                is_spam,
+                has_sel,
+                on(|this, cx| {
+                    this.toggle_exclude_tag_on_targets("spam", "Marked spam", "Removed spam", cx)
+                }),
+            ),
+            Tool::button(
+                "tb-delete",
+                "trash",
+                format!(
+                    "{}{target_suffix}",
+                    if is_deleted { "Undelete (D)" } else { "Delete (D)" }
+                ),
+                is_deleted,
+                has_sel,
+                on(|this, cx| {
+                    this.toggle_exclude_tag_on_targets("deleted", "Marked deleted", "Undeleted", cx)
+                }),
+            ),
+            Tool::Sep,
+            Tool::button(
+                "tb-unread",
+                if is_unread { "mail-open" } else { "mail" },
+                format!(
+                    "{}{target_suffix}",
+                    if is_unread { "Mark read (N)" } else { "Mark unread (N)" }
+                ),
+                is_unread,
+                has_sel,
+                on(|this, cx| {
+                    this.toggle_tag_on_targets("unread", "Marked unread", "Marked read", false, cx)
+                }),
+            ),
+            Tool::button(
+                "tb-flag",
+                "star",
+                format!(
+                    "{}{target_suffix}",
+                    if is_flagged { "Unflag (*)" } else { "Flag (*)" }
+                ),
+                is_flagged,
+                has_sel,
+                on(|this, cx| this.toggle_tag_on_targets("flagged", "Flagged", "Unflagged", false, cx)),
+            ),
+            Tool::button(
+                "tb-tags",
+                "tag",
+                format!("Edit tags (l){target_suffix}"),
+                false,
+                has_sel,
+                on(|this, cx| this.edit_tags_on_targets(cx)),
+            ),
+            Tool::Sep,
+            Tool::button("tb-refresh", "refresh-cw", "Refresh ($ / r)", false, true, on(|this, cx| this.refresh(cx))),
+            Tool::button(
+                "tb-undo",
+                "undo-2",
+                "Undo last tag change (u)",
+                false,
+                true,
+                MenuRun::new(|window, cx| window.dispatch_action(Box::new(UndoTag), cx)),
+            ),
+            Tool::button(
+                "tb-save-search",
+                "bookmark-plus",
+                "Save current search (W)",
+                false,
+                true,
+                MenuRun::new(|window, cx| window.dispatch_action(Box::new(SaveCurrentSearch), cx)),
+            ),
+        ];
 
         let input_focused = self.query_input.read(cx).focus_handle(cx).is_focused(window);
+        // Room in the row besides the query: padding, search icon, marks
+        // pill, and the gaps between.
+        let row_rem = toolbar::to_rems(self.toolbar_width.get(), window);
+        let fixed_rem = 1.5 + 1.0 + 0.5 + 0.5 + if mark_count > 0 { 3.0 + 0.5 } else { 0.0 };
+        let cramped = row_rem.is_some_and(|w| w - fixed_rem - toolbar::row_rem(&tools) < QUERY_ROOMY_REM);
         let suggest_strip = if input_focused {
             self.query_completion(cx).map(|(_, term, candidates)| {
                 const MAX_SHOWN: usize = QUERY_SUGGESTIONS;
@@ -1690,39 +1584,48 @@ impl ThreadListView {
             .border_b_1()
             .border_color(border)
             .child(
-                // The query keeps at least 14rem; the buttons wrap to a
-                // second line rather than squeezing it.
+                // The buttons keep their room and the query takes what is left
+                // (6rem at least; buttons that don't fit go into "⋯"). When
+                // that leaves it cramped, the query takes the whole row while
+                // it has focus. The row has one fixed height (the buttons'
+                // 1.75rem and its padding), so hiding them moves nothing below.
                 div()
+                    .relative()
                     .flex()
                     .flex_row()
-                    .flex_wrap()
                     .items_center()
-                    .gap_x_2()
-                    .gap_y_1()
+                    .gap_2()
                     .px_3()
-                    .py_1p5()
+                    .flex_shrink_0()
+                    .h(rems(1.75 + 2.0 * 0.375))
+                    .child(toolbar::width_probe(self.toolbar_width.clone(), cx.entity_id()))
+                    .child(
+                        lucide_icon("search")
+                            .size_4()
+                            .flex_shrink_0()
+                            .text_color(muted_fg),
+                    )
                     .child(
                         div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
                             .flex_1()
-                            .min_w(rems(14.0))
-                            .child(
-                                lucide_icon("search")
-                                    .size_4()
-                                    .flex_shrink_0()
-                                    .text_color(muted_fg),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(Input::new(&self.query_input).small().cleanable(true)),
-                            ),
+                            .min_w(rems(QUERY_MIN_REM))
+                            .child(Input::new(&self.query_input).small().cleanable(true)),
                     )
-                    .child(toolbar),
+                    .when(!input_focused || !cramped, |el| {
+                        let avail = row_rem.map(|w| w - fixed_rem - QUERY_MIN_REM);
+                        let (shown, overflow) = toolbar::split(tools, avail);
+                        let weak = cx.weak_entity();
+                        let open_menu: Rc<dyn Fn(MenuRequest, &mut Window, &mut App)> =
+                            Rc::new(move |req, _, cx| {
+                                let _ = weak.update(cx, |_, cx| cx.emit(ThreadListEvent::OpenContextMenu(req)));
+                            });
+                        el.when_some(mark_pill, |el, pill| el.child(pill)).child(toolbar::render(
+                            shown,
+                            overflow,
+                            ToolbarColors::from_theme(cx),
+                            open_menu,
+                        ))
+                    }),
             )
             .when_some(suggest_strip, |el, strip| el.child(strip))
     }

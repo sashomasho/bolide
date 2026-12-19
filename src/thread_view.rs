@@ -32,6 +32,7 @@ use crate::keymap::{
 };
 use crate::event_card::{self, CardActions, EventEntry};
 use crate::menu::{self, MenuItem, MenuRequest, MenuRun};
+use crate::toolbar::{self, Tool, ToolbarColors};
 use crate::wheel;
 use crate::crypto::{self, InlinePgp, SigLevel, Signatures, inline_pgp};
 use crate::filters::{self, FilteredPart};
@@ -325,7 +326,12 @@ pub struct ThreadView {
     /// Shown in the preview pane beside the list: no back button, and it
     /// leaves focus with the list when it opens.
     preview: bool,
+    /// Width of the header row at the last layout, to fit its buttons.
+    toolbar_width: Rc<Cell<Option<Pixels>>>,
 }
+
+/// Narrowest the subject gets beside the header buttons, in rems.
+const SUBJECT_MIN_REM: f32 = 8.0;
 
 impl EventEmitter<ThreadViewEvent> for ThreadView {}
 
@@ -418,6 +424,7 @@ impl ThreadView {
         Self {
             focus_handle,
             preview,
+            toolbar_width: Rc::default(),
             inner_focus: None,
             hovered_link: None,
             list_state,
@@ -2223,7 +2230,7 @@ impl ThreadView {
         self.toggle_panel_at(ix, false, cx);
     }
 
-    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let border = theme.border;
         let bg = theme.secondary;
@@ -2298,235 +2305,157 @@ impl ThreadView {
                 .child(lucide_icon(icon).size_4().text_color(icon_color))
         };
 
-        let sep = || div().w(px(1.0)).h_4().mx_1().bg(border).flex_shrink_0();
 
-        // Wraps (and drops below the subject) when the view is narrow.
-        let mut toolbar = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .justify_end()
-            .items_center()
-            .gap_0p5()
-            .flex_shrink_0()
-            .max_w_full()
-            .ml_auto()
-            .child(
-                tool_btn(
-                    "tv-archive",
-                    if in_inbox { "archive" } else { "inbox" },
-                    if in_inbox {
-                        "Archive thread (a)".to_string()
-                    } else {
-                        "Move thread to inbox (a)".to_string()
-                    },
-                    false,
-                    true,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.toggle_archive_thread(cx);
-                })),
-            )
-            .child(
-                tool_btn(
-                    "tv-spam",
-                    "octagon-alert",
-                    if is_spam {
-                        "Not spam (S)".to_string()
-                    } else {
-                        "Mark thread spam (S)".to_string()
-                    },
-                    is_spam,
-                    true,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.toggle_exclude_tag_thread(
-                        "spam",
-                        "Marked thread spam",
-                        "Removed spam",
-                        cx,
-                    );
-                })),
-            )
-            .child(
-                tool_btn(
-                    "tv-delete",
-                    "trash",
-                    if is_deleted {
-                        "Undelete thread (D)".to_string()
-                    } else {
-                        "Delete thread (D)".to_string()
-                    },
-                    is_deleted,
-                    true,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
+        let weak = cx.weak_entity();
+        // Runs `f` on this view (from a button, or the overflow menu).
+        let on = |f: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+            let weak = weak.clone();
+            MenuRun::new(move |window, cx| {
+                let _ = weak.update(cx, |this, cx| f(this, window, cx));
+            })
+        };
+
+        let mark_pill = (mark_count > 0).then(|| {
+            let clear_tip = format!(
+                "Clear {mark_count} marked message{} (Esc)",
+                if mark_count == 1 { "" } else { "s" }
+            );
+            div()
+                .id("tv-clear-marks")
+                .h_6()
+                .px_2()
+                .flex_shrink_0()
+                .rounded_full()
+                .bg(primary)
+                .text_color(primary_fg)
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .cursor_pointer()
+                .hover(move |s| s.opacity(0.85))
+                .tooltip(move |window, cx| Tooltip::new(clear_tip.clone()).build(window, cx))
+                .on_click(cx.listener(|this, _, _, cx| this.clear_marks(cx)))
+                .child(format!("{mark_count}"))
+                .child(lucide_icon("x").size_3().text_color(primary_fg))
+        });
+
+        let mut tools = vec![
+            Tool::button(
+                "tv-archive",
+                if in_inbox { "archive" } else { "inbox" },
+                if in_inbox { "Archive thread (a)" } else { "Move thread to inbox (a)" },
+                false,
+                true,
+                on(|this, _, cx| this.toggle_archive_thread(cx)),
+            ),
+            Tool::button(
+                "tv-spam",
+                "octagon-alert",
+                if is_spam { "Not spam (S)" } else { "Mark thread spam (S)" },
+                is_spam,
+                true,
+                on(|this, _, cx| {
+                    this.toggle_exclude_tag_thread("spam", "Marked thread spam", "Removed spam", cx)
+                }),
+            ),
+            Tool::button(
+                "tv-delete",
+                "trash",
+                if is_deleted { "Undelete thread (D)" } else { "Delete thread (D)" },
+                is_deleted,
+                true,
+                on(|this, _, cx| {
                     this.toggle_exclude_tag_thread(
                         "deleted",
                         "Marked thread deleted",
                         "Undeleted thread",
                         cx,
-                    );
-                })),
-            )
-            .child(sep())
-            .when(mark_count > 0, |el| {
-                let clear_tip = format!(
-                    "Clear {mark_count} marked message{} (Esc)",
-                    if mark_count == 1 { "" } else { "s" }
-                );
-                el.child(
-                    div()
-                        .id("tv-clear-marks")
-                        .h_6()
-                        .px_2()
-                        .mr_1()
-                        .rounded_full()
-                        .bg(primary)
-                        .text_color(primary_fg)
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_1()
-                        .cursor_pointer()
-                        .hover(move |s| s.opacity(0.85))
-                        .tooltip(move |window, cx| Tooltip::new(clear_tip.clone()).build(window, cx))
-                        .on_click(cx.listener(|this, _, _, cx| this.clear_marks(cx)))
-                        .child(format!("{mark_count}"))
-                        .child(lucide_icon("x").size_3().text_color(primary_fg)),
-                )
-            })
-            .child(
-                tool_btn(
-                    "tv-unread",
-                    if msg_unread { "mail-open" } else { "mail" },
-                    format!(
-                        "{}{msg_suffix}",
-                        if msg_unread {
-                            "Mark read (N)"
-                        } else {
-                            "Mark unread (N)"
-                        }
-                    ),
-                    msg_unread,
-                    has_msg,
-                )
-                .when(has_msg, |el| {
-                    el.on_click(cx.listener(|this, _, _, cx| {
-                        this.toggle_tag_on_target_messages(
-                            "unread",
-                            "Marked unread",
-                            "Marked read",
-                            cx,
-                        );
-                    }))
+                    )
                 }),
-            )
-            .child(
-                tool_btn(
-                    "tv-flag",
-                    "star",
-                    format!(
-                        "{}{msg_suffix}",
-                        if msg_flagged {
-                            "Unflag (*)"
-                        } else {
-                            "Flag (*)"
-                        }
-                    ),
-                    msg_flagged,
-                    has_msg,
-                )
-                .when(has_msg, |el| {
-                    el.on_click(cx.listener(|this, _, _, cx| {
-                        this.toggle_tag_on_target_messages("flagged", "Flagged", "Unflagged", cx);
-                    }))
-                }),
-            )
-            .child(
-                tool_btn(
-                    "tv-tags",
-                    "tag",
-                    format!("Edit tags (l){msg_suffix}"),
-                    false,
-                    has_msg,
-                )
-                .when(has_msg, |el| {
-                    el.on_click(cx.listener(|this, _, _, cx| {
-                        this.edit_tags_on_target_messages(cx);
-                    }))
-                }),
-            )
-            .child(sep());
+            ),
+            Tool::Sep,
+        ];
 
         let focused_is_draft = self
             .messages
             .get(self.focused_index)
             .is_some_and(|m| m.meta.tags.iter().any(|t| t == "draft"));
-
         if focused_is_draft {
-            toolbar = toolbar.child(
-                tool_btn(
-                    "tv-edit-draft",
-                    "file-pen-line",
-                    "Edit draft (e)".to_string(),
-                    false,
-                    has_msg,
-                )
-                .when(has_msg, |el| {
-                    el.on_click(cx.listener(|this, _, _, cx| {
-                        this.edit_focused_draft(cx);
-                    }))
-                }),
-            );
+            tools.push(Tool::button(
+                "tv-edit-draft",
+                "file-pen-line",
+                "Edit draft (e)",
+                false,
+                has_msg,
+                on(|this, _, cx| this.edit_focused_draft(cx)),
+            ));
         }
-
-        toolbar = toolbar
-            .child(
-                tool_btn(
-                    "tv-reply",
-                    "reply",
-                    "Reply (r)".to_string(),
-                    false,
-                    has_msg,
-                )
-                .when(has_msg, |el| {
-                    el.on_click(cx.listener(|this, _, _, cx| {
-                        this.reply_focused(false, cx);
-                    }))
+        // Replying comes before tagging, so it is the last to go into "⋯".
+        tools.extend([
+            Tool::button(
+                "tv-reply",
+                "reply",
+                "Reply (r)",
+                false,
+                has_msg,
+                on(|this, _, cx| this.reply_focused(false, cx)),
+            ),
+            Tool::button(
+                "tv-reply-all",
+                "reply-all",
+                "Reply all (R)",
+                false,
+                has_msg,
+                on(|this, _, cx| this.reply_focused(true, cx)),
+            ),
+            Tool::button(
+                "tv-forward",
+                "forward",
+                "Forward (f · Alt+f as attachment)",
+                false,
+                has_msg,
+                on(|this, _, cx| this.forward_focused(false, cx)),
+            ),
+            Tool::Sep,
+            Tool::button(
+                "tv-unread",
+                if msg_unread { "mail-open" } else { "mail" },
+                format!(
+                    "{}{msg_suffix}",
+                    if msg_unread { "Mark read (N)" } else { "Mark unread (N)" }
+                ),
+                msg_unread,
+                has_msg,
+                on(|this, _, cx| {
+                    this.toggle_tag_on_target_messages("unread", "Marked unread", "Marked read", cx)
                 }),
-            )
-            .child(
-                tool_btn(
-                    "tv-reply-all",
-                    "reply-all",
-                    "Reply all (R)".to_string(),
-                    false,
-                    has_msg,
-                )
-                .when(has_msg, |el| {
-                    el.on_click(cx.listener(|this, _, _, cx| {
-                        this.reply_focused(true, cx);
-                    }))
+            ),
+            Tool::button(
+                "tv-flag",
+                "star",
+                format!(
+                    "{}{msg_suffix}",
+                    if msg_flagged { "Unflag (*)" } else { "Flag (*)" }
+                ),
+                msg_flagged,
+                has_msg,
+                on(|this, _, cx| {
+                    this.toggle_tag_on_target_messages("flagged", "Flagged", "Unflagged", cx)
                 }),
-            )
-            .child(
-                tool_btn(
-                    "tv-forward",
-                    "forward",
-                    "Forward (f · Alt+f as attachment)".to_string(),
-                    false,
-                    has_msg,
-                )
-                .when(has_msg, |el| {
-                    el.on_click(cx.listener(|this, _, _, cx| {
-                        this.forward_focused(false, cx);
-                    }))
-                }),
-            )
-            .child(sep());
+            ),
+            Tool::button(
+                "tv-tags",
+                "tag",
+                format!("Edit tags (l){msg_suffix}"),
+                false,
+                has_msg,
+                on(|this, _, cx| this.edit_tags_on_target_messages(cx)),
+            ),
+            Tool::Sep,
+        ]);
 
         let focused_has_att = self.focused_has_attachments();
         let any_has_att = focused_has_att
@@ -2537,91 +2466,79 @@ impl ThreadView {
                     .is_some_and(|l| !l.attachments.is_empty())
                     || m.meta.tags.iter().any(|t| t == "attachment")
             });
-
         if any_has_att {
-            toolbar = toolbar.child(
-                tool_btn(
-                    "tv-attachments",
-                    "paperclip",
-                    "Attachments (A)".to_string(),
-                    false,
-                    focused_has_att,
-                )
-                .when(focused_has_att, |el| {
-                    el.on_click(cx.listener(|this, _, _, cx| {
-                        this.open_attachments_modal(cx);
-                    }))
-                }),
-            );
+            tools.push(Tool::button(
+                "tv-attachments",
+                "paperclip",
+                "Attachments (A)",
+                false,
+                focused_has_att,
+                on(|this, _, cx| this.open_attachments_modal(cx)),
+            ));
         }
-
         if has_any_html {
-            toolbar = toolbar.child(
-                tool_btn(
-                    "tv-remote-images",
-                    "image",
-                    if self.allow_remote_images {
-                        "Remote images: On (i)".to_string()
-                    } else {
-                        "Load remote images (i)".to_string()
-                    },
-                    self.allow_remote_images,
-                    true,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.toggle_remote_images(cx);
-                })),
-            );
-        }
-
-        toolbar = toolbar.child(
-            tool_btn(
-                "tv-find",
-                "search",
-                "Find in thread (/ or Ctrl+f)".to_string(),
-                find_active,
+            tools.push(Tool::button(
+                "tv-remote-images",
+                "image",
+                if self.allow_remote_images {
+                    "Remote images: On (i)"
+                } else {
+                    "Load remote images (i)"
+                },
+                self.allow_remote_images,
                 true,
-            )
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.open_find(window, cx);
-            })),
-        );
-
-        if total > 1 {
-            toolbar = toolbar.child(
-                tool_btn(
-                    "tv-expand-all",
-                    if all_expanded {
-                        "chevrons-down-up"
-                    } else {
-                        "chevrons-up-down"
-                    },
-                    if all_expanded {
-                        "Collapse all messages (O)".to_string()
-                    } else {
-                        "Expand all messages (O)".to_string()
-                    },
-                    false,
-                    true,
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.toggle_expand_all(window, cx);
-                })),
-            );
+                on(|this, _, cx| this.toggle_remote_images(cx)),
+            ));
         }
-
-        toolbar = toolbar.child(
-            tool_btn(
-                "tv-undo",
-                "undo-2",
-                "Undo last tag change (u)".to_string(),
+        tools.push(Tool::button(
+            "tv-find",
+            "search",
+            "Find in thread (/ or Ctrl+f)",
+            find_active,
+            true,
+            on(|this, window, cx| this.open_find(window, cx)),
+        ));
+        if total > 1 {
+            tools.push(Tool::button(
+                "tv-expand-all",
+                if all_expanded { "chevrons-down-up" } else { "chevrons-up-down" },
+                if all_expanded {
+                    "Collapse all messages (O)"
+                } else {
+                    "Expand all messages (O)"
+                },
                 false,
                 true,
-            )
-            .on_click(|_, window, cx| {
-                window.dispatch_action(Box::new(UndoTag), cx);
-            }),
-        );
+                on(|this, window, cx| this.toggle_expand_all(window, cx)),
+            ));
+        }
+        tools.push(Tool::button(
+            "tv-undo",
+            "undo-2",
+            "Undo last tag change (u)",
+            false,
+            true,
+            MenuRun::new(|window, cx| window.dispatch_action(Box::new(UndoTag), cx)),
+        ));
+
+        // Room left for the buttons: the row less its padding, the nav
+        // buttons, the subject's least width, the position badge, the marks
+        // pill, and the gaps between them.
+        let nav_buttons = if self.preview { 2.0 } else { 3.0 };
+        let fixed_rem = 1.5
+            + nav_buttons * 1.75
+            + (nav_buttons - 1.0) * 0.125
+            + SUBJECT_MIN_REM
+            + if total > 0 { 2.5 + 0.625 } else { 0.0 }
+            + if mark_count > 0 { 3.5 } else { 0.0 }
+            + 2.0 * 0.75;
+        let avail = toolbar::to_rems(self.toolbar_width.get(), window).map(|w| w - fixed_rem);
+        let (shown, overflow) = toolbar::split(tools, avail);
+        let weak = cx.weak_entity();
+        let open_menu: Rc<dyn Fn(MenuRequest, &mut Window, &mut App)> = Rc::new(move |req, _, cx| {
+            let _ = weak.update(cx, |_, cx| cx.emit(ThreadViewEvent::OpenContextMenu(req)));
+        });
+        let toolbar = toolbar::render(shown, overflow, ToolbarColors::from_theme(cx), open_menu);
 
         let nav_group = div()
             .flex()
@@ -2694,20 +2611,20 @@ impl ThreadView {
             None
         };
 
-        // The subject keeps at least 10rem; the toolbar wraps to a second
-        // line rather than squeezing it out.
+        // One row: the subject keeps `SUBJECT_MIN_REM`, and the buttons that
+        // don't fit beside it go into "⋯".
         div()
+            .relative()
             .flex()
             .flex_row()
-            .flex_wrap()
             .items_center()
-            .gap_x_3()
-            .gap_y_1()
+            .gap_3()
             .px_3()
             .py_1p5()
             .bg(bg)
             .border_b_1()
             .border_color(border)
+            .child(toolbar::width_probe(self.toolbar_width.clone(), cx.entity_id()))
             .child(nav_group)
             .child(
                 div()
@@ -2715,7 +2632,7 @@ impl ThreadView {
                     .flex_row()
                     .items_center()
                     .gap_2p5()
-                    .min_w(rems(10.0))
+                    .min_w(rems(SUBJECT_MIN_REM))
                     .flex_1()
                     .child(
                         div()
@@ -2727,6 +2644,7 @@ impl ThreadView {
                     )
                     .when_some(pos_badge, |el, badge| el.child(badge)),
             )
+            .when_some(mark_pill, |el, pill| el.child(pill))
             .child(toolbar)
     }
 
@@ -4597,7 +4515,7 @@ impl Render for ThreadView {
             .size_full()
             .bg(bg)
             .text_color(fg)
-            .child(self.render_header(cx))
+            .child(self.render_header(window, cx))
             .when(self.find_open || !self.find_query.is_empty(), |el| {
                 el.child(self.render_find_bar(cx))
             })
