@@ -2296,7 +2296,7 @@ impl ThreadListView {
                     .items_center()
                     .gap_3()
                     .flex_shrink_0()
-                    .when(self.window_status, |el| el.children(perf::meter_element(cx)).child(theme_button))
+                    .when(self.window_status, |el| el.children(perf::meter_element(cx)))
                     .when(self.window_status && zoom_pct != 100, |el| {
                         el.child(
                             div()
@@ -2311,7 +2311,9 @@ impl ThreadListView {
                                 })
                                 .child(format!("{zoom_pct}%")),
                         )
-                    }),
+                    })
+                    // Last, so it stays put when the zoom badge comes and goes.
+                    .when(self.window_status, |el| el.child(theme_button)),
             )
     }
 }

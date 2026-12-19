@@ -4319,7 +4319,6 @@ impl ThreadView {
                     .gap_3()
                     .flex_shrink_0()
                     .children(perf::meter_element(cx))
-                    .child(theme_button)
                     .when(zoom_pct != 100, |el| {
                         el.child(
                             div()
@@ -4334,7 +4333,9 @@ impl ThreadView {
                                 })
                                 .child(format!("{zoom_pct}%")),
                         )
-                    }),
+                    })
+                    // Last, so it stays put when the zoom badge comes and goes.
+                    .child(theme_button),
             )
     }
 }
