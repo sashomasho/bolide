@@ -7088,63 +7088,63 @@ fn apply_soft_dark_palette(theme: &mut Theme) {
     let hex = |rgb: u32| -> Hsla { rgba((rgb << 8) | 0xff).into() };
     let c = &mut theme.colors;
 
-    // Surfaces (soft charcoal, no pure black)
-    c.background = hex(0x1e2026);
-    c.list = hex(0x1e2026);
-    c.list_even = hex(0x21242b);
-    c.list_head = hex(0x23262e);
-    c.list_hover = hex(0x292d37);
-    c.list_active = hex(0x2b3850);
-    c.list_active_border = hex(0x6b92d6);
-    c.secondary = hex(0x252830);
-    c.secondary_hover = hex(0x2d313b);
-    c.secondary_active = hex(0x22252d);
-    c.muted = hex(0x2b2f3a);
-    c.accent = hex(0x2d3240);
-    c.popover = hex(0x252830);
-    c.sidebar = hex(0x1b1d23);
-    c.sidebar_accent = hex(0x292d37);
+    // Surfaces (neutral charcoal greys, no pure black, no blue tint)
+    c.background = hex(0x202020);
+    c.list = hex(0x202020);
+    c.list_even = hex(0x242424);
+    c.list_head = hex(0x262626);
+    c.list_hover = hex(0x2d2d2d);
+    c.list_active = hex(0x34363a);
+    c.list_active_border = hex(0xa9adb3);
+    c.secondary = hex(0x282828);
+    c.secondary_hover = hex(0x313131);
+    c.secondary_active = hex(0x252525);
+    c.muted = hex(0x2f2f2f);
+    c.accent = hex(0x323232);
+    c.popover = hex(0x282828);
+    c.sidebar = hex(0x1d1d1d);
+    c.sidebar_accent = hex(0x2d2d2d);
 
     // Borders & inputs
-    c.border = hex(0x323642);
-    c.input = hex(0x373c4a);
-    c.ring = hex(0x6b92d6);
+    c.border = hex(0x363636);
+    c.input = hex(0x3c3c3c);
+    c.ring = hex(0xa9adb3);
 
-    // Text (soft off-white & muted slate, no harsh pure white)
-    c.foreground = hex(0xcfd4de);
-    c.secondary_foreground = hex(0xc5cbd6);
-    c.accent_foreground = hex(0xcfd4de);
-    c.popover_foreground = hex(0xcfd4de);
-    c.sidebar_foreground = hex(0xc5cbd6);
-    c.sidebar_accent_foreground = hex(0xcfd4de);
-    c.muted_foreground = hex(0x8c93a3);
-    c.caret = hex(0xcfd4de);
+    // Text (soft off-white & mid grey, no harsh pure white)
+    c.foreground = hex(0xd4d4d4);
+    c.secondary_foreground = hex(0xcbcbcb);
+    c.accent_foreground = hex(0xd4d4d4);
+    c.popover_foreground = hex(0xd4d4d4);
+    c.sidebar_foreground = hex(0xcbcbcb);
+    c.sidebar_accent_foreground = hex(0xd4d4d4);
+    c.muted_foreground = hex(0x939393);
+    c.caret = hex(0xd4d4d4);
 
-    // Buttons & primary accent (calm slate-blue instead of bright white)
-    c.primary = hex(0x4b6fa8);
-    c.primary_hover = hex(0x587db8);
-    c.primary_active = hex(0x3f6196);
-    c.primary_foreground = hex(0xe4e9f2);
-    c.button = hex(0x2a2e38);
-    c.button_hover = hex(0x333845);
-    c.button_active = hex(0x242830);
-    c.button_foreground = hex(0xcfd4de);
-    c.button_primary = hex(0x4b6fa8);
-    c.button_primary_hover = hex(0x587db8);
-    c.button_primary_active = hex(0x3f6196);
-    c.button_primary_foreground = hex(0xe4e9f2);
-    c.button_secondary = hex(0x2a2e38);
-    c.button_secondary_hover = hex(0x333845);
-    c.button_secondary_active = hex(0x242830);
-    c.button_secondary_foreground = hex(0xcfd4de);
+    // Buttons & primary accent (quiet grey; links keep the only blue)
+    c.primary = hex(0x5a5d63);
+    c.primary_hover = hex(0x66696f);
+    c.primary_active = hex(0x4e5156);
+    c.primary_foreground = hex(0xf0f0f0);
+    c.button = hex(0x2e2e2e);
+    c.button_hover = hex(0x383838);
+    c.button_active = hex(0x282828);
+    c.button_foreground = hex(0xd4d4d4);
+    c.button_primary = hex(0x5a5d63);
+    c.button_primary_hover = hex(0x66696f);
+    c.button_primary_active = hex(0x4e5156);
+    c.button_primary_foreground = hex(0xf0f0f0);
+    c.button_secondary = hex(0x2e2e2e);
+    c.button_secondary_hover = hex(0x383838);
+    c.button_secondary_active = hex(0x282828);
+    c.button_secondary_foreground = hex(0xd4d4d4);
 
     // Links, selection & scrollbars
     c.link = hex(0x7aa2e8);
     c.link_hover = hex(0x93b6f0);
     c.link_active = hex(0x648fd9);
-    c.selection = rgba(0x3b599877).into();
-    c.scrollbar_thumb = hex(0x3f4554);
-    c.scrollbar_thumb_hover = hex(0x555d70);
+    c.selection = rgba(0x8a8d9455).into();
+    c.scrollbar_thumb = hex(0x454545);
+    c.scrollbar_thumb_hover = hex(0x5d5d5d);
 }
 
 /// Apply theme mode (`[display] theme`), optional UI font override (or static
