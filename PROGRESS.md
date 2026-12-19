@@ -1,4 +1,4 @@
-# Progress — `gpui-mail-viewer`
+# Progress — `bolide`
 
 Last updated: 2026-12-11
 
@@ -8,7 +8,7 @@ Build a pure-Rust, native-Wayland **notmuch** email client (Astroid-inspired) us
 ## Completed & Verified
 
 ### Architecture & Tooling
-- **Pure Rust + Native Wayland**: Zero GTK, WebKitGTK, GLib, libsoup, or X11/XWayland dependencies (`ldd target/release/gpui-mail-viewer` links only `libxkbcommon`, `libfontconfig`, `libfreetype`, `libnotmuch`, compression/PNG libs, `libc`, plus runtime-loaded Vulkan/Wayland).
+- **Pure Rust + Native Wayland**: Zero GTK, WebKitGTK, GLib, libsoup, or X11/XWayland dependencies (`ldd target/release/bolide` links only `libxkbcommon`, `libfontconfig`, `libfreetype`, `libnotmuch`, compression/PNG libs, `libc`, plus runtime-loaded Vulkan/Wayland).
 - **NixOS shell (`shell.nix`) & `.justfile`**:
   - Minimal `shell.nix` (`vulkan-loader`, `wayland`, `libxkbcommon`, `fontconfig`, `freetype`, `notmuch`, `openssl`, `cacert`).
   - `.justfile` auto-detects `IN_NIX_SHELL` and supports `just build`, `just dev`, `just release`, `just run`, `just run-release`, `just test`, `just test-release`, `just check`, `just sample`.

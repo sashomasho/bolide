@@ -135,11 +135,11 @@ fn expand_home(path: &str, home: &Path) -> PathBuf {
 
 fn temp_base() -> PathBuf {
     match std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
-        Some(r) => PathBuf::from(r).join("gpui-mail").join("attachments"),
+        Some(r) => PathBuf::from(r).join("bolide").join("attachments"),
         None => {
             let user = std::env::var("USER").unwrap_or_else(|_| "user".into());
             std::env::temp_dir()
-                .join(format!("gpui-mail-{user}"))
+                .join(format!("bolide-{user}"))
                 .join("attachments")
         }
     }
@@ -650,7 +650,7 @@ mod tests {
     #[::core::prelude::v1::test]
     fn unique_writes_never_overwrite() {
         let dir = std::env::temp_dir().join(format!(
-            "gpui-mail-attach-test-{}",
+            "bolide-attach-test-{}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&dir);

@@ -2,7 +2,7 @@
 //! `$EDITOR` in a terminal).
 //!
 //! Writes the message body to a private `0600` file inside a `0700` temp
-//! directory (`$XDG_RUNTIME_DIR/gpui-mail/compose`), spawns the editor, waits
+//! directory (`$XDG_RUNTIME_DIR/bolide/compose`), spawns the editor, waits
 //! for it to exit, reads back the updated body, and removes the temp file.
 
 use std::fs::{self, OpenOptions};
@@ -52,9 +52,9 @@ impl Drop for TempGuard<'_> {
 
 fn temp_dir() -> Result<PathBuf, String> {
     let base = match std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
-        Some(r) => PathBuf::from(r).join("gpui-mail").join("compose"),
+        Some(r) => PathBuf::from(r).join("bolide").join("compose"),
         None => std::env::temp_dir()
-            .join(format!("gpui-mail-{}", std::process::id()))
+            .join(format!("bolide-{}", std::process::id()))
             .join("compose"),
     };
     let mut b = fs::DirBuilder::new();
@@ -92,7 +92,7 @@ fn build_command(configured: Option<&str>, path: &Path) -> Result<Command, Strin
     if let Some(raw) = configured.map(str::trim).filter(|s| !s.is_empty()) {
         let script = expand_command(raw);
         let mut c = Command::new("sh");
-        c.args(["-c", &script, "gpui-mail-editor"]).arg(path);
+        c.args(["-c", &script, "bolide-editor"]).arg(path);
         return Ok(c);
     }
 
@@ -110,7 +110,7 @@ fn build_command(configured: Option<&str>, path: &Path) -> Result<Command, Strin
     let mut c = Command::new(term);
     c.args(term_args);
     // Run the editor through sh so `$EDITOR` with flags (e.g. "nvim -c 'set ft=mail'") works.
-    c.args(["sh", "-c", &format!("{editor} \"$1\""), "gpui-mail-editor"])
+    c.args(["sh", "-c", &format!("{editor} \"$1\""), "bolide-editor"])
         .arg(path);
     Ok(c)
 }

@@ -700,7 +700,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn user_theme_from_a_base16_scheme() {
-        let dir = std::env::temp_dir().join(format!("gpui-mail-base16-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("bolide-base16-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let slots: String = (0..16)
             .map(|i| format!("  base0{i:X}: \"#{:06x}\"\n", 0x101010 * i as u32))

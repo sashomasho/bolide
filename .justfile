@@ -1,8 +1,8 @@
 set positional-arguments
 
 # Runs through shell.nix unless already inside a Nix shell (nix-shell / direnv).
-dev_bin := "target/debug/gpui-mail-viewer"
-rel_bin := "target/release/gpui-mail-viewer"
+dev_bin := "target/debug/bolide"
+rel_bin := "target/release/bolide"
 
 # List recipes
 default:
@@ -12,7 +12,7 @@ default:
 build:
     @just _exec cargo build
 
-# Build stripped release binary -> target/release/gpui-mail-viewer
+# Build stripped release binary -> target/release/bolide
 release:
     @just _exec cargo build --release
 

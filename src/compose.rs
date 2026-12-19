@@ -1045,7 +1045,7 @@ fn build(
         .subject(d.subject.trim())
         .message_id(Some(id.to_string()))
         .date(date)
-        .user_agent("gpui-mail".into());
+        .user_agent("bolide".into());
     for m in list("To", &d.to)? {
         b = b.to(m);
     }

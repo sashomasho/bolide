@@ -87,11 +87,11 @@ actions!(mail_viewer, [BackToList]);
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "gpui-mail-viewer",
+    name = "bolide",
     about = "Native-Wayland notmuch email client (Astroid-inspired)"
 )]
 struct Cli {
-    /// Path to a TOML config file (default: $XDG_CONFIG_HOME/gpui-mail/config.toml)
+    /// Path to a TOML config file (default: $XDG_CONFIG_HOME/bolide/config.toml)
     #[arg(long, value_name = "PATH")]
     config: Option<PathBuf>,
 
@@ -7218,8 +7218,8 @@ fn main() {
     };
 
     let window_title = match &single_email {
-        Some(email) => format!("GPUI Mail — {}", email.subject),
-        None => format!("GPUI Notmuch — {initial_query}"),
+        Some(email) => format!("Bolide — {}", email.subject),
+        None => format!("Bolide — {initial_query}"),
     };
 
     gpui_kit::application()
@@ -7246,6 +7246,7 @@ fn main() {
                     title: Some(window_title.into()),
                     ..Default::default()
                 }),
+                app_id: Some(config::APP_DIR.to_string()),
                 ..Default::default()
             };
 

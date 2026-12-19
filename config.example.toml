@@ -1,6 +1,6 @@
-# gpui-mail configuration.
+# Bolide configuration.
 #
-# Copy to ~/.config/gpui-mail/config.toml (or $XDG_CONFIG_HOME/gpui-mail/config.toml),
+# Copy to ~/.config/bolide/config.toml (or $XDG_CONFIG_HOME/bolide/config.toml),
 # or pass a custom path with `--config /path/to/config.toml`.
 # Missing file means built-in defaults. Invalid individual entries produce a
 # warning toast on startup while all valid settings still apply.
@@ -224,7 +224,7 @@ status-icons = ["inbox", "replied|passed", "attachment", "encrypted|signed", "fl
 # accent = "#a6e3a1"
 #
 # [themes.gruvbox-16]
-# base16 = "~/.config/gpui-mail/gruvbox-dark-medium.yaml"
+# base16 = "~/.config/bolide/gruvbox-dark-medium.yaml"
 # accent = "base0A"   # yellow instead of the scheme's blue
 
 # Icons for tags (Lucide icon names or Material Symbols aliases), used by
@@ -389,7 +389,7 @@ status-icons = ["inbox", "replied|passed", "attachment", "encrypted|signed", "fl
 # (like mailcap's copiousoutput), for parts the app does not show itself. A
 # part matches by type ("type/subtype" or "type/*"; one or a list) or by file
 # name glob. Its content goes to the command's stdin (`sh -c`; text as UTF-8),
-# with GPUI_MAIL_MIME and GPUI_MAIL_FILENAME set; stdout is shown as
+# with BOLIDE_MIME and BOLIDE_FILENAME set; stdout is shown as
 # selectable text (the first 1 MiB). A filter running over 10 s is stopped.
 # The same content in a message twice shows once. Calendar invites show as a
 # built-in card; a filter matching them is used instead.

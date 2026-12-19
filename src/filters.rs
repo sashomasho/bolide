@@ -6,11 +6,11 @@
 //! [[part-filter]]
 //! mime = "text/calendar"            # or a list; "text/*" matches a whole type
 //! name = "*.ics"                    # file name globs (optional; either may match)
-//! command = "~/.config/gpui-mail/filters/ics.py"
+//! command = "~/.config/bolide/filters/ics.py"
 //! ```
 //!
 //! The part's decoded content goes to the command's stdin (`sh -c`; text
-//! parts as UTF-8), with `GPUI_MAIL_MIME` and `GPUI_MAIL_FILENAME` set; its
+//! parts as UTF-8), with `BOLIDE_MIME` and `BOLIDE_FILENAME` set; its
 //! stdout is shown as plain text. A part that is in the message more than
 //! once (Google sends an invite as the alternative and as `invite.ics`) shows
 //! once. A calendar part a filter matches shows the filter's output instead
@@ -226,8 +226,8 @@ fn matching<'f>(msg: &Message, filters: &'f [PartFilter]) -> Vec<Matched<'f>> {
 fn run(command: &str, input: &[u8], mime: &str, name: Option<&str>) -> Result<String, String> {
     let mut child = Command::new("sh")
         .args(["-c", command])
-        .env("GPUI_MAIL_MIME", mime)
-        .env("GPUI_MAIL_FILENAME", name.unwrap_or(""))
+        .env("BOLIDE_MIME", mime)
+        .env("BOLIDE_FILENAME", name.unwrap_or(""))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -442,7 +442,7 @@ QkVHSU46VkNBTEVOREFSClNVTU1BUlk6w5xuZGVyCkVORDpWQ0FMRU5EQVIK\r\n\
     #[::core::prelude::v1::test]
     fn runs_the_command_on_the_part() {
         let out = run(
-            "tr a-z A-Z; printf ' %s %s' \"$GPUI_MAIL_MIME\" \"$GPUI_MAIL_FILENAME\"",
+            "tr a-z A-Z; printf ' %s %s' \"$BOLIDE_MIME\" \"$BOLIDE_FILENAME\"",
             b"hello\n",
             "text/x",
             Some("f.txt"),

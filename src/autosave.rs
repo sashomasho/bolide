@@ -1,7 +1,7 @@
 //! Crash and sudden-quit recovery for compose tabs.
 //!
-//! Unsent edits are written locally to `$XDG_STATE_HOME/gpui-mail/autosave`
-//! (default `~/.local/state/gpui-mail/autosave`, mode `0700`, files `0600`)
+//! Unsent edits are written locally to `$XDG_STATE_HOME/bolide/autosave`
+//! (default `~/.local/state/bolide/autosave`, mode `0700`, files `0600`)
 //! using atomic write-and-rename so a crash mid-write keeps the previous copy.
 //! Nothing touches the mail server or notmuch database.
 //!
@@ -50,7 +50,7 @@ fn dir() -> PathBuf {
             let home = std::env::var_os("HOME").unwrap_or_default();
             PathBuf::from(home).join(".local").join("state")
         });
-    base.join("gpui-mail").join("autosave")
+    base.join(crate::config::APP_DIR).join("autosave")
 }
 
 /// Keys must contain only ASCII alphanumerics and `-` so they stay inside the autosave dir.
@@ -157,7 +157,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn autosave_keys_stay_inside_folder() {
-        let base = PathBuf::from("/tmp/gpui-mail-autosave-key-test");
+        let base = PathBuf::from("/tmp/bolide-autosave-key-test");
         assert!(path_in(&base, "1732630000000-123-0").is_ok());
         for bad in ["", "../x", "a/b", "a.json", ".", "x y"] {
             assert!(path_in(&base, bad).is_err(), "{bad:?}");
@@ -166,7 +166,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn autosave_write_list_remove_roundtrip() {
-        let base = std::env::temp_dir().join(format!("gpui-mail-autosave-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("bolide-autosave-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
 
         let rec = AutosaveRecord {

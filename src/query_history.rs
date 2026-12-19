@@ -1,7 +1,7 @@
 //! Queries typed into the search bar, for walking back through them.
 //!
-//! Kept in `$XDG_STATE_HOME/gpui-mail/query-history` (default
-//! `~/.local/state/gpui-mail/query-history`): one query per line, oldest
+//! Kept in `$XDG_STATE_HOME/bolide/query-history` (default
+//! `~/.local/state/bolide/query-history`): one query per line, oldest
 //! first, at most [`MAX`]. Each save re-reads the file, so several windows add
 //! to it without dropping each other's entries; the write goes to a temporary
 //! file renamed over the old one. Losing the file only loses the history.
@@ -21,7 +21,7 @@ fn path() -> PathBuf {
             let home = std::env::var_os("HOME").unwrap_or_default();
             PathBuf::from(home).join(".local").join("state")
         });
-    base.join("gpui-mail").join("query-history")
+    base.join(crate::config::APP_DIR).join("query-history")
 }
 
 /// The saved queries, oldest first (empty when there is no file yet).
@@ -135,7 +135,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn record_writes_one_query_per_line() {
-        let dir = std::env::temp_dir().join(format!("gpui-mail-qh-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("bolide-qh-test-{}", std::process::id()));
         let path = dir.join("query-history");
         let _ = fs::remove_dir_all(&dir);
         record_in(&path, " tag:inbox ").unwrap();

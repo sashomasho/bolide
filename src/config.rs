@@ -1,5 +1,5 @@
-//! Application configuration loaded from `$XDG_CONFIG_HOME/gpui-mail/config.toml`
-//! (default `~/.config/gpui-mail/config.toml`, or overridden via `--config <PATH>`).
+//! Application configuration loaded from `$XDG_CONFIG_HOME/bolide/config.toml`
+//! (default `~/.config/bolide/config.toml`, or overridden via `--config <PATH>`).
 //!
 //! Missing files silently produce defaults. Individual invalid values are
 //! collected in `errors` and skipped so the rest of the config still applies.
@@ -543,8 +543,11 @@ fn oklch_to_hsla(l: f32, c: f32, h_deg: f32) -> Hsla {
     .into()
 }
 
-/// Default config path: `$XDG_CONFIG_HOME/gpui-mail/config.toml` or
-/// `~/.config/gpui-mail/config.toml`.
+/// The app's name in config, state and runtime paths, and its window app id.
+pub const APP_DIR: &str = "bolide";
+
+/// Default config path: `$XDG_CONFIG_HOME/bolide/config.toml` or
+/// `~/.config/bolide/config.toml`.
 pub fn default_config_path() -> PathBuf {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|v| !v.is_empty())
@@ -555,7 +558,7 @@ pub fn default_config_path() -> PathBuf {
                 .map(|h| PathBuf::from(h).join(".config"))
         })
         .unwrap_or_else(|| PathBuf::from("."));
-    base.join("gpui-mail").join("config.toml")
+    base.join(APP_DIR).join("config.toml")
 }
 
 /// Load config from `explicit_path` (if passed via `--config`) or the default

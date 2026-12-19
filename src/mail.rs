@@ -648,12 +648,12 @@ pub fn sample_email() -> ParsedEmail {
     ParsedEmail {
         source_label: "Built-in sample (--sample)".to_string(),
         subject: "Weekly Release Digest — HTML and plain-text views".to_string(),
-        from: "GPUI Mail Bot <bot@example.com>".to_string(),
+        from: "Bolide Bot <bot@example.com>".to_string(),
         to: "Alex <alex@example.com>".to_string(),
         cc: String::new(),
         date: "2026-12-11T01:00:00Z".to_string(),
         headers: [
-            ("From", "GPUI Mail Bot <bot@example.com>"),
+            ("From", "Bolide Bot <bot@example.com>"),
             ("To", "Alex <alex@example.com>"),
             ("Subject", "Weekly Release Digest — HTML and plain-text views"),
             ("Date", "2026-12-11T01:00:00Z"),

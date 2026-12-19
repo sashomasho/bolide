@@ -1,4 +1,6 @@
-# gpui-mail-viewer
+# Bolide
+
+A fast, modern **notmuch** email client inspired by [Astroid](https://github.com/astroidmail/astroid): a bolide is a bright meteor, a rock from the same sky.
 
 Native-Wayland **notmuch** email client prototype in pure Rust using [GPUI](https://gpui.rs) (`gpui-kit` 0.13) + [Blitz](https://github.com/dioxuslabs/blitz) (`blitz-dom` / `blitz-paint` / `anyrender_vello_cpu`) — no GTK, no WebKitGTK, no X11/XWayland.
 
@@ -35,12 +37,15 @@ Native-Wayland **notmuch** email client prototype in pure Rust using [GPUI](http
 nix-shell --run "cargo test --release && cargo build --release"
 
 # Open notmuch thread list (defaults to `tag:inbox`)
-nix-shell --run "./target/release/gpui-mail-viewer"
+nix-shell --run "./target/release/bolide"
 
 # Start with a custom notmuch query
-nix-shell --run "./target/release/gpui-mail-viewer -q 'tag:unread'"
+nix-shell --run "./target/release/bolide -q 'tag:unread'"
 
 # Or open a single Maildir file / built-in sample directly
-nix-shell --run "./target/release/gpui-mail-viewer --file ~/Mail/INBOX/cur/<msg>"
-nix-shell --run "./target/release/gpui-mail-viewer --sample"
+nix-shell --run "./target/release/bolide --file ~/Mail/INBOX/cur/<msg>"
+nix-shell --run "./target/release/bolide --sample"
 ```
+
+Configuration lives in `~/.config/bolide/config.toml` (see `config.example.toml`), state such as
+query history and compose autosaves in `~/.local/state/bolide/`.

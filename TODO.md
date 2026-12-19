@@ -18,7 +18,7 @@ Features notmuch-tauri (taurid) has that this app does not yet.
   (people you wrote to first; the bare address is inserted).
 - [x] **Query history**: remember typed queries (up to 200) and walk them
   fish-style with ↑/↓ (or C-p/C-n) in the search bar, matching what is typed
-  (kept in `~/.local/state/gpui-mail/query-history`).
+  (kept in `~/.local/state/bolide/query-history`).
 - [x] **Saved-search shortcut keys**: `key = "g i"` on a `[[searches]]` entry
   opens it from anywhere.
 

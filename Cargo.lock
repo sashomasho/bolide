@@ -965,6 +965,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "bolide"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "anyrender",
+ "anyrender_vello_cpu",
+ "atomic_refcell",
+ "base64 0.23.1",
+ "blitz-dom",
+ "blitz-html",
+ "blitz-net",
+ "blitz-paint",
+ "blitz-traits",
+ "clap",
+ "cursor-icon",
+ "gpui-kit",
+ "html5ever 0.40.1",
+ "image",
+ "jiff 1.1.1",
+ "keyboard-types",
+ "lettre",
+ "mail-parser",
+ "notmuch",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "toml_edit 0.25.22+spec-1.1.0",
+]
+
+[[package]]
 name = "borsh"
 version = "1.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3075,38 +3107,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "gpui-mail-viewer"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "anyrender",
- "anyrender_vello_cpu",
- "atomic_refcell",
- "base64 0.23.1",
- "blitz-dom",
- "blitz-html",
- "blitz-net",
- "blitz-paint",
- "blitz-traits",
- "clap",
- "cursor-icon",
- "gpui-kit",
- "html5ever 0.40.1",
- "image",
- "jiff 1.1.1",
- "keyboard-types",
- "lettre",
- "mail-parser",
- "notmuch",
- "serde",
- "serde_json",
- "smallvec",
- "tokio",
- "toml 1.2.3+spec-1.1.0",
- "toml_edit 0.25.22+spec-1.1.0",
 ]
 
 [[package]]
