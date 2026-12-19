@@ -202,6 +202,15 @@ status-icons = ["inbox", "replied|passed", "attachment", "encrypted|signed", "fl
 #   red, orange, green, cyan   errors, warnings, success, info
 # - `dark = true / false` says whether it is a dark theme; by default the
 #   lightness of bg decides.
+# - Base16 schemes (hundreds at github.com/tinted-theming/schemes): `base16`
+#   is the path of a scheme's .yaml file (`~/` expands; relative to this
+#   file's folder), and / or `base00` … `base0F` set its colours here (these
+#   win). base00 is the background, base01 bars and menus, base02 the
+#   selection and lines, base04 secondary text, base05 the text, base0D the
+#   accent and links, base08 / 09 / 0B / 0C the status colours. Any colour
+#   above can then also be a slot, e.g. accent = "base0E". A scheme file's
+#   `variant` says dark or light. Not together with `base`. Edits to the
+#   .yaml file apply on the next config reload or restart.
 #
 # [themes.gruvbox]
 # bg = "#282828"
@@ -213,6 +222,10 @@ status-icons = ["inbox", "replied|passed", "attachment", "encrypted|signed", "fl
 # [themes.mocha-green]
 # base = "catppuccin-mocha"
 # accent = "#a6e3a1"
+#
+# [themes.gruvbox-16]
+# base16 = "~/.config/gpui-mail/gruvbox-dark-medium.yaml"
+# accent = "base0A"   # yellow instead of the scheme's blue
 
 # Icons for tags (Lucide icon names or Material Symbols aliases), used by
 # `status-icons`. These are the defaults; add or override any tag. A

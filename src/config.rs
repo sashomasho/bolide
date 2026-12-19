@@ -633,7 +633,8 @@ pub fn parse_config_str(src: &str, path: PathBuf) -> AppConfig {
     }
     // Before `[display]`, whose `theme` may name one of them.
     if let Some(val) = table.get("themes") {
-        cfg.user_themes = crate::themes::parse_user_themes(val, &mut cfg.errors);
+        let dir = cfg.path.parent().map(Path::to_path_buf).unwrap_or_default();
+        cfg.user_themes = crate::themes::parse_user_themes(val, &dir, &mut cfg.errors);
     }
     if let Some(val) = table.get("display") {
         parse_display(val, &mut cfg);
@@ -667,7 +668,7 @@ pub fn parse_config_str(src: &str, path: PathBuf) -> AppConfig {
     cfg
 }
 
-fn expand_tilde_path(raw: &str) -> PathBuf {
+pub(crate) fn expand_tilde_path(raw: &str) -> PathBuf {
     if let Some(rest) = raw.strip_prefix("~/") {
         if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
             return PathBuf::from(home).join(rest);

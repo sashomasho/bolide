@@ -306,17 +306,24 @@ const USER_KEYS: &[&str] = &[
 ];
 
 /// Whether text on `rgb` reads better dark (a light background).
-fn is_light(rgb: u32) -> bool {
+pub(crate) fn is_light(rgb: u32) -> bool {
     let ch = |shift: u32| ((rgb >> shift) & 0xff) as f32;
     0.2126 * ch(16) + 0.7152 * ch(8) + 0.0722 * ch(0) > 140.0
 }
 
-/// The user's own themes (`[themes.<name>]`), in name order. A theme sets
-/// `bg`, `fg` and `accent` (or takes them from `base`, a built-in theme) and
-/// may set any other colour of `USER_KEYS`. A colour it leaves out comes from
-/// the base when the base's `bg`, `fg` and `accent` are kept, else is mixed
-/// from those three like the built-in themes' shades. Problems go to `errors`.
-pub fn parse_user_themes(val: &toml::Value, errors: &mut Vec<String>) -> Vec<Arc<Palette>> {
+/// The user's own themes (`[themes.<name>]`), in name order. A theme starts
+/// from a base, a built-in theme (`base`) or a base16 scheme (`base16`, a
+/// scheme file, relative to `dir`, and / or `base00` … `base0F` keys), or
+/// sets `bg`, `fg` and `accent` itself; it may set any colour of `USER_KEYS`,
+/// as `"#rrggbb"` or, with a base16 scheme, a slot (`"base0E"`). A colour it
+/// leaves out comes from the base while the colours it is made of are the
+/// base's, else is mixed from bg, fg and accent like the built-in themes'
+/// shades. Problems go to `errors`.
+pub fn parse_user_themes(
+    val: &toml::Value,
+    dir: &std::path::Path,
+    errors: &mut Vec<String>,
+) -> Vec<Arc<Palette>> {
     let Some(table) = val.as_table() else {
         errors.push("`[themes]` must hold tables like `[themes.my-theme]`".to_string());
         return Vec::new();
@@ -337,46 +344,116 @@ pub fn parse_user_themes(val: &toml::Value, errors: &mut Vec<String>) -> Vec<Arc
             errors.push(format!("{at} must be a table of colours"));
             continue;
         };
-        if let Some(p) = parse_user_theme(name, &at, t, errors) {
+        if let Some(p) = parse_user_theme(name, &at, t, dir, errors) {
             out.push(Arc::new(p));
         }
     }
     out
 }
 
+/// The base16 scheme a theme table gives, from its `base16` file and its
+/// `base00` … `base0F` keys (which win): all 16 slots, and whether the file
+/// says it is dark. `None` without either; `Err` (reported) when it can't be
+/// read or misses slots.
+fn base16_scheme(
+    at: &str,
+    t: &toml::map::Map<String, toml::Value>,
+    dir: &std::path::Path,
+    errors: &mut Vec<String>,
+) -> Result<Option<([u32; 16], Option<bool>)>, ()> {
+    let mut scheme = crate::base16::SchemeFile::default();
+    let mut any = false;
+    if let Some(v) = t.get("base16") {
+        any = true;
+        let Some(raw) = v.as_str() else {
+            errors.push(format!("{at} base16 must be the path of a scheme file"));
+            return Err(());
+        };
+        let path = crate::config::expand_tilde_path(raw.trim());
+        let path = if path.is_relative() { dir.join(path) } else { path };
+        let read = std::fs::read_to_string(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|src| crate::base16::parse_scheme(&src));
+        match read {
+            Ok(file) => scheme = file,
+            Err(e) => {
+                errors.push(format!("{at} base16 \"{}\": {e}", path.display()));
+                return Err(());
+            }
+        }
+    }
+    for (key, v) in t {
+        let Some(ix) = crate::base16::slot(key) else {
+            continue;
+        };
+        any = true;
+        match v.as_str().and_then(crate::config::parse_hex_rgb) {
+            Some(rgb) => scheme.slots[ix] = Some(rgb),
+            None => {
+                errors.push(format!("{at} {key} must be a colour like \"#1e1e2e\""));
+                return Err(());
+            }
+        }
+    }
+    if !any {
+        return Ok(None);
+    }
+    let missing: Vec<String> = (0..16)
+        .filter(|&i| scheme.slots[i].is_none())
+        .map(|i| format!("base0{i:X}"))
+        .collect();
+    if !missing.is_empty() {
+        errors.push(format!("{at} base16 scheme misses {}", missing.join(", ")));
+        return Err(());
+    }
+    Ok(Some((scheme.slots.map(|s| s.unwrap_or(0)), scheme.dark)))
+}
+
 fn parse_user_theme(
     name: String,
     at: &str,
     t: &toml::map::Map<String, toml::Value>,
+    dir: &std::path::Path,
     errors: &mut Vec<String>,
 ) -> Option<Palette> {
-    let base = match t.get("base") {
-        None => None,
-        Some(v) => match v.as_str().and_then(find) {
-            Some(p) => Some(p),
+    let scheme = base16_scheme(at, t, dir, errors).ok()?;
+    let base: Option<Palette> = match (t.get("base"), &scheme) {
+        (Some(_), Some(_)) => {
+            errors.push(format!("{at}: base and a base16 scheme don't go together; pick one"));
+            return None;
+        }
+        (Some(v), None) => match v.as_str().and_then(find) {
+            Some(p) => Some(p.clone()),
             None => {
-                errors.push(format!(
-                    "{at} base must be one of: {}",
-                    names().join(", ")
-                ));
+                errors.push(format!("{at} base must be one of: {}", names().join(", ")));
                 return None;
             }
         },
+        (None, Some((slots, dark))) => Some(crate::base16::palette(name.clone(), slots, *dark)),
+        (None, None) => None,
     };
+    let slots = scheme.as_ref().map(|(slots, _)| slots);
     let mut set = std::collections::HashMap::new();
     let mut dark = None;
     for (key, v) in t {
         match key.as_str() {
-            "base" => {}
+            "base" | "base16" => {}
+            k if crate::base16::slot(k).is_some() => {}
             "dark" => match v.as_bool() {
                 Some(b) => dark = Some(b),
                 None => errors.push(format!("{at} dark must be true or false")),
             },
             k if USER_KEYS.contains(&k) => {
-                match v.as_str().and_then(crate::config::parse_hex_rgb) {
+                let raw = v.as_str().unwrap_or("");
+                let rgb = crate::config::parse_hex_rgb(raw)
+                    .or_else(|| Some(slots?[crate::base16::slot(raw)?]));
+                match rgb {
                     Some(rgb) => {
                         set.insert(k, rgb);
                     }
+                    None if slots.is_some() => errors.push(format!(
+                        "{at} {k} must be a colour like \"#1e1e2e\" or a slot like \"base0E\" (derived instead)"
+                    )),
                     None => errors.push(format!(
                         "{at} {k} must be a colour like \"#1e1e2e\" (derived instead)"
                     )),
@@ -385,13 +462,14 @@ fn parse_user_theme(
             k => errors.push(format!("{at}: unknown key `{k}`")),
         }
     }
+    let base = base.as_ref();
     let pick = |key: &str, from_base: Option<u32>| set.get(key).copied().or(from_base);
     let (Some(bg), Some(fg), Some(accent)) = (
         pick("bg", base.map(|b| b.bg)),
         pick("fg", base.map(|b| b.fg)),
         pick("accent", base.map(|b| b.accent)),
     ) else {
-        errors.push(format!("{at} needs bg, fg and accent (or a base theme)"));
+        errors.push(format!("{at} needs bg, fg and accent (or a base theme or base16 scheme)"));
         return None;
     };
     let dark = dark.unwrap_or_else(|| base.map_or(!is_light(bg), |b| {
@@ -399,9 +477,11 @@ fn parse_user_theme(
     }));
     // A base's own shades fit only while the colours they are made of are
     // kept: surfaces from bg and fg, the selection and text on the accent
-    // from bg and the accent.
+    // from bg and the accent. A base16 scheme's selection is a surface
+    // (base02), not a shade of its accent.
     let surfaces = base.filter(|b| b.bg == bg && b.fg == fg);
     let accents = base.filter(|b| b.bg == bg && b.accent == accent);
+    let selection = if scheme.is_some() { surfaces } else { accents };
     let color = |key: &str, kept: Option<&Palette>, of_base: fn(&Palette) -> u32, derived: u32| {
         set.get(key).copied().or(kept.map(of_base)).unwrap_or(derived)
     };
@@ -420,13 +500,8 @@ fn parse_user_theme(
         accent,
         muted: color("muted", surfaces, |b| b.muted, mix(fg, 55, bg)),
         border: color("border", surfaces, |b| b.border, mix(fg, 15, bg)),
-        sel_bg: color("selection", accents, |b| b.sel_bg, mix(accent, if dark { 20 } else { 16 }, bg)),
-        on_accent: color(
-            "on-accent",
-            accents,
-            |b| b.on_accent,
-            if is_light(accent) { mix(0x000000, 70, bg) } else { 0xffffff },
-        ),
+        sel_bg: color("selection", selection, |b| b.sel_bg, mix(accent, if dark { 20 } else { 16 }, bg)),
+        on_accent: color("on-accent", accents, |b| b.on_accent, on_color(accent, bg)),
         bar_bg: color("bar-bg", surfaces, |b| b.bar_bg, mix(0x000000, if dark { 15 } else { 5 }, bg)),
         overlay_bg: color(
             "overlay-bg",
@@ -443,6 +518,11 @@ fn parse_user_theme(
         green: status("green", |b| b.green, 0x40a02b, 0x9ece6a),
         cyan: status("cyan", |b| b.cyan, 0x007197, 0x7dcfff),
     })
+}
+
+/// Text on `color`: near-black (a shade of `bg`) on a light colour, else white.
+pub(crate) fn on_color(color: u32, bg: u32) -> u32 {
+    if is_light(color) { mix(0x000000, 70, bg) } else { 0xffffff }
 }
 
 /// How a theme is listed in the status bar's menu: "Catppuccin Mocha".
@@ -534,7 +614,7 @@ mod tests {
     fn user(src: &str) -> (Vec<Arc<Palette>>, Vec<String>) {
         let val: toml::Value = toml::from_str(src).unwrap();
         let mut errors = Vec::new();
-        let themes = parse_user_themes(val.get("themes").unwrap(), &mut errors);
+        let themes = parse_user_themes(val.get("themes").unwrap(), std::path::Path::new("."), &mut errors);
         (themes, errors)
     }
 
@@ -616,6 +696,64 @@ mod tests {
         }
         // The bad accent fell back to the base's.
         assert_eq!(themes[0].accent, find("catppuccin").unwrap().accent);
+    }
+
+    #[::core::prelude::v1::test]
+    fn user_theme_from_a_base16_scheme() {
+        let dir = std::env::temp_dir().join(format!("gpui-mail-base16-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let slots: String = (0..16)
+            .map(|i| format!("  base0{i:X}: \"#{:06x}\"\n", 0x101010 * i as u32))
+            .collect();
+        std::fs::write(dir.join("grey.yaml"), format!("system: base16\nvariant: light\npalette:\n{slots}")).unwrap();
+        let parse = |src: &str| {
+            let val: toml::Value = toml::from_str(src).unwrap();
+            let mut errors = Vec::new();
+            let themes = parse_user_themes(val.get("themes").unwrap(), &dir, &mut errors);
+            (themes, errors)
+        };
+
+        // From the file (relative to the config's folder): the slots by the
+        // guide, `variant` for dark.
+        let (themes, errors) = parse("[themes.grey]\nbase16 = \"grey.yaml\"\n");
+        assert!(errors.is_empty(), "{errors:?}");
+        let p = &themes[0];
+        assert!(!p.dark, "the file says light");
+        assert_eq!((p.bg, p.fg, p.accent, p.sel_bg), (0x000000, 0x505050, 0xd0d0d0, 0x202020));
+
+        // Inline slots win over the file's; the accent can name a slot, and
+        // the selection stays base02.
+        let (themes, errors) = parse(
+            "[themes.grey]\nbase16 = \"grey.yaml\"\nbase0D = \"#0000ff\"\naccent = \"base0E\"\nselection = \"base03\"\n",
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+        let p = &themes[0];
+        assert_eq!((p.accent, p.link, p.sel_bg), (0xe0e0e0, 0x0000ff, 0x303030));
+
+        // Only inline slots, all 16.
+        let inline: String = (0..16).map(|i| format!("base0{i:X} = \"#{:06x}\"\n", 0x111111 * i as u32)).collect();
+        let (themes, errors) = parse(&format!("[themes.mine]\n{inline}"));
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!((themes[0].bg, themes[0].accent), (0x000000, 0xdddddd));
+        assert!(themes[0].dark, "black base00, no variant: dark");
+
+        // Problems.
+        let (themes, errors) = parse(
+            "[themes.a]\nbase16 = \"missing.yaml\"\n[themes.b]\nbase00 = \"#000000\"\n\
+             [themes.c]\nbase = \"catppuccin\"\nbase16 = \"grey.yaml\"\n\
+             [themes.d]\nbase = \"catppuccin\"\naccent = \"base0E\"\n",
+        );
+        let all = errors.join("\n");
+        for needle in [
+            "[themes.a]` base16 \"",
+            "[themes.b]` base16 scheme misses base01",
+            "[themes.c]`: base and a base16 scheme don't go together",
+            "[themes.d]` accent must be a colour like \"#1e1e2e\" (derived",
+        ] {
+            assert!(all.contains(needle), "missing {needle:?} in:\n{all}");
+        }
+        assert_eq!(themes.iter().map(|p| p.name.as_ref()).collect::<Vec<_>>(), ["d"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[::core::prelude::v1::test]

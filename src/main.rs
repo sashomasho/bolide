@@ -1,6 +1,7 @@
 mod addresses;
 mod attachments;
 mod autosave;
+mod base16;
 mod blitz_view;
 mod calendar;
 mod compose;
