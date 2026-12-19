@@ -56,7 +56,8 @@
 # Color theme: "auto" (follows system light/dark, default), "light", "dark",
 # "tokyonight-night" (or "tokyonight"), "tokyonight-storm", "tokyonight-day",
 # "catppuccin-mocha" (or "catppuccin"), "catppuccin-macchiato",
-# "catppuccin-frappe" or "catppuccin-latte". HTML mail keeps its own colours.
+# "catppuccin-frappe" or "catppuccin-latte", or one of your own `[themes.*]`
+# below. HTML mail keeps its own colours.
 # The palette button in the status bar switches theme and saves it here.
 # theme = "catppuccin-mocha"
 
@@ -182,6 +183,36 @@ status-icons = ["inbox", "replied|passed", "attachment", "encrypted|signed", "fl
 # Performance stats in the status bars: frame meter (fps, slowest frame,
 # frames over 25 ms) and search / thread / HTML timings. P toggles it.
 # show-perf = false
+
+# Your own themes, each in a `[themes.<name>]` table and picked by that name
+# (`[display] theme` or the status bar's palette button). Colours are "#rrggbb"
+# or "#rgb"; editing one updates the window right away.
+#
+# - `bg`, `fg` and `accent` are needed, unless `base` names a built-in theme to
+#   start from ("catppuccin-mocha", "tokyonight-day", ...).
+# - Any other colour can be set; one left out is mixed from bg, fg and accent,
+#   or kept from the base while the colours it is made of are the base's.
+#   muted           secondary text (dates, counts)
+#   border          lines between panes and rows
+#   selection       the selected row
+#   on-accent       text on accent-coloured badges and buttons
+#   bar-bg          sidebar, tab bar and status bars
+#   overlay-bg      menus and popups, and `overlay-border` around them
+#   link            links (default: the base's, else the accent)
+#   red, orange, green, cyan   errors, warnings, success, info
+# - `dark = true / false` says whether it is a dark theme; by default the
+#   lightness of bg decides.
+#
+# [themes.gruvbox]
+# bg = "#282828"
+# fg = "#ebdbb2"
+# accent = "#d79921"
+# red = "#fb4934"
+# green = "#b8bb26"
+#
+# [themes.mocha-green]
+# base = "catppuccin-mocha"
+# accent = "#a6e3a1"
 
 # Icons for tags (Lucide icon names or Material Symbols aliases), used by
 # `status-icons`. These are the defaults; add or override any tag. A

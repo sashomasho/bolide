@@ -22,6 +22,9 @@ Native-Wayland **notmuch** email client prototype in pure Rust using [GPUI](http
   - Unread threads are marked read after `preview-read-delay` seconds, or on moving into the preview. The divider is draggable (`preview-list-width`).
   - HTML mail wider than the pane (fixed-width newsletter tables) is scaled down to fit, to half size at most.
   - Toolbars stay on one row: buttons that don't fit go into a `⋯` menu, and a cramped query field takes the whole row while focused.
+- **Themes (`[display] theme`, `src/themes.rs`)**:
+  - Light, dark (neutral grey), following the system, Tokyo Night (Night, Storm, Day) and Catppuccin (Mocha, Macchiato, Frappé, Latte); the status bar's palette button switches and saves.
+  - Your own themes as `[themes.<name>]` tables: `bg`, `fg` and `accent` (or a built-in `base`), with every other colour optional and mixed from those when left out. See `config.example.toml`.
 - **HTML email viewer (`src/blitz_view.rs`, `src/mail.rs`)**:
   - Pure-Rust Blitz HTML+CSS renderer (with link clicking, hover URL preview, drag-to-select + `Ctrl+C`, and privacy-first **Load Remote Images** toggle) plus optional `TextView::html` side-by-side comparison.
 

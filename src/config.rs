@@ -15,34 +15,38 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Preferred color theme (`[display] theme`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum ThemePref {
     #[default]
     Auto,
     Light,
     Dark,
-    /// A named scheme (`themes.rs`).
-    Named(&'static crate::themes::Palette),
+    /// A named scheme: built in (`themes.rs`) or the user's (`[themes.*]`).
+    Named(std::sync::Arc<crate::themes::Palette>),
 }
 
 impl ThemePref {
     /// The `[display] theme` value for this preference.
-    pub fn name(self) -> &'static str {
+    pub fn name(&self) -> &str {
         match self {
             ThemePref::Auto => "auto",
             ThemePref::Light => "light",
             ThemePref::Dark => "dark",
-            ThemePref::Named(p) => p.name,
+            ThemePref::Named(p) => &p.name,
         }
     }
 
-    /// The preference `name` stands for (as `[display] theme` reads it).
-    pub fn from_name(name: &str) -> Option<Self> {
+    /// The preference `name` stands for (as `[display] theme` reads it),
+    /// among the built-in themes and the user's own (`user`).
+    pub fn from_name(name: &str, user: &[std::sync::Arc<crate::themes::Palette>]) -> Option<Self> {
         match name.trim().to_lowercase().as_str() {
             "auto" => Some(ThemePref::Auto),
             "light" => Some(ThemePref::Light),
             "dark" => Some(ThemePref::Dark),
-            other => crate::themes::find(other).map(ThemePref::Named),
+            other => crate::themes::find(other)
+                .map(|p| std::sync::Arc::new(p.clone()))
+                .or_else(|| user.iter().find(|p| p.name == other).cloned())
+                .map(ThemePref::Named),
         }
     }
 }
@@ -207,6 +211,9 @@ pub struct AppConfig {
     pub searches: Vec<SavedSearch>,
     /// Theme preference from `[display] theme`.
     pub theme: ThemePref,
+    /// The user's own themes (`[themes.<name>]`), listed after the built-in
+    /// ones in the theme menu.
+    pub user_themes: Vec<std::sync::Arc<crate::themes::Palette>>,
     /// Default UI zoom factor from `[display] zoom` (None → 1.0).
     pub zoom: Option<f32>,
     /// Extra zoom multiplier applied only to HTML email bodies in Blitz
@@ -296,6 +303,7 @@ impl Default for AppConfig {
             path: default_config_path(),
             searches: Vec::new(),
             theme: ThemePref::Auto,
+            user_themes: Vec::new(),
             zoom: None,
             html_zoom: 1.0,
             font_family: None,
@@ -614,6 +622,7 @@ pub fn parse_config_str(src: &str, path: PathBuf) -> AppConfig {
                 | "keys"
                 | "part-filter"
                 | "crypto"
+                | "themes"
         ) {
             cfg.errors.push(format!("Unknown config section `[{key}]`"));
         }
@@ -621,6 +630,10 @@ pub fn parse_config_str(src: &str, path: PathBuf) -> AppConfig {
 
     if let Some(val) = table.get("searches") {
         parse_searches(val, &mut cfg);
+    }
+    // Before `[display]`, whose `theme` may name one of them.
+    if let Some(val) = table.get("themes") {
+        cfg.user_themes = crate::themes::parse_user_themes(val, &mut cfg.errors);
     }
     if let Some(val) = table.get("display") {
         parse_display(val, &mut cfg);
@@ -930,11 +943,15 @@ fn parse_display(val: &toml::Value, cfg: &mut AppConfig) {
 
     for (key, v) in t {
         match key.as_str() {
-            "theme" => match v.as_str().and_then(ThemePref::from_name) {
+            "theme" => match v.as_str().and_then(|n| ThemePref::from_name(n, &cfg.user_themes)) {
                 Some(pref) => cfg.theme = pref,
                 _ => cfg.errors.push(format!(
                     "`[display] theme` must be \"auto\", \"light\", \"dark\" or one of: {}",
-                    crate::themes::names().join(", ")
+                    crate::themes::names()
+                        .into_iter()
+                        .chain(cfg.user_themes.iter().map(|p| p.name.as_ref()))
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 )),
             },
             "zoom" => {
@@ -1899,10 +1916,30 @@ query = "tag:flagged"
     #[::core::prelude::v1::test]
     fn theme_names_round_trip() {
         for name in ["auto", "light", "dark"].into_iter().chain(crate::themes::names()) {
-            assert_eq!(ThemePref::from_name(name).map(ThemePref::name), Some(name));
+            assert_eq!(ThemePref::from_name(name, &[]).as_ref().map(ThemePref::name), Some(name));
         }
-        assert_eq!(ThemePref::from_name("Catppuccin").map(ThemePref::name), Some("catppuccin-mocha"));
-        assert_eq!(ThemePref::from_name("solarized"), None);
+        assert_eq!(
+            ThemePref::from_name("Catppuccin", &[]).as_ref().map(ThemePref::name),
+            Some("catppuccin-mocha")
+        );
+        assert_eq!(ThemePref::from_name("solarized", &[]), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn display_theme_can_name_a_user_theme() {
+        let cfg = parse_config_str(
+            "[display]\ntheme = \"Mine\"\n[themes.mine]\nbase = \"tokyonight-day\"\naccent = \"#8839ef\"\n",
+            PathBuf::from("t.toml"),
+        );
+        assert!(cfg.errors.is_empty(), "{:?}", cfg.errors);
+        match &cfg.theme {
+            ThemePref::Named(p) => assert_eq!((p.name.as_ref(), p.dark, p.accent), ("mine", false, 0x8839ef)),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(cfg.user_themes.len(), 1);
+
+        let bad = parse_config_str("[display]\ntheme = \"nope\"\n[themes.mine]\nbase = \"dark\"\n", PathBuf::from("t.toml"));
+        assert_eq!(bad.theme, ThemePref::Auto);
     }
 
     #[::core::prelude::v1::test]

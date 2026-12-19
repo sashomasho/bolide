@@ -2472,11 +2472,11 @@ impl AppView {
 
     /// Switch to the theme `name` (from the status bar's theme menu) and save it.
     fn set_theme(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(pref) = ThemePref::from_name(name) else {
+        let Some(pref) = ThemePref::from_name(name, &AppConfig::global(cx).user_themes) else {
             return;
         };
         if AppConfig::global(cx).theme != pref {
-            cx.global_mut::<AppConfig>().theme = pref;
+            cx.global_mut::<AppConfig>().theme = pref.clone();
             apply_window_appearance_and_zoom(AppZoom::factor(cx), window, cx);
             self.sidebar.update(cx, |_, cx| cx.notify());
             self.notify_lists_and_compose(cx);
@@ -2667,7 +2667,7 @@ impl AppView {
             let old = AppConfig::global(cx);
             (
                 old.path.clone(),
-                old.theme,
+                old.theme.clone(),
                 old.font_family.clone(),
                 old.zoom,
                 old.html_zoom,
@@ -7153,17 +7153,17 @@ fn apply_soft_dark_palette(theme: &mut Theme) {
 /// Order matters: `Theme::change` reloads theme defaults (including resetting
 /// `font_family` and `font_size`), so font selection and zoom are applied after it.
 fn apply_window_appearance_and_zoom(initial_zoom: f32, window: &mut Window, cx: &mut App) {
-    let theme_pref = AppConfig::global(cx).theme;
+    let theme_pref = AppConfig::global(cx).theme.clone();
     let mode = match theme_pref {
         ThemePref::Auto => ThemeMode::from(window.appearance()),
         ThemePref::Light => ThemeMode::Light,
         ThemePref::Dark => ThemeMode::Dark,
-        ThemePref::Named(p) if p.dark => ThemeMode::Dark,
+        ThemePref::Named(ref p) if p.dark => ThemeMode::Dark,
         ThemePref::Named(_) => ThemeMode::Light,
     };
     Theme::change(mode, Some(window), cx);
     if let ThemePref::Named(palette) = theme_pref {
-        Theme::update(cx, |theme| themes::apply(theme, palette));
+        Theme::update(cx, |theme| themes::apply(theme, &palette));
     } else if mode.is_dark() {
         Theme::update(cx, apply_soft_dark_palette);
     }
