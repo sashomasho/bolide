@@ -285,7 +285,14 @@ pub struct BlitzMailView {
     /// Logical pane dimensions last observed from GPUI layout.
     layout_size: (u32, u32),
     scale_factor: f32,
+    /// Zoom the document is laid out at: the app's HTML zoom times `fit`.
     zoom: f32,
+    /// Below 1 when the email is wider than the pane and is scaled down to fit
+    /// (never below `MIN_FIT`).
+    fit: f32,
+    /// The narrowest the email lays out, in CSS px, once it has been seen to
+    /// overflow; later widths compute their `fit` from it before layout.
+    min_content_css: Option<f32>,
     cursor_style: CursorStyle,
     hovered_href: Option<String>,
     dirty: bool,
@@ -427,6 +434,8 @@ impl BlitzMailView {
             layout_size: initial_size,
             scale_factor: 1.0,
             zoom,
+            fit: 1.0,
+            min_content_css: None,
             cursor_style: CursorStyle::Arrow,
             hovered_href: None,
             dirty: true,
@@ -596,7 +605,7 @@ impl BlitzMailView {
             return;
         }
         self.allow_remote_images = allow;
-        let zoom = effective_html_zoom(cx);
+        let zoom = effective_html_zoom(cx) * self.fit;
         self.zoom = zoom;
         let phys_w = ((self.layout_size.0 as f32) * self.scale_factor)
             .round()
@@ -1041,6 +1050,32 @@ impl BlitzMailView {
         }));
     }
 
+    /// The scale-down that fits the email's known minimum width into a pane
+    /// `logical_w` wide at `base_zoom` (1 while it fits or is unknown).
+    fn fit_for(&self, logical_w: f32, base_zoom: f32) -> f32 {
+        fit_factor(logical_w / base_zoom.max(0.1), self.min_content_css)
+    }
+
+    /// Style and lay out the document, with the table-layout rescue.
+    fn layout_document(&mut self, now: Timestamp) {
+        self.doc.resolve_frame(now);
+        // Work around blitz-dom 0.3.0-beta.7 silently dropping non-`table-cell` /
+        // non-`table-row` children inside tables (common in Alertmanager, Mailgun,
+        // and responsive email templates that put `display: block !important` on `<td>`).
+        for _ in 0..2 {
+            if rescue_blitz_table_layout(&mut self.doc) {
+                // Temporarily disable incremental layout for this re-resolve so Blitz
+                // reconstructs the box tree for all descendants whose damage flags
+                // were cleared when the parent cell was initially skipped by table.rs.
+                self.doc.set_incremental_layout(false);
+                self.doc.resolve_frame(now);
+                self.doc.set_incremental_layout(true);
+            } else {
+                break;
+            }
+        }
+    }
+
     fn ensure_rendered(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         // Free previously retired GPU textures now that we have a `&mut Window`.
         for old in self.retired_images.drain(..) {
@@ -1055,12 +1090,13 @@ impl BlitzMailView {
         }
 
         let scale = window.scale_factor().max(1.0);
-        let zoom = effective_html_zoom(cx);
+        let base_zoom = effective_html_zoom(cx);
+        self.fit = self.fit_for(logical_w, base_zoom);
+        let mut zoom = base_zoom * self.fit;
         let scale_changed = (self.scale_factor - scale).abs() > 0.01;
         let zoom_changed = (self.zoom - zoom).abs() > 0.005;
         self.scale_factor = scale;
         self.zoom = zoom;
-        let total_scale = scale * zoom;
         let phys_w = (logical_w * scale).round().max(1.0) as u32;
         let viewport_phys_h = match self.sizing {
             BlitzSizing::FillViewport => (logical_h * scale).round().max(1.0) as u32,
@@ -1100,22 +1136,34 @@ impl BlitzMailView {
 
         let now = self.now_timestamp();
         let layout_t0 = Instant::now();
-        self.doc.resolve_frame(now);
-        // Work around blitz-dom 0.3.0-beta.7 silently dropping non-`table-cell` /
-        // non-`table-row` children inside tables (common in Alertmanager, Mailgun,
-        // and responsive email templates that put `display: block !important` on `<td>`).
-        for _ in 0..2 {
-            if rescue_blitz_table_layout(&mut self.doc) {
-                // Temporarily disable incremental layout for this re-resolve so Blitz
-                // reconstructs the box tree for all descendants whose damage flags
-                // were cleared when the parent cell was initially skipped by table.rs.
-                self.doc.set_incremental_layout(false);
-                self.doc.resolve_frame(now);
-                self.doc.set_incremental_layout(true);
-            } else {
+        self.layout_document(now);
+        // An email wider than the pane (fixed-width cells that can't shrink)
+        // is scaled down to fit, like a phone mail app, rather than clipped.
+        // Usually `fit_for` already knew its width; a pass or two settles a
+        // new or changed one (a smaller zoom can switch its media queries).
+        for _ in 0..FIT_PASSES {
+            let viewport_css = logical_w / zoom;
+            let content_css = measure_content_width_css(&self.doc);
+            if content_css <= viewport_css + 1.0 {
                 break;
             }
+            self.min_content_css = Some(content_css);
+            let fit = self.fit_for(logical_w, base_zoom);
+            if (fit - self.fit).abs() < 0.005 {
+                break; // At `MIN_FIT`: the rest is clipped.
+            }
+            self.fit = fit;
+            zoom = base_zoom * fit;
+            self.zoom = zoom;
+            self.doc.set_viewport(Viewport {
+                window_size: (phys_w, viewport_phys_h),
+                hidpi_scale: scale,
+                color_scheme: ColorScheme::Light,
+                zoom,
+            });
+            self.layout_document(now);
         }
+        let total_scale = scale * zoom;
         // Clear Blitz's DOM change flag after resolving so subsequent scroll/hover frames
         // don't re-rasterize unchanged tiles on the CPU.
         self.doc.clear_changes();
@@ -1482,6 +1530,48 @@ fn force_html5_parsing(html: &str) -> std::borrow::Cow<'_, str> {
     out.push_str("<!DOCTYPE html>\n");
     out.push_str(rest);
     std::borrow::Cow::Owned(out)
+}
+
+/// Smallest scale-down of an email this wide (CSS px) to fit `viewport_css`.
+const MIN_FIT: f32 = 0.5;
+/// Layouts allowed after the first to settle the fit.
+const FIT_PASSES: usize = 2;
+
+/// The zoom factor (`MIN_FIT..=1`) that fits `min_content_css` into
+/// `viewport_css` (CSS px at the unscaled zoom).
+fn fit_factor(viewport_css: f32, min_content_css: Option<f32>) -> f32 {
+    match min_content_css {
+        Some(min) if min > viewport_css => (viewport_css / min).clamp(MIN_FIT, 1.0),
+        _ => 1.0,
+    }
+}
+
+/// How wide the laid-out email is, in CSS px, overflow included: the right
+/// edge of its furthest box. (Blitz's scrollable-overflow rect stops at table
+/// boxes, so the root's says the page fits when a table inside is wider.)
+/// Boxes inside a clipping (`overflow` not visible) box don't count: they
+/// are cut at its edge anyway.
+fn measure_content_width_css(doc: &HtmlDocument) -> f32 {
+    let Some(root) = doc.try_root_element() else {
+        return 0.0;
+    };
+    let mut right: f32 = 0.0;
+    let mut stack = vec![(root.id, 0.0f32)];
+    while let Some((id, parent_x)) = stack.pop() {
+        let Some(node) = doc.get_node(id) else {
+            continue;
+        };
+        if node.element_data().is_none() {
+            continue;
+        }
+        let l = node.final_layout();
+        let x = parent_x + l.location.x;
+        right = right.max(x + l.size.width);
+        if !node.is_scroll_container() {
+            stack.extend(node.children.iter().map(|&c| (c, x)));
+        }
+    }
+    right
 }
 
 fn measure_content_height_css(doc: &HtmlDocument) -> f32 {
@@ -2022,6 +2112,49 @@ mod tests {
             None
         );
         assert_eq!(n, 2, "the state is left as the panic found it");
+    }
+
+    #[::core::prelude::v1::test]
+    fn fit_factor_scales_down_only_what_overflows() {
+        assert_eq!(fit_factor(400.0, None), 1.0, "unknown width: as is");
+        assert_eq!(fit_factor(400.0, Some(380.0)), 1.0, "fits: as is");
+        assert_eq!(fit_factor(300.0, Some(600.0)), 0.5);
+        assert!((fit_factor(400.0, Some(500.0)) - 0.8).abs() < 1e-6);
+        assert_eq!(fit_factor(100.0, Some(1000.0)), MIN_FIT, "never smaller than MIN_FIT");
+    }
+
+    #[::core::prelude::v1::test]
+    fn fixed_width_cells_fit_after_scaling_down() {
+        // A newsletter footer: ten 35px icon cells with 5px padding each side
+        // can't shrink below 450px, whatever the media queries do. Nested in
+        // a 100% table, as there, where Blitz's overflow rect misses it.
+        let cells = r#"<td width="35" style="padding:0 5px">&nbsp;</td>"#.repeat(10);
+        let html = format!(
+            r#"<!DOCTYPE html><html><body style="margin:0"><p>Text that wraps.</p>
+<table width="100%" cellpadding="0" cellspacing="0"><tr><td>
+<table cellpadding="0" cellspacing="0"><tr>{cells}</tr></table>
+</td></tr></table></body></html>"#
+        );
+        let viewport = |zoom: f32| Viewport {
+            window_size: (300, 600),
+            hidpi_scale: 1.0,
+            color_scheme: ColorScheme::Light,
+            zoom,
+        };
+        let mut doc = HtmlDocument::from_html(&html, DocumentConfig {
+            viewport: Some(viewport(1.0)),
+            ua_stylesheets: email_ua_stylesheets(),
+            ..Default::default()
+        });
+        doc.resolve_frame(Timestamp::from_duration(Duration::ZERO));
+        let wide = measure_content_width_css(&doc);
+        assert!((wide - 450.0).abs() < 1.0, "overflows the 300px pane: {wide}");
+
+        let fit = fit_factor(300.0, Some(wide));
+        assert!((fit - 300.0 / 450.0).abs() < 0.01, "{fit}");
+        doc.set_viewport(viewport(fit));
+        doc.resolve_frame(Timestamp::from_duration(Duration::ZERO));
+        assert!(measure_content_width_css(&doc) <= 300.0 / fit + 1.0, "fits once scaled");
     }
 
     #[::core::prelude::v1::test]
