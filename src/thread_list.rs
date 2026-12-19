@@ -2164,6 +2164,14 @@ impl ThreadListView {
     }
 
     fn render_status_bar(&self, cx: &Context<Self>) -> impl IntoElement {
+        let weak = cx.entity().downgrade();
+        let theme_button = crate::themes::status_button(
+            "list-theme",
+            move |req, _, cx| {
+                let _ = weak.update(cx, |_, cx| cx.emit(ThreadListEvent::OpenContextMenu(req)));
+            },
+            cx,
+        );
         let theme = cx.theme();
         let zoom_pct = AppZoom::percent(cx);
         let stale_count = self.stale_threads.len();
@@ -2288,7 +2296,7 @@ impl ThreadListView {
                     .items_center()
                     .gap_3()
                     .flex_shrink_0()
-                    .when(self.window_status, |el| el.children(perf::meter_element(cx)))
+                    .when(self.window_status, |el| el.children(perf::meter_element(cx)).child(theme_button))
                     .when(self.window_status && zoom_pct != 100, |el| {
                         el.child(
                             div()

@@ -4241,6 +4241,14 @@ impl ThreadView {
     }
 
     fn render_status_bar(&self, cx: &Context<Self>) -> impl IntoElement {
+        let weak = cx.entity().downgrade();
+        let theme_button = crate::themes::status_button(
+            "thread-theme",
+            move |req, _, cx| {
+                let _ = weak.update(cx, |_, cx| cx.emit(ThreadViewEvent::OpenContextMenu(req)));
+            },
+            cx,
+        );
         let theme = cx.theme();
         let zoom_pct = AppZoom::percent(cx);
         let mark_count = self.marked.len();
@@ -4311,6 +4319,7 @@ impl ThreadView {
                     .gap_3()
                     .flex_shrink_0()
                     .children(perf::meter_element(cx))
+                    .child(theme_button)
                     .when(zoom_pct != 100, |el| {
                         el.child(
                             div()

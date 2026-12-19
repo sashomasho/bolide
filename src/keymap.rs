@@ -210,6 +210,14 @@ pub struct OpenSavedSearch {
     pub query: String,
 }
 
+/// Switches to the theme called `name` (`[display] theme`: "auto", "light",
+/// "dark" or a scheme) and saves it, as the status bar's theme menu does.
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = keymap, no_json)]
+pub struct SetTheme {
+    pub name: String,
+}
+
 /// A saved search's shortcut, as bound.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SearchKey {

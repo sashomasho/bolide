@@ -61,7 +61,7 @@ use keymap::{
     ComposeNew, ConfirmOverlay, DismissOverlay, FocusSidebar, HELP_SECTIONS, HelpFilterDone,
     HelpFilterEscape, HelpFocusFilter, HelpPageDown, HelpPageUp, HelpScrollDown, HelpScrollUp,
     MenuDown, MenuSelect,
-    MenuUp, NewSearchTab, NextTab, OpenSavedSearch, PrevTab, Quit, SaveCurrentSearch, SelectTab1, SelectTab2,
+    MenuUp, NewSearchTab, NextTab, OpenSavedSearch, SetTheme, PrevTab, Quit, SaveCurrentSearch, SelectTab1, SelectTab2,
     SelectTab3, SelectTab4, SelectTab5, SelectTab6, SelectTab7, SelectTab8, SelectTab9, ToggleHelp,
     ToggleSidebar, TogglePerf, TogglePreview, UndoTag, ZoomIn, ZoomOut, ZoomReset,
 };
@@ -2466,6 +2466,29 @@ impl AppView {
         }
         if let Some(list) = refocus {
             list.update(cx, |l, cx| l.focus_list(window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Switch to the theme `name` (from the status bar's theme menu) and save it.
+    fn set_theme(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pref) = ThemePref::from_name(name) else {
+            return;
+        };
+        if AppConfig::global(cx).theme != pref {
+            cx.global_mut::<AppConfig>().theme = pref;
+            apply_window_appearance_and_zoom(AppZoom::factor(cx), window, cx);
+            self.sidebar.update(cx, |_, cx| cx.notify());
+            self.notify_lists_and_compose(cx);
+            for view in self.thread_views() {
+                view.update(cx, |_, cx| cx.notify());
+            }
+        }
+        let path = AppConfig::global(cx).path.clone();
+        if let Err(err) = config::set_display_str_on_disk(&path, "theme", pref.name()) {
+            self.show_toast(format!("Could not save theme: {err:#}"), true, cx);
+        } else {
+            self.config_stamp = config_file_stamp(&path);
         }
         cx.notify();
     }
@@ -5457,9 +5480,6 @@ impl AppView {
 
         let mut card = div()
             .id("sidebar-context-menu-card")
-            .absolute()
-            .left(left)
-            .top(top)
             .w(menu_w)
             .py_1()
             .rounded_lg()
@@ -5546,7 +5566,12 @@ impl AppView {
                                     }),
                                 )
                         })
-                        .child(lucide_icon(icon).size_4().flex_shrink_0().text_color(icon_fg))
+                        .child(if icon.is_empty() {
+                            // No icon (an unchecked choice): keep the labels aligned.
+                            div().size_4().flex_shrink_0().into_any_element()
+                        } else {
+                            lucide_icon(icon).size_4().flex_shrink_0().text_color(icon_fg).into_any_element()
+                        })
                         .child(
                             div()
                                 .flex_1()
@@ -5605,7 +5630,14 @@ impl AppView {
             )
             .absolute()
             .inset_0()
-            .child(card)
+            // Placed by its measured size, so a long menu opened near the
+            // bottom (the status bar's theme menu) still fits the window.
+            .child(
+                anchored()
+                    .position(point(left, top))
+                    .snap_to_window_with_margin(margin)
+                    .child(card),
+            )
     }
 
     fn render_delete_confirm_overlay(
@@ -6881,6 +6913,9 @@ impl Render for AppView {
             }))
             .on_action(cx.listener(|this, _: &SaveCurrentSearch, window, cx| {
                 this.open_save_current_search(window, cx);
+            }))
+            .on_action(cx.listener(|this, action: &SetTheme, window, cx| {
+                this.set_theme(&action.name, window, cx);
             }))
             .on_action(cx.listener(|this, action: &OpenSavedSearch, window, cx| {
                 this.open_saved_search(action.query.clone(), false, window, cx);

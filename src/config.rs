@@ -25,6 +25,28 @@ pub enum ThemePref {
     Named(&'static crate::themes::Palette),
 }
 
+impl ThemePref {
+    /// The `[display] theme` value for this preference.
+    pub fn name(self) -> &'static str {
+        match self {
+            ThemePref::Auto => "auto",
+            ThemePref::Light => "light",
+            ThemePref::Dark => "dark",
+            ThemePref::Named(p) => p.name,
+        }
+    }
+
+    /// The preference `name` stands for (as `[display] theme` reads it).
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name.trim().to_lowercase().as_str() {
+            "auto" => Some(ThemePref::Auto),
+            "light" => Some(ThemePref::Light),
+            "dark" => Some(ThemePref::Dark),
+            other => crate::themes::find(other).map(ThemePref::Named),
+        }
+    }
+}
+
 /// Default email body rendering preference.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BodyPref {
@@ -908,13 +930,8 @@ fn parse_display(val: &toml::Value, cfg: &mut AppConfig) {
 
     for (key, v) in t {
         match key.as_str() {
-            "theme" => match v.as_str().map(|s| s.trim().to_lowercase()).as_deref() {
-                Some("auto") => cfg.theme = ThemePref::Auto,
-                Some("light") => cfg.theme = ThemePref::Light,
-                Some("dark") => cfg.theme = ThemePref::Dark,
-                Some(name) if crate::themes::find(name).is_some() => {
-                    cfg.theme = ThemePref::Named(crate::themes::find(name).unwrap())
-                }
+            "theme" => match v.as_str().and_then(ThemePref::from_name) {
+                Some(pref) => cfg.theme = pref,
                 _ => cfg.errors.push(format!(
                     "`[display] theme` must be \"auto\", \"light\", \"dark\" or one of: {}",
                     crate::themes::names().join(", ")
@@ -1396,6 +1413,21 @@ pub fn set_display_bool_on_disk(path: &Path, key: &str, value: bool) -> Result<(
     })
 }
 
+/// Update a string setting inside `[display]` in `config.toml`, like
+/// `set_display_bool_on_disk`.
+pub fn set_display_str_on_disk(path: &Path, key: &str, value: &str) -> Result<()> {
+    edit_config_file(path, |doc| {
+        if !doc.contains_key("display") {
+            doc["display"] = toml_edit::Item::Table(toml_edit::Table::new());
+        }
+        let table = doc["display"]
+            .as_table_mut()
+            .ok_or_else(|| anyhow!("`[display]` in config.toml is not a table"))?;
+        table[key] = toml_edit::value(value);
+        Ok(())
+    })
+}
+
 pub fn set_display_u32_on_disk(path: &Path, key: &str, value: u32) -> Result<()> {
     edit_config_file(path, |doc| apply_set_display_u32(doc, key, value))
 }
@@ -1862,6 +1894,15 @@ query = "tag:flagged"
         assert!(with_widths.errors.is_empty(), "errors: {:?}", with_widths.errors);
         assert_eq!(with_widths.authors_width_px, 360);
         assert_eq!(with_widths.date_width_px, 110);
+    }
+
+    #[::core::prelude::v1::test]
+    fn theme_names_round_trip() {
+        for name in ["auto", "light", "dark"].into_iter().chain(crate::themes::names()) {
+            assert_eq!(ThemePref::from_name(name).map(ThemePref::name), Some(name));
+        }
+        assert_eq!(ThemePref::from_name("Catppuccin").map(ThemePref::name), Some("catppuccin-mocha"));
+        assert_eq!(ThemePref::from_name("solarized"), None);
     }
 
     #[::core::prelude::v1::test]

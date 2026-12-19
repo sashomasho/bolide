@@ -407,6 +407,7 @@ mod tests {
             "arrow-left",
             "image",
             "check",
+            "palette",
             "x",
             "paperclip",
             "download",
