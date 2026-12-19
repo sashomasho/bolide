@@ -78,15 +78,7 @@
 # `i` toggles per thread; `--allow-remote-images` overrides.
 # allow-remote-images = false
 
-# Thread-list row height: "compact" (26px), "normal" (34px, default),
-# "comfortable" (40px), "relaxed" (46px), or a pixel number (20-64).
-# line-spacing = "normal"
-
-# Thin horizontal divider between thread-list rows (default true).
-# row-separators = true
-
-# The date at the "start" (default) or "end" of thread-list rows.
-# date-position = "end"
+# ── Message view ──────────────────────────────────────────────────────────
 
 # What the thread view's To / Cc chips show: "name" (default; the address on
 # hover, the address itself when there is no name) or "full" ("Name <address>").
@@ -96,6 +88,8 @@
 # chips in the thread view (default true).
 # attachment-thumbnails = false
 
+# ── Sidebar ───────────────────────────────────────────────────────────────
+
 # Width of the expanded saved-searches sidebar in px (140 - 480, default 220).
 # Dragging the sidebar edge overrides and saves this; double-click resets.
 # sidebar-width = 220
@@ -103,42 +97,40 @@
 # Start with the saved-searches sidebar collapsed to a narrow icon rail (default false).
 # sidebar-collapsed = false
 
-# Width of the thread-list Date and Authors columns in px (also resizable by
-# dragging the column dividers; double-click a divider to reset).
+# ── Thread list: wide layout (one line per thread) ────────────────────────
+# Used while the preview pane is off. Beside the preview the rows stack on
+# two or three lines instead, and these four are ignored.
+
+# Row height: "compact" (26px), "normal" (34px, default),
+# "comfortable" (40px), "relaxed" (46px), or a pixel number (20-64).
+# line-spacing = "normal"
+
+# The date at the "start" (default) or "end" of the row.
+# date-position = "end"
+
+# Width of the Date and Authors columns in px (also resizable by dragging
+# the column dividers; double-click a divider to reset).
 # date-width = 88       # 48 - 200
 # authors-width = 280   # 120 - 560
 
-# Preview pane: the selected thread shows beside the list (Ctrl+\ toggles
-# and saves this). Enter moves into the preview, q / Esc back to the list;
-# Shift+Enter or a double-click opens the thread in its own tab.
+# ── Thread list: beside the preview pane ──────────────────────────────────
+# The selected thread shows beside the list (Ctrl+\ or the tab-bar button
+# toggles it and saves `preview-pane`). Enter moves into the preview, q / Esc
+# back to the list; Shift+Enter or a double-click opens the thread in its own tab.
+# Rows show authors and date, then the subject, then tags.
+
 # preview-pane = false
 # preview-list-width = 440   # 280 - 1200 px; drag the divider, double-click resets
-# preview-row-lines = 3      # list rows beside the preview: 2 or 3 lines
+# preview-row-lines = 3      # 2 puts the tags at the end of the subject line
+
 # Seconds a previewed unread thread shows before it is marked read
 # (0: at once; negative: only when you move into the preview).
 # preview-read-delay = 2
 
-# Dates in the thread list and message headers: "now" / "5m ago" / "3h ago"
-# for mail younger than `relative-hours` (same day only; 0 disables), then
-# the time today, "Yesterday", the weekday within a week, "Dec 3" this year,
-# and "Dec 3, 2025" before. Refreshed every minute.
-# relative-hours = 12   # 0 - 168
+# ── Thread list: both layouts ─────────────────────────────────────────────
 
-# Mouse-wheel speed in the message view and thread list: 1.0 scrolls like WebKitGTK (each
-# notch moves (visible height)^(2/3) px); raise or lower to taste.
-# scroll-speed = 1.0    # 0.25 - 5.0
-
-# Ease wheel and key scrolling over a few frames instead of jumping, like
-# WebKitGTK (off also when the system asks for reduced motion).
-# smooth-scroll = true
-
-# Performance stats in the status bars: frame meter (fps, slowest frame,
-# frames over 25 ms) and search / thread / HTML timings. P toggles it.
-# show-perf = false
-
-# Clock for times of day: "24h", "12h", or "locale" (default: 12h for en_US,
-# en_CA, en_AU, en_NZ, en_PH and en_IN in LC_ALL / LC_TIME / LANG, else 24h).
-# time-format = "locale"
+# Thin horizontal divider between rows (default true).
+# row-separators = true
 
 # Tags omitted from tag pill strips in list rows and message headers. Tags
 # with a `status-icons` slot never show as pills, so they need no entry here;
@@ -151,14 +143,41 @@
 # present. Any tag can have a slot; `[]` turns status icons off.
 status-icons = ["inbox", "replied|passed", "attachment", "encrypted|signed", "flagged"]
 
-# Status icon placement in thread-list rows:
-# - "end" (default): compact icons flush-right after Subject (slot 0 anchored on right)
-# - "before-tags": compact icons inline right before tag pills (no empty gaps)
+# Status icon placement in list rows:
+# - "before-tags" (default): compact icons inline right before tag pills (no empty gaps)
+# - "end": compact icons flush-right after the subject (beside the preview:
+#   after the tags)
 # - "fixed": fixed-width aligned icon columns before tag pills
 # status-icons-position = "end"
 
 # Status icon colors: "tag" (in the tag's color, default) or "none" (all muted grey).
 # icon-colors = "tag"
+
+# ── Dates and times ───────────────────────────────────────────────────────
+
+# Dates in the thread list and message headers: "now" / "5m ago" / "3h ago"
+# for mail younger than `relative-hours` (same day only; 0 disables), then
+# the time today, "Yesterday", the weekday within a week, "Dec 3" this year,
+# and "Dec 3, 2025" before. Refreshed every minute.
+# relative-hours = 12   # 0 - 168
+
+# Clock for times of day: "24h", "12h", or "locale" (default: 12h for en_US,
+# en_CA, en_AU, en_NZ, en_PH and en_IN in LC_ALL / LC_TIME / LANG, else 24h).
+# time-format = "locale"
+
+# ── Scrolling and diagnostics ─────────────────────────────────────────────
+
+# Mouse-wheel speed in the message view and thread list: 1.0 scrolls like WebKitGTK (each
+# notch moves (visible height)^(2/3) px); raise or lower to taste.
+# scroll-speed = 1.0    # 0.25 - 5.0
+
+# Ease wheel and key scrolling over a few frames instead of jumping, like
+# WebKitGTK (off also when the system asks for reduced motion).
+# smooth-scroll = true
+
+# Performance stats in the status bars: frame meter (fps, slowest frame,
+# frames over 25 ms) and search / thread / HTML timings. P toggles it.
+# show-perf = false
 
 # Icons for tags (Lucide icon names or Material Symbols aliases), used by
 # `status-icons`. These are the defaults; add or override any tag. A
