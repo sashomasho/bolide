@@ -47,5 +47,8 @@ nix-shell --run "./target/release/bolide --file ~/Mail/INBOX/cur/<msg>"
 nix-shell --run "./target/release/bolide --sample"
 ```
 
+`just install-desktop` installs the app icon (`assets/icons/`) and a desktop entry that runs this
+checkout's release build, so launchers and bars show Bolide with its icon.
+
 Configuration lives in `~/.config/bolide/config.toml` (see `config.example.toml`), state such as
 query history and compose autosaves in `~/.local/state/bolide/`.

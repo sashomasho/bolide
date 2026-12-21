@@ -48,6 +48,18 @@ check:
 sample: release
     @just _exec {{rel_bin}} --sample --allow-remote-images
 
+# Install the icon and a desktop entry (running this checkout's release build) for the current user
+install-desktop: release
+    #!/usr/bin/env bash
+    set -euo pipefail
+    data="${XDG_DATA_HOME:-$HOME/.local/share}"
+    for f in assets/icons/hicolor/*/apps/bolide.*; do
+        install -Dm644 "$f" "$data/icons/${f#assets/icons/}"
+    done
+    mkdir -p "$data/applications"
+    sed "s|^Exec=bolide$|Exec=$PWD/{{rel_bin}}|" assets/bolide.desktop > "$data/applications/bolide.desktop"
+    echo "Installed to $data (icon: bolide, entry: applications/bolide.desktop)"
+
 # Internal helper: execute directly if already in nix-shell, otherwise via shell.nix preserving args
 [private]
 _exec +cmd:

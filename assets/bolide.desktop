@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Bolide
+GenericName=Mail Client
+Comment=Read and write mail indexed by notmuch
+Exec=bolide
+Icon=bolide
+StartupWMClass=bolide
+Terminal=false
+Categories=Network;Email;
+Keywords=mail;email;notmuch;
