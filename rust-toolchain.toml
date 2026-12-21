@@ -1,0 +1,6 @@
+# The Rust release Bolide builds with: rustup uses it for local builds, and
+# the flake (via rust-overlay) for the Nix package. gpui needs >= 1.100.
+[toolchain]
+channel = "1.100.0"
+profile = "minimal"
+components = ["clippy", "rustfmt"]

@@ -47,6 +47,10 @@ nix-shell --run "./target/release/bolide --file ~/Mail/INBOX/cur/<msg>"
 nix-shell --run "./target/release/bolide --sample"
 ```
 
+As a Nix package: `nix build` (result/bin/bolide, with its desktop entry and icons) or
+`nix run`; other flakes can take `packages.<system>.default` or `overlays.default`. The Rust
+release is pinned in `rust-toolchain.toml` (used by rustup and by the flake).
+
 `just install-desktop` installs the app icon (`assets/icons/`) and a desktop entry that runs this
 checkout's release build, so launchers and bars show Bolide with its icon.
 
