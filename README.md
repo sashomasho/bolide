@@ -63,7 +63,8 @@ It needs no GTK and no WebKit.
 - A GPU with Vulkan support.
 - [notmuch](https://notmuchmail.org), both the library and the `notmuch` command, with a
   database already set up (`notmuch setup` and `notmuch new`). Bolide reads your notmuch
-  config and does not fetch mail itself: use mbsync, offlineimap, getmail or similar for that.
+  config and does not fetch mail itself. [Setting up mail](docs/mail-setup.md) lists the tools
+  for fetching (mbsync, lieer for Gmail, …), sending, tagging and new-mail notifications.
 - To send mail, a sendmail-compatible command such as [msmtp](https://marlam.de/msmtp/).
 - Optional: GnuPG for PGP/MIME, gpgsm for S/MIME.
 
