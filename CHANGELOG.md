@@ -1,0 +1,24 @@
+# Changelog
+
+All notable changes to Bolide are listed here. Versions follow
+[Semantic Versioning](https://semver.org); before 1.0, a minor version may change the config.
+
+## [Unreleased]
+
+## [0.1.0]
+
+The first public release.
+
+- notmuch thread list with saved searches, tabs, query history and a preview pane
+- conversation view with find in thread, HTML mail rendered by Blitz and remote images blocked
+  by default
+- tagging with completion, marks, a visual selection mode and undo
+- composing, replying and forwarding, with address completion, signatures, attachments, an
+  external editor and draft autosave
+- PGP/MIME and S/MIME through notmuch, calendar invite cards and part filters
+- built-in and custom themes, configurable key bindings, zoom, and a config that reloads while
+  the app runs
+- Wayland, with X11 as an optional build feature; a Nix flake
+
+[Unreleased]: https://github.com/sashomasho/bolide/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/sashomasho/bolide/releases/tag/v0.1.0

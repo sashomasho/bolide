@@ -1,5 +1,7 @@
 # Bolide
 
+[![CI](https://github.com/sashomasho/bolide/actions/workflows/ci.yml/badge.svg)](https://github.com/sashomasho/bolide/actions/workflows/ci.yml)
+
 A fast, keyboard-driven [notmuch](https://notmuchmail.org) email client for Linux, inspired
 by [Astroid](https://github.com/astroidmail/astroid). It is written in Rust: the interface uses
 [GPUI](https://gpui.rs) and HTML mail is drawn by [Blitz](https://github.com/DioxusLabs/blitz).
@@ -69,6 +71,19 @@ It needs no GTK and no WebKit.
 - Optional: GnuPG for PGP/MIME, gpgsm for S/MIME.
 
 ## Installing
+
+### Prebuilt binaries
+
+Every [release](https://github.com/sashomasho/bolide/releases) has tarballs for x86_64 and
+aarch64 Linux. They run on any distribution from Ubuntu 22.04 (glibc 2.35) onwards that has
+notmuch installed. Each tarball is laid out as an install prefix, so this puts the binary in
+`~/.local/bin` and the desktop entry and icons in `~/.local/share`:
+
+```sh
+tar -xzf bolide-v*-x86_64-linux.tar.gz -C ~/.local --strip-components=1
+```
+
+The binaries include X11 support.
 
 ### With Nix
 
