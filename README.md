@@ -61,3 +61,13 @@ checkout's release build, so launchers and bars show Bolide with its icon.
 
 Configuration lives in `~/.config/bolide/config.toml` (see `config.example.toml`), state such as
 query history and compose autosaves in `~/.local/state/bolide/`.
+
+## License
+
+Copyright (C) 2026 Alex Yosifov
+
+Bolide is free software: you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version. See [LICENSE](LICENSE).
+
+It links [notmuch](https://notmuchmail.org), which is GPL-3.0-or-later as well.

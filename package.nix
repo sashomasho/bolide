@@ -78,6 +78,7 @@ rustPlatform.buildRustPackage {
 
   meta = {
     description = "Keyboard-driven notmuch mail client (Astroid-inspired), native Wayland via GPUI";
+    license = lib.licenses.gpl3Plus;
     mainProgram = "bolide";
     platforms = lib.platforms.linux;
   };
