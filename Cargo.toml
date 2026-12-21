@@ -3,6 +3,13 @@ name = "bolide"
 version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
+description = "A fast, keyboard-driven notmuch email client inspired by Astroid"
+readme = "README.md"
+repository = "https://github.com/sashomasho/bolide"
+homepage = "https://github.com/sashomasho/bolide"
+keywords = ["email", "notmuch", "mail-client", "gpui"]
+categories = ["email", "gui"]
+rust-version = "1.100"
 
 [dependencies]
 anyhow = "1"

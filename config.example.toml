@@ -267,7 +267,7 @@ status-icons = ["inbox", "replied|passed", "attachment", "encrypted|signed", "fl
 # Window focus also triggers an immediate check. Set to 0 to disable periodic polling (5..3600).
 # poll-seconds = 30
 
-# Composing, sending, drafts, signatures, and external editor (same schema as notmuch-tauri).
+# Composing, sending, drafts, signatures, and external editor.
 [compose]
 # Command mail is piped to (recipients passed after `--`).
 # sendmail = "msmtp --read-envelope-from"
