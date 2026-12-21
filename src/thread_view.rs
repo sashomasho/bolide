@@ -59,7 +59,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use image::Frame;
@@ -261,7 +261,7 @@ impl MessageSlot {
     /// Take a refreshed meta from notmuch. A Cc that only the parsed file gave
     /// (notmuch returned none) is kept while the file is the same.
     fn replace_meta(&mut self, mut meta: ThreadMessageMeta) {
-        if meta.cc.is_empty() && meta.path == self.meta.path {
+        if meta.cc.is_empty() && same_maildir_file(&meta.path, &self.meta.path) {
             meta.cc = std::mem::take(&mut self.meta.cc);
         }
         if meta.to != self.meta.to || meta.cc != self.meta.cc {
@@ -269,6 +269,26 @@ impl MessageSlot {
         }
         self.meta = meta;
     }
+}
+
+/// Whether two paths name the same maildir file: notmuch's flag sync
+/// (`synchronize_flags`) renames a message when its tags change, moving it
+/// from `new/` to `cur/` and rewriting the `:2,FLAGS` suffix, but its content
+/// is unchanged, so what is already loaded and drawn for it stays.
+fn same_maildir_file(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    let unique = |p: &Path| {
+        let name = p.file_name()?.to_str()?;
+        let base = name.split_once(':').map_or(name, |(base, _)| base);
+        let sub = p.parent()?;
+        if !matches!(sub.file_name()?.to_str()?, "new" | "cur") {
+            return None;
+        }
+        Some((sub.parent()?.to_path_buf(), base.to_string()))
+    };
+    matches!((unique(a), unique(b)), (Some(x), Some(y)) if x == y)
 }
 
 /// The subject a message card shows: the one decrypting revealed, else the
@@ -1354,7 +1374,7 @@ impl ThreadView {
                 .messages
                 .iter()
                 .zip(detail.messages.iter())
-                .all(|(old, new)| old.meta.id == new.id && old.meta.path == new.path);
+                .all(|(old, new)| old.meta.id == new.id && same_maildir_file(&old.meta.path, &new.path));
 
         if same_shape {
             for (slot, meta) in self.messages.iter_mut().zip(detail.messages) {
@@ -1380,7 +1400,7 @@ impl ThreadView {
         let mut rebuilt = Vec::with_capacity(detail.messages.len());
         for meta in detail.messages {
             if let Some(mut slot) = existing.remove(&meta.id) {
-                let path_changed = slot.meta.path != meta.path;
+                let path_changed = !same_maildir_file(&slot.meta.path, &meta.path);
                 slot.replace_meta(meta);
                 if path_changed {
                     slot.loaded = None;
@@ -4667,3 +4687,23 @@ fn estimate_plain_text_match_y(
     header_and_pad + (visual_lines as f32) * line_h
 }
 
+
+#[cfg(test)]
+mod maildir_tests {
+    use super::same_maildir_file;
+    use std::path::Path;
+
+    #[::core::prelude::v1::test]
+    fn a_flag_rename_is_the_same_file() {
+        let p = |s: &str| Path::new(s).to_path_buf();
+        // Reading it: new/ -> cur/, Seen flag added.
+        assert!(same_maildir_file(&p("/m/INBOX/new/1734.M1P2.host"), &p("/m/INBOX/cur/1734.M1P2.host:2,S")));
+        // Flagging it.
+        assert!(same_maildir_file(&p("/m/INBOX/cur/1734.M1P2.host:2,S"), &p("/m/INBOX/cur/1734.M1P2.host:2,FS")));
+        // Another folder or another file is not.
+        assert!(!same_maildir_file(&p("/m/INBOX/cur/1734.M1P2.host:2,S"), &p("/m/Archive/cur/1734.M1P2.host:2,S")));
+        assert!(!same_maildir_file(&p("/m/INBOX/cur/1734.M1P2.host:2,S"), &p("/m/INBOX/cur/1999.M5P6.host:2,S")));
+        // Outside a maildir only the same path is.
+        assert!(!same_maildir_file(&p("/tmp/a.eml"), &p("/tmp/a.eml:2,S")));
+    }
+}
