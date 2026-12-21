@@ -22,13 +22,15 @@
       toolchain = pkgs: pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
     in {
       # `nix build` / `nix run`: see package.nix.
-      packages = forAll (pkgs: {
+      # `.#x11` adds X11 support (Wayland-only by default).
+      packages = forAll (pkgs: rec {
         default = pkgs.callPackage ./package.nix {
           rustPlatform = pkgs.makeRustPlatform {
             cargo = toolchain pkgs;
             rustc = toolchain pkgs;
           };
         };
+        x11 = default.override { withX11 = true; };
       });
 
       # For other flakes: `nixpkgs.overlays = [ bolide.overlays.default ]`,

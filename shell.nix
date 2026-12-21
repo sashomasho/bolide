@@ -10,6 +10,8 @@ let
     notmuch
     openssl
     cacert
+    # For `--features x11`.
+    libxcb
   ];
 in
 pkgs.mkShell {

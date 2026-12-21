@@ -7185,10 +7185,31 @@ fn fix_large_allocations() {
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 fn fix_large_allocations() {}
 
+/// Whether there is a display server to open the window on: Wayland
+/// (`WAYLAND_DISPLAY`), or X11 (`DISPLAY`) in a build with the `x11` feature,
+/// as GPUI picks them.
+fn display_check(wayland: bool, x11_display: bool, x11_built: bool) -> Result<(), &'static str> {
+    match (wayland, x11_display, x11_built) {
+        (true, _, _) | (false, true, true) => Ok(()),
+        (false, true, false) => Err(
+            "only an X11 display ($DISPLAY) is set, and this build has no X11 support: \
+             run it under Wayland, or build it with `--features x11`",
+        ),
+        (false, false, _) => Err("no display: WAYLAND_DISPLAY (or DISPLAY) isn't set"),
+    }
+}
+
 fn main() {
     fix_large_allocations();
     attachments::clean_temp();
     let cli = Cli::parse();
+    // GPUI quietly runs headless (no window at all) when the environment names
+    // no display server this build can use: say so and stop instead.
+    let env_set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    if let Err(msg) = display_check(env_set("WAYLAND_DISPLAY"), env_set("DISPLAY"), cfg!(feature = "x11")) {
+        eprintln!("bolide: {msg}");
+        std::process::exit(1);
+    }
     let mut cfg = load_config(cli.config.as_deref());
     filters::set_active(cfg.part_filters.clone());
 
@@ -7292,5 +7313,19 @@ mod lightbox_tests {
         assert_eq!(image_point(pan, old), image_point(after, new));
         // About the middle, a centred image stays centred.
         assert_eq!(pan_about((0.0, 0.0), (0.0, 0.0), 1.0, 3.0), (0.0, 0.0));
+    }
+}
+
+#[cfg(test)]
+mod display_tests {
+    use super::display_check;
+
+    #[::core::prelude::v1::test]
+    fn a_window_needs_a_display_the_build_can_use() {
+        assert!(display_check(true, false, false).is_ok(), "Wayland");
+        assert!(display_check(true, true, false).is_ok(), "Wayland wins over X11");
+        assert!(display_check(false, true, true).is_ok(), "X11 in an x11 build");
+        assert!(display_check(false, true, false).unwrap_err().contains("--features x11"));
+        assert!(display_check(false, false, true).is_err(), "nothing set");
     }
 }

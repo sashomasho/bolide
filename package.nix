@@ -1,5 +1,6 @@
 # Bolide as a Nix package: `nix build` -> result/bin/bolide, with its desktop
-# entry and hicolor icons (from assets/).
+# entry and hicolor icons (from assets/). Wayland only unless `withX11`
+# (the `x11` Cargo feature): `nix build .#x11`, or `.override { withX11 = true; }`.
 {
   lib,
   rustPlatform,
@@ -14,6 +15,8 @@
   notmuch,
   openssl,
   aws-lc,
+  libxcb,
+  withX11 ? false,
 }:
 
 rustPlatform.buildRustPackage {
@@ -24,6 +27,8 @@ rustPlatform.buildRustPackage {
   src = ./.;
 
   cargoLock.lockFile = ./Cargo.lock;
+
+  buildFeatures = lib.optional withX11 "x11";
 
   nativeBuildInputs = [
     pkg-config
@@ -42,7 +47,9 @@ rustPlatform.buildRustPackage {
     openssl
     # rustls' crypto (aws-lc-sys): nixpkgs has it link the system library.
     aws-lc
-  ];
+  ]
+  # X11 links libxcb and libxkbcommon-x11 (in libxkbcommon).
+  ++ lib.optional withX11 libxcb;
 
   # GPUI opens Vulkan, Wayland and xkbcommon at run time (dlopen), so they
   # go on the binary's RUNPATH; Vulkan finds the GPU driver itself
