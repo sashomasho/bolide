@@ -13,8 +13,6 @@ use blitz_traits::events::{
     BlitzPointerEvent, BlitzPointerId, MouseEventButton, MouseEventButtons, Point as BlitzPoint,
     PointerCoords, PointerDetails, UiEvent, UiEventData,
 };
-use blitz_traits::navigation::{NavigationOptions, NavigationProvider};
-use blitz_traits::net::{Bytes, NetHandler, NetProvider, Request};
 use blitz_traits::shell::{ColorScheme, Viewport};
 use blitz_traits::time::Timestamp;
 use cursor_icon::CursorIcon;
@@ -34,11 +32,13 @@ use std::time::{Duration, Instant};
 
 mod fit;
 mod layout_fixes;
+mod net;
 use fit::{
     FIT_PASSES, OVERFLOW_SLACK_CSS, fit_factor, measure_content_height_css,
     measure_content_width_css, scaling_helped,
 };
 use layout_fixes::rescue_blitz_table_layout;
+use net::{EmailNavigationProvider, EmailNetProvider, NetResourceCache};
 
 actions!(blitz_view, [CopySelection]);
 
@@ -53,14 +53,6 @@ const KEEP_TILES: u32 = 3;
 const MAX_CONTENT_HEIGHT: f32 = 1_000_000.0;
 /// Default CSS viewport height used during auto-height layout (for `vh` units).
 const AUTO_LAYOUT_VIEWPORT_H_CSS: f32 = 800.0;
-
-/// Shared in-memory cache of fetched remote `http(s)` email resources (images,
-/// stylesheets) so rebuilding the Blitz DOM (e.g. for Find in Thread highlights
-/// or reopening a thread) replays cached bytes synchronously with zero network
-/// refetch and zero missing-image flicker.
-type NetResourceCache = Arc<Mutex<HashMap<String, (String, Bytes)>>>;
-
-const MAX_NET_CACHE_ENTRIES: usize = 256;
 
 /// App-wide shared Blitz resources stored in GPUI's `Global` map so opening
 /// multiple HTML messages in a thread reuses a single tokio runtime, font
@@ -122,103 +114,6 @@ pub enum BlitzSizing {
     /// Grow vertically to the email's laid-out document height and paint in
     /// vertical tiles, letting an outer GPUI scroll container scroll the thread.
     AutoHeight,
-}
-
-/// Wraps a `NetHandler` to record fetched remote bytes in the shared in-memory
-/// cache before forwarding to Blitz.
-struct CachingNetHandler {
-    request_url: String,
-    cache: NetResourceCache,
-    inner: Box<dyn NetHandler>,
-}
-
-impl NetHandler for CachingNetHandler {
-    fn bytes(self: Box<Self>, resolved_url: String, bytes: Bytes) {
-        if let Ok(mut map) = self.cache.lock() {
-            if map.len() >= MAX_NET_CACHE_ENTRIES && !map.contains_key(&self.request_url) {
-                map.clear();
-            }
-            map.insert(self.request_url, (resolved_url.clone(), bytes.clone()));
-        }
-        self.inner.bytes(resolved_url, bytes);
-    }
-
-    fn error(self: Box<Self>, url: String, error: String) {
-        self.inner.error(url, error);
-    }
-}
-
-/// Network provider for Blitz that always permits inline `data:` URIs (used for
-/// `cid:` email attachments), replays cached `http(s)` resources synchronously,
-/// and gates live `http:`/`https:` requests on the user's remote-image toggle.
-struct EmailNetProvider {
-    inner: blitz_net::Provider,
-    allow_remote: bool,
-    cache: NetResourceCache,
-    /// Bumped when a resource arrives, so the view repaints.
-    net_version: Arc<AtomicU64>,
-}
-
-impl EmailNetProvider {
-    fn new(allow_remote: bool, net_version: Arc<AtomicU64>, cache: NetResourceCache) -> Self {
-        let bump = net_version.clone();
-        let waker = Arc::new(move |_doc_id: usize| {
-            bump.fetch_add(1, Ordering::Release);
-        });
-        Self {
-            inner: blitz_net::Provider::new(Some(waker)),
-            allow_remote,
-            cache,
-            net_version,
-        }
-    }
-}
-
-impl NetProvider for EmailNetProvider {
-    fn fetch(&self, doc_id: usize, request: Request, handler: Box<dyn NetHandler>) {
-        let scheme = request.url.scheme();
-        if scheme == "data" {
-            self.inner.fetch(doc_id, request, handler);
-        } else if self.allow_remote && (scheme == "http" || scheme == "https") {
-            let key = request.url.to_string();
-            let cached = self
-                .cache
-                .lock()
-                .ok()
-                .and_then(|map| map.get(&key).cloned());
-            if let Some((resolved_url, bytes)) = cached {
-                handler.bytes(resolved_url, bytes);
-                // Fetches can start mid-layout (a background image once the
-                // stylesheets are in): a replay there has to ask for the
-                // repaint a download would.
-                self.net_version.fetch_add(1, Ordering::Release);
-            } else {
-                let wrapped = Box::new(CachingNetHandler {
-                    request_url: key,
-                    cache: self.cache.clone(),
-                    inner: handler,
-                });
-                self.inner.fetch(doc_id, request, wrapped);
-            }
-        } else {
-            let url = request.url.to_string();
-            handler.error(url, "remote resource blocked by email viewer".to_string());
-        }
-    }
-}
-
-/// Captures link clicks from Blitz so GPUI can open external links in the
-/// system browser or scroll to in-page `#fragment` anchors.
-struct EmailNavigationProvider {
-    pending: Arc<Mutex<Vec<String>>>,
-}
-
-impl NavigationProvider for EmailNavigationProvider {
-    fn navigate_to(&self, options: NavigationOptions) {
-        if let Ok(mut queue) = self.pending.lock() {
-            queue.push(options.url.to_string());
-        }
-    }
 }
 
 #[derive(Clone)]

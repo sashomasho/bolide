@@ -1,5 +1,6 @@
 use super::fit::MIN_FIT;
 use super::*;
+use blitz_traits::net::{Bytes, NetHandler, NetProvider, Request};
 
 #[::core::prelude::v1::test]
 fn a_panic_in_guarded_code_is_none_and_keeps_what_was_done() {
