@@ -26,11 +26,15 @@ pub fn tag_hue(tag: &str) -> f32 {
 
 /// Perceptually uniform OKLCH pill colors `(bg, fg)` for `hue_deg`, tuned to
 /// match `notmuch-tauri` in both light and dark themes.
+///
+/// The dark background is more saturated, so dark hues stay apart (orange and
+/// yellow otherwise both read as brown); it is as saturated as sRGB allows
+/// at that lightness for hues that can't reach it.
 pub fn hue_pill_colors(hue_deg: f32, dark: bool) -> (Hsla, Hsla) {
     let hue = hue_deg.rem_euclid(360.0);
     if dark {
         (
-            oklch_to_hsla(0.33, 0.06, hue),
+            oklch_to_hsla_in_gamut(0.33, 0.09, hue),
             oklch_to_hsla(0.86, 0.09, hue),
         )
     } else {
@@ -49,6 +53,32 @@ pub(super) fn oklch_to_hsla(l: f32, c: f32, h_deg: f32) -> Hsla {
         .components
         .map(|x| x.clamp(0.0, 1.0));
     Rgba { r, g, b, a: 1.0 }.into()
+}
+
+/// Like [`oklch_to_hsla`], but lowers the chroma until the color fits in
+/// sRGB instead of clipping its channels, so hue and lightness stay exact.
+pub(super) fn oklch_to_hsla_in_gamut(l: f32, c: f32, h_deg: f32) -> Hsla {
+    let fits = |c: f32| {
+        OpaqueColor::<Oklch>::new([l, c, h_deg])
+            .convert::<Srgb>()
+            .components
+            .iter()
+            .all(|x| (-1e-4..=1.0 + 1e-4).contains(x))
+    };
+    if fits(c) {
+        return oklch_to_hsla(l, c, h_deg);
+    }
+    // Grey always fits; bisect for the largest chroma that does.
+    let (mut lo, mut hi) = (0.0, c);
+    for _ in 0..16 {
+        let mid = (lo + hi) / 2.0;
+        if fits(mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    oklch_to_hsla(l, lo, h_deg)
 }
 
 /// Parse `#rrggbb` or `#rgb` into `0x00RRGGBB`.

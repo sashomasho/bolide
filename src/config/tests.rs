@@ -1,3 +1,4 @@
+use super::colors::oklch_to_hsla_in_gamut;
 use super::edit::{apply_reorder_searches, apply_set_display_u32, apply_upsert_search};
 use super::load::parse_config_str;
 use super::*;
@@ -547,4 +548,25 @@ fn parses_compose_config_and_key_scope() {
         cfg.keys.get("compose").and_then(|m| m.get("send")).cloned(),
         Some(vec!["C-Enter".to_string()])
     );
+}
+
+#[::core::prelude::v1::test]
+fn out_of_gamut_pill_colors_lose_chroma_not_hue_or_lightness() {
+    use color::{Oklch, OpaqueColor, Srgb};
+    let back = |c: Hsla| {
+        let c = Rgba::from(c);
+        OpaqueColor::<Srgb>::new([c.r, c.g, c.b])
+            .convert::<Oklch>()
+            .components
+    };
+    // Red fits at this lightness and chroma: nothing changes.
+    assert_eq!(
+        oklch_to_hsla_in_gamut(0.33, 0.09, 30.0),
+        oklch_to_hsla(0.33, 0.09, 30.0)
+    );
+    // Yellow doesn't: it keeps its lightness and hue, with less chroma.
+    let [l, c, h] = back(oklch_to_hsla_in_gamut(0.33, 0.09, 90.0));
+    assert!((l - 0.33).abs() < 0.005, "lightness {l}");
+    assert!((h - 90.0).abs() < 1.0, "hue {h}");
+    assert!(c > 0.06 && c < 0.09, "chroma {c}");
 }

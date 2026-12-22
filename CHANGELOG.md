@@ -7,6 +7,7 @@ All notable changes to Bolide are listed here. Versions follow
 
 - tags without a `[tag-colors]` entry now get one of twelve evenly spaced hues instead of any hue,
   so their colors are easier to tell apart; most tags change color
+- tag pills in dark themes have more saturated backgrounds, so neighboring hues stay apart
 
 ## [0.1.0] - 2026-12-21
 
