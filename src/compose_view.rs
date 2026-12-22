@@ -16,11 +16,7 @@ use crate::compose::{self, ComposeStart, Draft, SendResult};
 use crate::config::AppConfig;
 use crate::editor;
 use crate::icons::lucide_icon;
-use crate::keymap::{
-    CompleteAccept, CompleteNext, CompletePrev, ComposeAttach, ComposeEditBody, ComposeEscape,
-    ComposeExternalEditor, ComposeNextField, ComposePrevField, ComposeSaveDraft, ComposeSend,
-    ComposeToggleSignature, ConfirmOverlay, DismissOverlay,
-};
+use crate::keymap;
 use gpui_kit::component::{
     ActiveTheme, Sizable, Theme,
     input::{Input, InputEvent, InputState, Position, Textarea, TextareaState},
@@ -1093,38 +1089,46 @@ impl ComposeView {
         let active_sugg = self.sugg.as_ref().filter(|s| s.field == field);
         let input_el = div()
             .key_context("ComposeAddressField")
-            .on_action(cx.listener(move |this, _: &CompleteAccept, window, cx| {
-                if let Some(item) = this
-                    .sugg
-                    .as_ref()
-                    .filter(|s| s.field == field)
-                    .and_then(|s| s.items.get(s.selected))
-                    .cloned()
-                {
-                    this.accept_address(field, &item, window, cx);
-                } else {
-                    this.focus_next_header_field(window, cx);
-                }
-            }))
-            .on_action(cx.listener(move |this, _: &CompleteNext, _window, cx| {
-                if let Some(s) = this.sugg.as_mut().filter(|s| s.field == field)
-                    && !s.items.is_empty()
-                {
-                    s.selected = (s.selected + 1) % s.items.len();
-                    cx.notify();
-                }
-            }))
-            .on_action(cx.listener(move |this, _: &CompletePrev, _window, cx| {
-                if let Some(s) = this.sugg.as_mut().filter(|s| s.field == field)
-                    && !s.items.is_empty()
-                {
-                    s.selected = (s.selected + s.items.len() - 1) % s.items.len();
-                    cx.notify();
-                }
-            }))
-            .on_action(cx.listener(|this, _: &ComposePrevField, window, cx| {
-                this.focus_prev_header_field(window, cx);
-            }))
+            .on_action(
+                cx.listener(move |this, _: &keymap::CompleteAccept, window, cx| {
+                    if let Some(item) = this
+                        .sugg
+                        .as_ref()
+                        .filter(|s| s.field == field)
+                        .and_then(|s| s.items.get(s.selected))
+                        .cloned()
+                    {
+                        this.accept_address(field, &item, window, cx);
+                    } else {
+                        this.focus_next_header_field(window, cx);
+                    }
+                }),
+            )
+            .on_action(
+                cx.listener(move |this, _: &keymap::CompleteNext, _window, cx| {
+                    if let Some(s) = this.sugg.as_mut().filter(|s| s.field == field)
+                        && !s.items.is_empty()
+                    {
+                        s.selected = (s.selected + 1) % s.items.len();
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_action(
+                cx.listener(move |this, _: &keymap::CompletePrev, _window, cx| {
+                    if let Some(s) = this.sugg.as_mut().filter(|s| s.field == field)
+                        && !s.items.is_empty()
+                    {
+                        s.selected = (s.selected + s.items.len() - 1) % s.items.len();
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &keymap::ComposePrevField, window, cx| {
+                    this.focus_prev_header_field(window, cx);
+                }),
+            )
             .flex()
             .flex_col()
             .child(
@@ -1405,10 +1409,10 @@ impl ComposeView {
             .occlude()
             .track_focus(&self.confirm_focus)
             .key_context("ConfirmCompose")
-            .on_action(cx.listener(|this, _: &ConfirmOverlay, window, cx| {
+            .on_action(cx.listener(|this, _: &keymap::ConfirmOverlay, window, cx| {
                 this.confirm_pending(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &DismissOverlay, window, cx| {
+            .on_action(cx.listener(|this, _: &keymap::DismissOverlay, window, cx| {
                 this.dismiss_pending(window, cx);
             }))
             .on_mouse_down(
@@ -1562,12 +1566,16 @@ impl Render for ComposeView {
 
         let from_content = div()
             .key_context("ComposeHeaderField")
-            .on_action(cx.listener(|this, _: &ComposeNextField, window, cx| {
-                this.focus_next_header_field(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ComposePrevField, window, cx| {
-                this.focus_prev_header_field(window, cx);
-            }))
+            .on_action(
+                cx.listener(|this, _: &keymap::ComposeNextField, window, cx| {
+                    this.focus_next_header_field(window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &keymap::ComposePrevField, window, cx| {
+                    this.focus_prev_header_field(window, cx);
+                }),
+            )
             .flex()
             .flex_col()
             .gap_1()
@@ -1657,12 +1665,16 @@ impl Render for ComposeView {
 
         let subject_content = div()
             .key_context("ComposeHeaderField")
-            .on_action(cx.listener(|this, _: &ComposeNextField, window, cx| {
-                this.focus_next_header_field(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ComposePrevField, window, cx| {
-                this.focus_prev_header_field(window, cx);
-            }))
+            .on_action(
+                cx.listener(|this, _: &keymap::ComposeNextField, window, cx| {
+                    this.focus_next_header_field(window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &keymap::ComposePrevField, window, cx| {
+                    this.focus_prev_header_field(window, cx);
+                }),
+            )
             .child(
                 Input::new(&self.subject_input)
                     .appearance(false)
@@ -1685,25 +1697,33 @@ impl Render for ComposeView {
             } else {
                 "ComposeView"
             })
-            .on_action(cx.listener(|this, _: &ComposeSend, window, cx| {
+            .on_action(cx.listener(|this, _: &keymap::ComposeSend, window, cx| {
                 this.request_send(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ComposeSaveDraft, window, cx| {
-                this.save_draft_now(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ComposeAttach, window, cx| {
+            .on_action(
+                cx.listener(|this, _: &keymap::ComposeSaveDraft, window, cx| {
+                    this.save_draft_now(window, cx);
+                }),
+            )
+            .on_action(cx.listener(|this, _: &keymap::ComposeAttach, window, cx| {
                 this.attach_files(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ComposeEditBody, window, cx| {
-                this.focus_body(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ComposeToggleSignature, window, cx| {
-                this.toggle_signature(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ComposeExternalEditor, window, cx| {
-                this.edit_externally(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ComposeEscape, window, cx| {
+            .on_action(
+                cx.listener(|this, _: &keymap::ComposeEditBody, window, cx| {
+                    this.focus_body(window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &keymap::ComposeToggleSignature, window, cx| {
+                    this.toggle_signature(window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &keymap::ComposeExternalEditor, window, cx| {
+                    this.edit_externally(window, cx);
+                }),
+            )
+            .on_action(cx.listener(|this, _: &keymap::ComposeEscape, window, cx| {
                 this.handle_escape_in_input(window, cx);
             }))
             .when_some(self.load_error.as_ref(), |el, err| {

@@ -2,6 +2,7 @@
 //! "auto": a few semantic colours per scheme (from its published palette),
 //! spread over the UI kit's theme colours by `apply`.
 
+use crate::keymap;
 use gpui_kit::Hsla;
 use gpui_kit::component::Theme;
 use std::borrow::Cow;
@@ -713,8 +714,7 @@ pub fn menu(
             shortcut: None,
             enabled: true,
             run: MenuRun::new(move |window, cx| {
-                window
-                    .dispatch_action(Box::new(crate::keymap::SetTheme { name: name.clone() }), cx);
+                window.dispatch_action(Box::new(keymap::SetTheme { name: name.clone() }), cx);
             }),
         }
     };

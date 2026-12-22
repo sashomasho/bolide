@@ -16,13 +16,7 @@ use crate::config::{
 };
 use crate::dates;
 use crate::icons::{lucide_icon, tag_icon_tooltip};
-use crate::keymap::{
-    CompleteAccept, CompleteNext, CompletePrev, ListArchive, ListBottom, ListClearMarks,
-    ListDelete, ListDown, ListEditTags, ListHalfPageDown, ListHalfPageUp, ListMarkAll,
-    ListNextUnread, ListOpen, ListOpenTab, ListPageDown, ListPageUp, ListPrevUnread, ListRefresh,
-    ListSearch, ListSender, ListSpam, ListToggleFlag, ListToggleMark, ListToggleUnread, ListTop,
-    ListUp, ListVisual, QueryEscape, SaveCurrentSearch, UndoTag, ZoomReset,
-};
+use crate::keymap;
 use crate::menu::{self, MenuItem, MenuRequest, MenuRun};
 use crate::notmuch_db::{
     DbRevision, SearchChanges, SearchEvent, TagUpdate, ThreadRow, all_tags as load_all_tags,
@@ -852,19 +846,19 @@ impl ThreadListView {
             item(
                 "external-link",
                 "Open".into(),
-                key(&ListOpen),
+                key(&keymap::ListOpen),
                 on_row(|this, ix, cx| this.open_thread_at(ix, false, cx)),
             ),
             item(
                 "app-window",
                 "Open in tab".into(),
-                key(&ListOpenTab),
+                key(&keymap::ListOpenTab),
                 on_row(|this, ix, cx| this.open_thread_at(ix, true, cx)),
             ),
             item(
                 "user-search",
                 "More from sender".into(),
-                key(&ListSender),
+                key(&keymap::ListSender),
                 on_row(|this, ix, cx| {
                     if let Some(row) = this.threads.get(ix) {
                         cx.emit(ThreadListEvent::SearchSender {
@@ -884,19 +878,19 @@ impl ThreadListView {
                         "Back to inbox"
                     }
                 ),
-                key(&ListArchive),
+                key(&keymap::ListArchive),
                 run(Self::archive),
             ),
             item(
                 "shield-alert",
                 format!("{}{n}", if all("spam") { "Not spam" } else { "Spam" }),
-                key(&ListSpam),
+                key(&keymap::ListSpam),
                 run(Self::spam),
             ),
             item(
                 "trash",
                 format!("{}{n}", if all("deleted") { "Undelete" } else { "Delete" }),
-                key(&ListDelete),
+                key(&keymap::ListDelete),
                 run(Self::delete),
             ),
             MenuItem::Separator,
@@ -910,26 +904,26 @@ impl ThreadListView {
                         "Mark unread"
                     }
                 ),
-                key(&ListToggleUnread),
+                key(&keymap::ListToggleUnread),
                 run(Self::toggle_unread),
             ),
             item(
                 "star",
                 format!("{}{n}", if has("flagged") { "Unflag" } else { "Flag" }),
-                key(&ListToggleFlag),
+                key(&keymap::ListToggleFlag),
                 run(Self::toggle_flag),
             ),
             item(
                 "tag",
                 format!("Edit tags…{n}"),
-                key(&ListEditTags),
+                key(&keymap::ListEditTags),
                 run(Self::edit_tags_on_targets),
             ),
             MenuItem::Separator,
             item(
                 if on_marked { "square-check" } else { "square" },
                 if on_marked { "Unmark" } else { "Mark" }.into(),
-                key(&ListToggleMark),
+                key(&keymap::ListToggleMark),
                 on_row(|this, ix, cx| this.toggle_mark_at(ix, false, cx)),
             ),
         ];
@@ -937,7 +931,7 @@ impl ThreadListView {
             items.push(item(
                 "x",
                 "Clear marks".into(),
-                key(&ListClearMarks),
+                key(&keymap::ListClearMarks),
                 run(Self::clear_marks),
             ));
         }
@@ -1563,7 +1557,7 @@ impl ThreadListView {
                 "Undo last tag change (u)",
                 false,
                 true,
-                MenuRun::new(|window, cx| window.dispatch_action(Box::new(UndoTag), cx)),
+                MenuRun::new(|window, cx| window.dispatch_action(Box::new(keymap::UndoTag), cx)),
             ),
             Tool::button(
                 "tb-save-search",
@@ -1571,7 +1565,9 @@ impl ThreadListView {
                 "Save current search (W)",
                 false,
                 true,
-                MenuRun::new(|window, cx| window.dispatch_action(Box::new(SaveCurrentSearch), cx)),
+                MenuRun::new(|window, cx| {
+                    window.dispatch_action(Box::new(keymap::SaveCurrentSearch), cx)
+                }),
             ),
         ];
 
@@ -1676,7 +1672,7 @@ impl ThreadListView {
 
         div()
             .key_context("QueryBar")
-            .on_action(cx.listener(|this, _: &QueryEscape, window, cx| {
+            .on_action(cx.listener(|this, _: &keymap::QueryEscape, window, cx| {
                 if this.cancel_query_walk(window, cx) || this.cancel_history_walk(window, cx) {
                     return;
                 }
@@ -1684,18 +1680,18 @@ impl ThreadListView {
                 window.focus(&this.focus_handle, cx);
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &ListSearch, window, cx| {
+            .on_action(cx.listener(|this, _: &keymap::ListSearch, window, cx| {
                 this.focus_query_bar(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &CompleteAccept, window, cx| {
+            .on_action(cx.listener(|this, _: &keymap::CompleteAccept, window, cx| {
                 this.accept_query_suggestion(None, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &CompleteNext, window, cx| {
+            .on_action(cx.listener(|this, _: &keymap::CompleteNext, window, cx| {
                 if !this.step_query_suggestion(1, window, cx) {
                     this.step_history(1, window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &CompletePrev, window, cx| {
+            .on_action(cx.listener(|this, _: &keymap::CompletePrev, window, cx| {
                 if !this.step_query_suggestion(-1, window, cx) {
                     this.step_history(-1, window, cx);
                 }
@@ -2509,7 +2505,7 @@ impl ThreadListView {
                                 .text_color(theme.foreground)
                                 .cursor_pointer()
                                 .on_click(|_, window, cx| {
-                                    window.dispatch_action(Box::new(ZoomReset), cx);
+                                    window.dispatch_action(Box::new(keymap::ZoomReset), cx);
                                 })
                                 .child(format!("{zoom_pct}%")),
                         )
@@ -2672,64 +2668,78 @@ impl Render for ThreadListView {
                     .relative()
                     .track_focus(&self.focus_handle)
                     .key_context("ThreadList")
-                    .on_action(cx.listener(|this, _: &ListDown, _, cx| this.move_by(1, cx)))
-                    .on_action(cx.listener(|this, _: &ListUp, _, cx| this.move_by(-1, cx)))
+                    .on_action(cx.listener(|this, _: &keymap::ListDown, _, cx| this.move_by(1, cx)))
+                    .on_action(cx.listener(|this, _: &keymap::ListUp, _, cx| this.move_by(-1, cx)))
                     .on_action(
-                        cx.listener(|this, _: &ListHalfPageDown, _, cx| this.move_by(12, cx)),
+                        cx.listener(|this, _: &keymap::ListHalfPageDown, _, cx| {
+                            this.move_by(12, cx)
+                        }),
                     )
-                    .on_action(cx.listener(|this, _: &ListHalfPageUp, _, cx| this.move_by(-12, cx)))
-                    .on_action(cx.listener(|this, _: &ListPageDown, _, cx| this.move_by(24, cx)))
-                    .on_action(cx.listener(|this, _: &ListPageUp, _, cx| this.move_by(-24, cx)))
-                    .on_action(cx.listener(|this, _: &ListTop, _, cx| this.select_index(0, cx)))
-                    .on_action(cx.listener(|this, _: &ListBottom, _, cx| {
+                    .on_action(
+                        cx.listener(|this, _: &keymap::ListHalfPageUp, _, cx| {
+                            this.move_by(-12, cx)
+                        }),
+                    )
+                    .on_action(
+                        cx.listener(|this, _: &keymap::ListPageDown, _, cx| this.move_by(24, cx)),
+                    )
+                    .on_action(
+                        cx.listener(|this, _: &keymap::ListPageUp, _, cx| this.move_by(-24, cx)),
+                    )
+                    .on_action(
+                        cx.listener(|this, _: &keymap::ListTop, _, cx| this.select_index(0, cx)),
+                    )
+                    .on_action(cx.listener(|this, _: &keymap::ListBottom, _, cx| {
                         let last = this.threads.len().saturating_sub(1);
                         this.select_index(last, cx);
                     }))
-                    .on_action(
-                        cx.listener(|this, _: &ListNextUnread, _, cx| this.jump_unread(true, cx)),
-                    )
-                    .on_action(
-                        cx.listener(|this, _: &ListPrevUnread, _, cx| this.jump_unread(false, cx)),
-                    )
-                    .on_action(cx.listener(|this, _: &ListSearch, window, cx| {
+                    .on_action(cx.listener(|this, _: &keymap::ListNextUnread, _, cx| {
+                        this.jump_unread(true, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &keymap::ListPrevUnread, _, cx| {
+                        this.jump_unread(false, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &keymap::ListSearch, window, cx| {
                         this.focus_query_bar(window, cx);
                     }))
-                    .on_action(cx.listener(|this, _: &ListRefresh, _, cx| {
+                    .on_action(cx.listener(|this, _: &keymap::ListRefresh, _, cx| {
                         this.refresh(cx);
                     }))
-                    .on_action(cx.listener(|this, _: &ListToggleMark, _, cx| {
+                    .on_action(cx.listener(|this, _: &keymap::ListToggleMark, _, cx| {
                         this.toggle_mark_at(this.selected_index, true, cx);
                     }))
-                    .on_action(cx.listener(|this, _: &ListMarkAll, _, cx| {
+                    .on_action(cx.listener(|this, _: &keymap::ListMarkAll, _, cx| {
                         this.toggle_mark_all(cx);
                     }))
-                    .on_action(cx.listener(|this, _: &ListVisual, _, cx| {
+                    .on_action(cx.listener(|this, _: &keymap::ListVisual, _, cx| {
                         this.toggle_visual(cx);
                     }))
-                    .on_action(cx.listener(|this, _: &ListClearMarks, _, cx| {
+                    .on_action(cx.listener(|this, _: &keymap::ListClearMarks, _, cx| {
                         this.escape_marks(cx);
                     }))
-                    .on_action(cx.listener(|this, _: &ListArchive, _, cx| this.archive(cx)))
-                    .on_action(cx.listener(|this, _: &ListSpam, _, cx| this.spam(cx)))
-                    .on_action(cx.listener(|this, _: &ListDelete, _, cx| this.delete(cx)))
+                    .on_action(cx.listener(|this, _: &keymap::ListArchive, _, cx| this.archive(cx)))
+                    .on_action(cx.listener(|this, _: &keymap::ListSpam, _, cx| this.spam(cx)))
+                    .on_action(cx.listener(|this, _: &keymap::ListDelete, _, cx| this.delete(cx)))
+                    .on_action(cx.listener(|this, _: &keymap::ListToggleUnread, _, cx| {
+                        this.toggle_unread(cx)
+                    }))
                     .on_action(
-                        cx.listener(|this, _: &ListToggleUnread, _, cx| this.toggle_unread(cx)),
+                        cx.listener(|this, _: &keymap::ListToggleFlag, _, cx| this.toggle_flag(cx)),
                     )
-                    .on_action(cx.listener(|this, _: &ListToggleFlag, _, cx| this.toggle_flag(cx)))
-                    .on_action(cx.listener(|this, _: &ListEditTags, _, cx| {
+                    .on_action(cx.listener(|this, _: &keymap::ListEditTags, _, cx| {
                         this.edit_tags_on_targets(cx);
                     }))
-                    .on_action(cx.listener(|this, _: &ListSender, _, cx| {
+                    .on_action(cx.listener(|this, _: &keymap::ListSender, _, cx| {
                         if let Some(row) = this.threads.get(this.selected_index) {
                             cx.emit(ThreadListEvent::SearchSender {
                                 thread_id: row.id.clone(),
                             });
                         }
                     }))
-                    .on_action(cx.listener(|this, _: &ListOpenTab, _, cx| {
+                    .on_action(cx.listener(|this, _: &keymap::ListOpenTab, _, cx| {
                         this.open_thread_at(this.selected_index, true, cx);
                     }))
-                    .on_action(cx.listener(|this, _: &ListOpen, _, cx| {
+                    .on_action(cx.listener(|this, _: &keymap::ListOpen, _, cx| {
                         this.open_thread_at(this.selected_index, false, cx);
                     }))
                     .flex_1()

@@ -15,7 +15,7 @@ use crate::zoom::{AppZoom, ZOOM_STEP};
 use crate::{
     BackToList,
     blitz_view::{BlitzMailView, BlitzSizing},
-    keymap::{ZoomIn, ZoomOut, ZoomReset},
+    keymap,
     mail::ParsedEmail,
 };
 
@@ -370,13 +370,13 @@ impl Render for MailViewer {
                     cx.emit(CloseMessageEvent);
                 }
             }))
-            .on_action(cx.listener(|this, _: &ZoomIn, window, cx| {
+            .on_action(cx.listener(|this, _: &keymap::ZoomIn, window, cx| {
                 this.change_zoom(Some(ZOOM_STEP), window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ZoomOut, window, cx| {
+            .on_action(cx.listener(|this, _: &keymap::ZoomOut, window, cx| {
                 this.change_zoom(Some(-ZOOM_STEP), window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ZoomReset, window, cx| {
+            .on_action(cx.listener(|this, _: &keymap::ZoomReset, window, cx| {
                 this.change_zoom(None, window, cx);
             }))
             .flex()

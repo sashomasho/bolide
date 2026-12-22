@@ -3,10 +3,7 @@
 
 use crate::config::{AppConfig, SavedSearch};
 use crate::icons::{effective_search_icon, lucide_icon};
-use crate::keymap::{
-    SidebarDelete, SidebarDown, SidebarEdit, SidebarEscape, SidebarMoveDown, SidebarMoveUp,
-    SidebarNew, SidebarOpen, SidebarOpenNewTab, SidebarUp, ToggleHelp,
-};
+use crate::keymap;
 use crate::notmuch_db;
 use gpui_kit::component::{ActiveTheme, tooltip::Tooltip};
 use gpui_kit::prelude::FluentBuilder;
@@ -677,7 +674,9 @@ impl SidebarView {
                     .text_color(muted_fg)
                     .hover(move |s| s.bg(hover_bg).text_color(fg))
                     .tooltip(help_tooltip)
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleHelp), cx))
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(keymap::ToggleHelp), cx)
+                    })
                     .child(lucide_icon("circle-question-mark").size_4()),
             )
     }
@@ -685,7 +684,7 @@ impl SidebarView {
 
 /// "Keys and commands (?)", with the configured key.
 fn help_tooltip(window: &mut Window, cx: &mut App) -> AnyView {
-    let text = match crate::menu::shortcut(window, &ToggleHelp, None) {
+    let text = match crate::menu::shortcut(window, &keymap::ToggleHelp, None) {
         Some(key) => format!("Keys and commands ({key})"),
         None => "Keys and commands".to_string(),
     };
@@ -982,34 +981,34 @@ impl Render for SidebarView {
             .id("sidebar-root")
             .track_focus(&self.focus_handle)
             .key_context("Sidebar")
-            .on_action(cx.listener(|this, _: &SidebarDown, _, cx| this.move_cursor(1, cx)))
-            .on_action(cx.listener(|this, _: &SidebarUp, _, cx| this.move_cursor(-1, cx)))
-            .on_action(cx.listener(|this, _: &SidebarOpen, _, cx| {
+            .on_action(cx.listener(|this, _: &keymap::SidebarDown, _, cx| this.move_cursor(1, cx)))
+            .on_action(cx.listener(|this, _: &keymap::SidebarUp, _, cx| this.move_cursor(-1, cx)))
+            .on_action(cx.listener(|this, _: &keymap::SidebarOpen, _, cx| {
                 this.activate_cursor(false, cx);
             }))
-            .on_action(cx.listener(|this, _: &SidebarOpenNewTab, _, cx| {
+            .on_action(cx.listener(|this, _: &keymap::SidebarOpenNewTab, _, cx| {
                 this.activate_cursor(true, cx);
             }))
-            .on_action(cx.listener(|_, _: &SidebarNew, _, cx| {
+            .on_action(cx.listener(|_, _: &keymap::SidebarNew, _, cx| {
                 cx.emit(SidebarEvent::RequestAddSearch { group: None });
             }))
-            .on_action(cx.listener(|this, _: &SidebarEdit, _, cx| {
+            .on_action(cx.listener(|this, _: &keymap::SidebarEdit, _, cx| {
                 if let Some(entry) = this.focused_entry() {
                     cx.emit(SidebarEvent::RequestEditSearch(entry));
                 }
             }))
-            .on_action(cx.listener(|this, _: &SidebarDelete, _, cx| {
+            .on_action(cx.listener(|this, _: &keymap::SidebarDelete, _, cx| {
                 if let Some(entry) = this.focused_entry() {
                     cx.emit(SidebarEvent::RequestDeleteSearch(entry));
                 }
             }))
-            .on_action(cx.listener(|this, _: &SidebarMoveUp, _, cx| {
+            .on_action(cx.listener(|this, _: &keymap::SidebarMoveUp, _, cx| {
                 this.move_cursor_item(-1, cx);
             }))
-            .on_action(cx.listener(|this, _: &SidebarMoveDown, _, cx| {
+            .on_action(cx.listener(|this, _: &keymap::SidebarMoveDown, _, cx| {
                 this.move_cursor_item(1, cx);
             }))
-            .on_action(cx.listener(|this, _: &SidebarEscape, _, cx| {
+            .on_action(cx.listener(|this, _: &keymap::SidebarEscape, _, cx| {
                 this.finish_temporary_expand();
                 cx.emit(SidebarEvent::ReturnFocus);
                 cx.notify();
@@ -1128,7 +1127,7 @@ impl Render for SidebarView {
                             .hover(move |s| s.bg(hover_bg).text_color(fg))
                             .tooltip(help_tooltip)
                             .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(ToggleHelp), cx)
+                                window.dispatch_action(Box::new(keymap::ToggleHelp), cx)
                             })
                             .child(lucide_icon("circle-question-mark").size_4())
                             .child("Help"),
