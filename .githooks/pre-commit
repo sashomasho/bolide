@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Block commits with unformatted Rust code. Enable with:
+#   git config core.hooksPath .githooks
+set -euo pipefail
+
+# Skip when no Rust files are staged.
+if ! git diff --cached --name-only --diff-filter=ACMR | grep -q '\.rs$'; then
+    exit 0
+fi
+
+if command -v cargo >/dev/null 2>&1; then
+    fmt=(cargo fmt --check)
+else
+    fmt=(nix-shell --run "cargo fmt --check")
+fi
+
+if ! "${fmt[@]}" >/dev/null; then
+    echo "pre-commit: code is not formatted. Run 'cargo fmt', stage the changes and commit again." >&2
+    exit 1
+fi
