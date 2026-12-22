@@ -67,10 +67,14 @@ struct SidebarColors {
     fg: Hsla,
     muted_fg: Hsla,
     hover_bg: Hsla,
+    /// The active search's row in the full sidebar.
     active_bg: Hsla,
+    /// The active search's icon in the collapsed rail.
+    rail_active_bg: Hsla,
     cursor_bg: Hsla,
     cursor_fg: Hsla,
-    /// The active search's icon, the header icon and the focus stripe.
+    /// The active search's icon, the header icon, the focus stripe, and the
+    /// collapsed rail's accent.
     focus_border: Hsla,
     badge_bg: Hsla,
 }
@@ -85,6 +89,7 @@ impl SidebarColors {
             muted_fg: theme.muted_foreground,
             hover_bg: theme.sidebar_accent,
             active_bg: theme.sidebar_accent,
+            rail_active_bg: theme.list_active,
             cursor_bg: theme.primary,
             cursor_fg: theme.primary_foreground,
             focus_border: theme.list_active_border,

@@ -2,7 +2,7 @@
 
 use crate::icons::{effective_search_icon, lucide_icon};
 use crate::keymap;
-use gpui_kit::component::{ActiveTheme, tooltip::Tooltip};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use reorder::{MoveTarget, compute_reordered_names};
 
@@ -10,14 +10,16 @@ use super::*;
 
 impl SidebarView {
     pub(super) fn render_collapsed_rail(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let theme = cx.theme();
-        let sidebar_bg = theme.sidebar;
-        let border = theme.border;
-        let fg = theme.sidebar_foreground;
-        let muted_fg = theme.muted_foreground;
-        let hover_bg = theme.sidebar_accent;
-        let active_bg = theme.list_active;
-        let accent = theme.list_active_border;
+        let SidebarColors {
+            bg: sidebar_bg,
+            border,
+            fg,
+            muted_fg,
+            hover_bg,
+            rail_active_bg: active_bg,
+            focus_border: accent,
+            ..
+        } = SidebarColors::of(cx);
 
         let mut items = div()
             .id("sidebar-rail-list")
