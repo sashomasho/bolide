@@ -1503,6 +1503,9 @@ fn email_ua_stylesheets() -> Vec<UserAgentStylesheet> {
                 table[align="left" i]  { float: left; }
                 table[align="right" i] { float: right; }
                 table[align="center" i] { margin-left: auto; margin-right: auto; }
+                /* Images no wider than their box, as mail clients show
+                   them: an Outlook card puts a 220px photo in a 175px cell. */
+                img { max-width: 100%; }
                 img[align="left" i]    { float: left; }
                 img[align="right" i]   { float: right; }
                 /* Find in thread, as in notmuch-tauri. inline-block: Blitz
@@ -2473,12 +2476,13 @@ mod tests {
     fn an_overflow_that_follows_the_edge_is_not_scaled_away() {
         // Bitbucket's footer: a logo wider than its right-aligned 100px cell.
         // Blitz keeps the cell at 100px, so the logo pokes past the pane's
-        // edge by the same amount however the email is scaled.
+        // edge by the same amount however the email is scaled. (Images now
+        // shrink to their cell: an inline-block box stands in for the logo.)
         let footer = |logo: u32| {
             format!(
                 r#"<!DOCTYPE html><html><body style="margin:0"><table width="100%" style="width:100%"><tr>
 <td>Unwatch this pull request to stop receiving email updates.</td>
-<td width="100" align="right" style="width:100px;text-align:right"><img width="{logo}" height="18"></td>
+<td width="100" align="right" style="width:100px;text-align:right"><span style="display:inline-block;width:{logo}px;height:18px"></span></td>
 </tr></table></body></html>"#
             )
         };
@@ -3120,6 +3124,27 @@ severity = critical<br>
         assert_eq!(family("#t"), "Times New Roman, serif");
         assert_eq!(family("#c"), "Consolas, NoSuchFont, monospace");
         assert_eq!(family("#g"), "Verdana, serif");
+    }
+
+    #[::core::prelude::v1::test]
+    fn images_shrink_to_their_cell_but_not_in_auto_width_boxes() {
+        // Outlook's profile card: a 220px photo (here a 220px-wide image box)
+        // in a 175px cell is shown 175px wide, as mail clients show it.
+        let html = r#"<!DOCTYPE html><html><body style="margin:0">
+<table cellspacing="0" cellpadding="0" style="width:175px"><tr><td style="width:175px">
+<table align="center" cellspacing="0" cellpadding="0"><tr><td>
+<img id="photo" style="width:220px;height:220px"></td></tr></table>
+</td></tr></table>
+<table cellspacing="0" cellpadding="0"><tr><td><img id="auto" width="300" height="100"></td></tr></table>
+<div style="float:left"><img id="float" width="300" height="100"></div>
+<div style="display:inline-block"><img id="inline" width="300" height="100"></div>
+</body></html>"#;
+        let doc = laid_out(html, 800);
+        assert!((layout_of(&doc, "#photo").width - 175.0).abs() < 1.0);
+        for sel in ["#auto", "#float", "#inline"] {
+            let w = layout_of(&doc, sel).width;
+            assert!((w - 300.0).abs() < 1.0, "{sel} = {w}");
+        }
     }
 
     #[::core::prelude::v1::test]
