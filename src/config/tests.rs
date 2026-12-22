@@ -163,6 +163,11 @@ fn hashes_tag_hue_deterministically_and_respects_overrides() {
     assert!((0.0..360.0).contains(&h_teams));
     assert_eq!(h_inbox, tag_hue("inbox"));
     assert_ne!(h_inbox, h_teams);
+    // One of twelve evenly spaced steps.
+    for tag in ["inbox", "teams", "archive", "alerts", "orders", "test", ""] {
+        let h = tag_hue(tag);
+        assert_eq!(h % 30.0, 0.0, "{tag}: {h}");
+    }
 
     // Overrides replace the hashed default; other tags keep their hashed color.
     let cfg = parse_config_str(

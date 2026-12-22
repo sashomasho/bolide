@@ -4,16 +4,24 @@ use color::{Oklch, OpaqueColor, Srgb};
 
 use super::*;
 
-/// Deterministic hue in `0..360` hashed from `tag`'s name via FNV-1a 32-bit
-/// over UTF-16 code units (matches `notmuch-tauri`'s `tagHue` exactly, stable
-/// across sessions, platforms, and Rust versions).
+/// How many evenly spaced hues tags without a `[tag-colors]` entry get.
+const TAG_HUE_STEPS: u32 = 12;
+
+/// Deterministic hue for `tag`: one of [`TAG_HUE_STEPS`] evenly spaced hues
+/// (30° apart: pink, red, orange, yellow, lime, green, teal, cyan, sky, blue,
+/// purple, magenta), picked by hashing the name with FNV-1a 32-bit over UTF-16 code
+/// units, so it is stable across sessions, platforms and Rust versions.
+///
+/// The step comes straight from the hash rather than from rounding a
+/// `0..360` hue: rounding would merge names whose hues land close together
+/// into one color, where the hash spreads them over the steps.
 pub fn tag_hue(tag: &str) -> f32 {
     let mut h: u32 = 0x811c_9dc5;
     for unit in tag.encode_utf16() {
         h ^= unit as u32;
         h = h.wrapping_mul(0x0100_0193);
     }
-    (h % 360) as f32
+    (h % TAG_HUE_STEPS) as f32 * (360.0 / TAG_HUE_STEPS as f32)
 }
 
 /// Perceptually uniform OKLCH pill colors `(bg, fg)` for `hue_deg`, tuned to

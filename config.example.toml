@@ -245,8 +245,8 @@ status-icons = ["inbox", "replied|passed", "attachment", "encrypted|signed", "fl
 # todo = "square-check"          # not built in; or Material alias "check_box"
 
 # Tag pill color overrides.
-# By default, every tag gets a deterministic OKLCH color hashed from its name
-# (FNV-1a 32-bit, same across restarts).
+# By default, every tag gets one of twelve evenly spaced OKLCH hues, picked by
+# hashing its name (same across restarts). Different tags can share a hue.
 # Override any tag here:
 # - A number (0-359) is a hue in degrees, automatically themed for light & dark mode.
 # - A hex string ("#rrggbb" or "#rgb") sets an exact background with auto-contrasted text.

@@ -426,8 +426,9 @@ impl AppConfig {
     ///
     /// Order of precedence:
     /// 1. Explicit `[tag-colors]` override (exact hex or custom hue)
-    /// 2. Deterministic hue hashed from `tag`'s name (FNV-1a 32-bit, identical
-    ///    across sessions and restarts, rendered in perceptually uniform OKLCH).
+    /// 2. One of twelve evenly spaced hues, picked by hashing `tag`'s name
+    ///    (identical across sessions and restarts, rendered in perceptually
+    ///    uniform OKLCH; see `tag_hue`).
     pub fn tag_pill_colors(&self, tag: &str, dark: bool) -> (Hsla, Hsla) {
         match self.tag_colors.get(tag) {
             Some(TagColor::Exact { bg_rgb, dark_text }) => {
