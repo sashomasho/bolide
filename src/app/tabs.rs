@@ -1,0 +1,1064 @@
+//! Workspace tabs: search, thread and compose tabs, and the tab bar.
+
+use crate::{
+    autosave,
+    compose::ComposeStart,
+    compose_view::{ComposeEvent, ComposeInit, ComposeView},
+    config::AppConfig,
+    icons::{effective_search_icon, lucide_icon},
+    notmuch_db::{self},
+    perf,
+    thread_list::{ThreadListEvent, ThreadListView},
+    thread_view::{ThreadView, ThreadViewEvent},
+};
+use gpui_kit::{
+    AnyElement, App, AppContext, Context, Entity, FontWeight, Hsla, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window,
+    assets::IconName,
+    component::{ActiveTheme, Icon, tooltip::Tooltip},
+    div,
+    prelude::FluentBuilder,
+    rems, transparent_black,
+};
+
+use super::*;
+
+pub(super) enum TabKind {
+    Search {
+        view: Entity<ThreadListView>,
+        query: String,
+        preview: PreviewPane,
+        _sub: Subscription,
+        /// Follows the list cursor for the preview pane.
+        _observe: Subscription,
+    },
+    Thread {
+        view: Entity<ThreadView>,
+        thread_id: String,
+        subject: String,
+        /// Search tab that spawned this thread (used for `J`/`K` stepping and
+        /// returning cleanly when closing the thread tab).
+        source_list: WeakEntity<ThreadListView>,
+        _sub: Subscription,
+    },
+    Compose {
+        view: Entity<ComposeView>,
+        title: String,
+        _sub: Subscription,
+    },
+}
+
+pub(super) struct WorkspaceTab {
+    pub(super) id: u64,
+    pub(super) kind: TabKind,
+}
+
+impl WorkspaceTab {
+    pub(super) fn label(&self) -> String {
+        match &self.kind {
+            TabKind::Search { query, .. } => {
+                let q = query.trim();
+                if q.is_empty() {
+                    "*".to_string()
+                } else {
+                    q.to_string()
+                }
+            }
+            TabKind::Thread { subject, .. } => subject.clone(),
+            TabKind::Compose { title, .. } => title.clone(),
+        }
+    }
+
+    pub(super) fn is_search(&self) -> bool {
+        matches!(self.kind, TabKind::Search { .. })
+    }
+
+    fn is_compose(&self) -> bool {
+        matches!(self.kind, TabKind::Compose { .. })
+    }
+}
+
+impl AppView {
+    fn alloc_tab_id(&mut self) -> u64 {
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        id
+    }
+
+    /// Every open thread view: thread tabs and the search tabs' previews.
+    pub(super) fn thread_views(&self) -> Vec<Entity<ThreadView>> {
+        self.tabs
+            .iter()
+            .filter_map(|tab| match &tab.kind {
+                TabKind::Thread { view, .. } => Some(view.clone()),
+                TabKind::Search { preview, .. } => preview.shown.as_ref().map(|p| p.view.clone()),
+                TabKind::Compose { .. } => None,
+            })
+            .collect()
+    }
+
+    pub(super) fn focus_active_tab(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(self.active_tab) else {
+            return;
+        };
+        match &tab.kind {
+            TabKind::Search { view, .. } => {
+                view.update(cx, |list, cx| list.focus_list(window, cx));
+            }
+            TabKind::Thread { view, .. } => {
+                view.update(cx, |t, cx| t.focus_thread(window, cx));
+            }
+            TabKind::Compose { view, .. } => {
+                view.update(cx, |c, cx| c.focus(window, cx));
+            }
+        }
+    }
+
+    pub(super) fn default_new_tab_query(&self, cx: &App) -> String {
+        if let Some(TabKind::Search { query, .. }) = self.tabs.get(self.active_tab).map(|t| &t.kind)
+        {
+            return query.clone();
+        }
+        for tab in &self.tabs {
+            if let TabKind::Search { query, .. } = &tab.kind {
+                return query.clone();
+            }
+        }
+        AppConfig::global(cx).default_startup_query()
+    }
+
+    pub(super) fn open_search_tab(
+        &mut self,
+        query: String,
+        focus_query: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tab_id = self.alloc_tab_id();
+        let initial_query = query.clone();
+        let view = cx.new(|cx| ThreadListView::new(initial_query, window, cx));
+
+        let sub = cx.subscribe_in(
+            &view,
+            window,
+            move |this, _list, event: &ThreadListEvent, window, cx| match event {
+                ThreadListEvent::OpenThread { thread_id, in_tab } => {
+                    if *in_tab || !AppConfig::global(cx).preview_pane {
+                        this.open_thread_from_tab(tab_id, thread_id, window, cx);
+                    } else {
+                        this.enter_preview(tab_id, thread_id, window, cx);
+                    }
+                }
+                ThreadListEvent::QueryChanged { query } => {
+                    if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id)
+                        && let TabKind::Search { query: q, .. } = &mut tab.kind
+                    {
+                        *q = query.clone();
+                    }
+                    this.sync_sidebar_active_query(cx);
+                    this.sidebar.update(cx, |s, cx| s.refresh_counts(cx));
+                    cx.notify();
+                }
+                ThreadListEvent::MutateThreadsTags {
+                    thread_ids,
+                    add,
+                    remove,
+                    label,
+                    confirm,
+                } => {
+                    if let Some((prompt, is_danger)) = confirm {
+                        this.open_bulk_confirm(
+                            BulkConfirmState {
+                                thread_ids: thread_ids.clone(),
+                                add: add.clone(),
+                                remove: remove.clone(),
+                                label: label.clone(),
+                                prompt: prompt.clone(),
+                                is_danger: *is_danger,
+                            },
+                            window,
+                            cx,
+                        );
+                    } else {
+                        this.run_threads_tag_mutation(
+                            thread_ids.clone(),
+                            add.clone(),
+                            remove.clone(),
+                            label.clone(),
+                            cx,
+                        );
+                    }
+                }
+                ThreadListEvent::PromptThreadsTags {
+                    thread_ids,
+                    title,
+                    subtitle,
+                    current_tags,
+                } => {
+                    this.open_tag_prompt(
+                        TagTarget::Threads {
+                            thread_ids: thread_ids.clone(),
+                            title: title.clone(),
+                            subtitle: subtitle.clone(),
+                            current_tags: current_tags.clone(),
+                        },
+                        window,
+                        cx,
+                    );
+                }
+                ThreadListEvent::SearchSender { thread_id } => {
+                    this.open_sender_search_for_thread(thread_id.clone(), window, cx);
+                }
+                ThreadListEvent::OpenContextMenu(req) => {
+                    this.open_requested_menu(req, window, cx);
+                }
+                ThreadListEvent::Toast(text, is_error) => {
+                    this.show_toast(text.clone(), *is_error, cx);
+                }
+                ThreadListEvent::PersistDisplayWidth { key, width_px } => {
+                    this.persist_display_width(key, *width_px, cx);
+                }
+            },
+        );
+
+        let observe = cx.observe_in(&view, window, move |this, _list, window, cx| {
+            this.sync_preview(tab_id, window, cx);
+        });
+
+        let focus_view = view.clone();
+        self.tabs.push(WorkspaceTab {
+            id: tab_id,
+            kind: TabKind::Search {
+                view,
+                query,
+                preview: PreviewPane::default(),
+                _sub: sub,
+                _observe: observe,
+            },
+        });
+        self.active_tab = self.tabs.len() - 1;
+        if focus_query {
+            focus_view.update(cx, |list, cx| list.focus_query_bar(window, cx));
+        } else {
+            focus_view.update(cx, |list, cx| list.focus_list(window, cx));
+        }
+        self.sync_sidebar_active_query(cx);
+        cx.notify();
+    }
+
+    fn sync_sidebar_active_query(&self, cx: &mut Context<Self>) {
+        let active_q = match self.tabs.get(self.active_tab).map(|t| &t.kind) {
+            Some(TabKind::Search { query, .. }) => Some(query.clone()),
+            _ => None,
+        };
+        self.sidebar
+            .update(cx, |s, cx| s.set_active_query(active_q, cx));
+    }
+
+    pub(super) fn open_saved_search(
+        &mut self,
+        query: String,
+        new_tab: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !new_tab
+            && let Some(existing_ix) = self.tabs.iter().position(|t| match &t.kind {
+                TabKind::Search { query: q, .. } => q.trim() == query.trim(),
+                _ => false,
+            })
+        {
+            self.active_tab = existing_ix;
+            self.focus_active_tab(window, cx);
+            self.sync_sidebar_active_query(cx);
+            cx.notify();
+            return;
+        }
+        self.open_search_tab(query, false, window, cx);
+    }
+
+    pub(super) fn select_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if ix >= self.tabs.len() || ix == self.active_tab {
+            return;
+        }
+        self.active_tab = ix;
+        self.focus_active_tab(window, cx);
+        self.sync_sidebar_active_query(cx);
+        cx.notify();
+    }
+
+    pub(super) fn step_tab(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let len = self.tabs.len();
+        if len <= 1 {
+            return;
+        }
+        let next = ((self.active_tab as isize + delta).rem_euclid(len as isize)) as usize;
+        self.select_tab(next, window, cx);
+    }
+
+    pub(super) fn close_tab_at(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.len() <= 1 || ix >= self.tabs.len() {
+            return;
+        }
+        // Protect unsaved or in-progress compose tabs with a confirmation modal.
+        if let TabKind::Compose { view, .. } = &self.tabs[ix].kind {
+            let v = view.read(cx);
+            if v.is_dirty() || v.is_busy() {
+                let view = view.clone();
+                self.active_tab = ix;
+                view.update(cx, |c, cx| c.request_close(window, cx));
+                cx.notify();
+                return;
+            }
+        }
+        self.force_close_tab_at(ix, window, cx);
+    }
+
+    fn force_close_tab_at(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.len() <= 1 || ix >= self.tabs.len() {
+            return;
+        }
+        let was_active = ix == self.active_tab;
+        let removed = self.tabs.remove(ix);
+
+        if was_active {
+            // When closing a thread tab, jump back to the search tab that opened it if still open.
+            let return_ix = match &removed.kind {
+                TabKind::Thread { source_list, .. } => source_list.upgrade().and_then(|src| {
+                    self.tabs.iter().position(|t| match &t.kind {
+                        TabKind::Search { view, .. } => view.entity_id() == src.entity_id(),
+                        _ => false,
+                    })
+                }),
+                TabKind::Search { .. } | TabKind::Compose { .. } => None,
+            };
+            self.active_tab =
+                return_ix.unwrap_or_else(|| ix.min(self.tabs.len().saturating_sub(1)));
+            self.focus_active_tab(window, cx);
+        } else if ix < self.active_tab {
+            self.active_tab -= 1;
+        }
+        self.sync_sidebar_active_query(cx);
+        cx.notify();
+    }
+
+    pub(super) fn close_tab_by_id(
+        &mut self,
+        tab_id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ix) = self.tabs.iter().position(|t| t.id == tab_id) {
+            self.close_tab_at(ix, window, cx);
+        }
+    }
+
+    fn force_close_tab_by_id(&mut self, tab_id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.tabs.iter().position(|t| t.id == tab_id) {
+            self.force_close_tab_at(ix, window, cx);
+        }
+    }
+
+    pub(super) fn open_compose_tab(
+        &mut self,
+        start: ComposeStart,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_compose_tab_with(ComposeInit::Fresh(start), window, cx);
+    }
+
+    pub(super) fn flush_compose_autosaves(&mut self, cx: &mut Context<Self>) {
+        for tab in &self.tabs {
+            if let TabKind::Compose { view, .. } = &tab.kind {
+                view.update(cx, |compose, cx| compose.flush_autosave_sync(cx));
+            }
+        }
+    }
+
+    pub(super) fn recover_autosaved_drafts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match autosave::list() {
+            Ok(found) if !found.is_empty() => {
+                let count = found.len();
+                for item in found {
+                    self.open_compose_tab_with(
+                        ComposeInit::Recovered {
+                            key: item.key,
+                            draft: item.record.draft,
+                            from: item.record.start,
+                        },
+                        window,
+                        cx,
+                    );
+                }
+                let msg = if count == 1 {
+                    "Recovered 1 unsent message".to_string()
+                } else {
+                    format!("Recovered {count} unsent messages")
+                };
+                self.show_toast(msg, false, cx);
+            }
+            Ok(_) => {}
+            Err(err) => {
+                eprintln!("autosave recovery failed: {err}");
+            }
+        }
+    }
+
+    fn open_compose_tab_with(
+        &mut self,
+        init: ComposeInit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tab_id = self.next_tab_id;
+        self.next_tab_id += 1;
+        let initial_title = match &init {
+            ComposeInit::Fresh(s) => ComposeView::tab_title_for(s, ""),
+            ComposeInit::Recovered { draft, from, .. } => {
+                ComposeView::tab_title_for(from, &draft.subject)
+            }
+        };
+        let view = cx.new(|cx| ComposeView::new(init, window, cx));
+        let sub = cx.subscribe_in(
+            &view,
+            window,
+            move |this, _, event: &ComposeEvent, window, cx| match event {
+                ComposeEvent::TitleChanged(title) => {
+                    if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id)
+                        && let TabKind::Compose { title: t, .. } = &mut tab.kind
+                    {
+                        *t = title.clone();
+                    }
+                    cx.notify();
+                }
+                ComposeEvent::Sent { result } => {
+                    let mut notes: Vec<String> = Vec::new();
+                    if let Some(folder) = &result.saved_to {
+                        notes.push(format!("saved to {folder}"));
+                    }
+                    let mut had_warn = false;
+                    if let Some(e) = &result.save_error {
+                        notes.push(format!("Sent copy failed: {e}"));
+                        had_warn = true;
+                    }
+                    if let Some(e) = &result.draft_error {
+                        notes.push(format!("old draft stayed: {e}"));
+                        had_warn = true;
+                    }
+                    if let Some(e) = &result.tag_error {
+                        notes.push(format!("tag update failed: {e}"));
+                        had_warn = true;
+                    }
+                    let msg = if notes.is_empty() {
+                        "Message sent".to_string()
+                    } else {
+                        format!("Message sent ({})", notes.join("; "))
+                    };
+                    this.show_toast(msg, had_warn, cx);
+                    this.force_close_tab_by_id(tab_id, window, cx);
+                    this.check_db_revision(cx);
+                }
+                ComposeEvent::DraftSaved {
+                    folder,
+                    cleanup_error,
+                } => {
+                    if let Some(err) = cleanup_error {
+                        this.show_toast(
+                            format!("Draft saved in {folder}, but old copy stayed: {err}"),
+                            true,
+                            cx,
+                        );
+                    } else {
+                        this.show_toast(format!("Draft saved in {folder}"), false, cx);
+                    }
+                    this.check_db_revision(cx);
+                }
+                ComposeEvent::Status(msg) => {
+                    this.show_toast(msg.clone(), false, cx);
+                }
+                ComposeEvent::ConfirmedClose => {
+                    this.force_close_tab_by_id(tab_id, window, cx);
+                }
+            },
+        );
+        self.tabs.push(WorkspaceTab {
+            id: tab_id,
+            kind: TabKind::Compose {
+                view,
+                title: initial_title,
+                _sub: sub,
+            },
+        });
+        self.active_tab = self.tabs.len() - 1;
+        self.sync_sidebar_active_query(cx);
+        self.focus_active_tab(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn active_search_queries(&self) -> Vec<String> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut out = Vec::new();
+        for tab in &self.tabs {
+            if let TabKind::Search { query, .. } = &tab.kind
+                && seen.insert(query.clone())
+            {
+                out.push(query.clone());
+            }
+        }
+        out
+    }
+
+    fn build_thread_tab_kind(
+        &mut self,
+        tab_id: u64,
+        thread_id: &str,
+        source_list: WeakEntity<ThreadListView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<TabKind> {
+        let t0 = std::time::Instant::now();
+        let detail = notmuch_db::load_thread_messages(thread_id)?;
+        let load_ms = perf::ms_since(t0);
+        let had_unread = detail.messages.iter().any(|m| m.unread);
+        let subject = detail.subject.clone();
+        let allow_remote = self.allow_remote_images;
+        let use_tv = self.default_use_textview;
+        let view = cx.new(|cx| ThreadView::new(detail, allow_remote, use_tv, false, window, cx));
+        view.update(cx, |v, _| v.load_ms = Some(load_ms));
+        if had_unread {
+            self.mark_thread_read_silently(thread_id.to_string(), cx);
+        }
+        let sub = self.subscribe_thread_view(&view, tab_id, false, window, cx);
+        Ok(TabKind::Thread {
+            view,
+            thread_id: thread_id.to_string(),
+            subject,
+            source_list,
+            _sub: sub,
+        })
+    }
+
+    /// Route a thread view's events. `tab_id` is its thread tab, or with
+    /// `preview` the search tab whose preview pane shows it.
+    pub(super) fn subscribe_thread_view(
+        &mut self,
+        view: &Entity<ThreadView>,
+        tab_id: u64,
+        preview: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.subscribe_in(
+            view,
+            window,
+            move |this, _view, event: &ThreadViewEvent, window, cx| match event {
+                ThreadViewEvent::Close if preview => this.focus_preview_list(tab_id, window, cx),
+                ThreadViewEvent::Close => this.close_tab_by_id(tab_id, window, cx),
+                ThreadViewEvent::StepThread(delta) if preview => {
+                    this.step_preview(tab_id, *delta, cx);
+                }
+                ThreadViewEvent::StepThread(delta) => {
+                    this.step_thread_in_tab(tab_id, *delta, window, cx);
+                }
+                ThreadViewEvent::MutateThreadTags {
+                    thread_id,
+                    add,
+                    remove,
+                    label,
+                } => {
+                    this.run_thread_tag_mutation(
+                        thread_id.clone(),
+                        add.clone(),
+                        remove.clone(),
+                        label.clone(),
+                        cx,
+                    );
+                }
+                ThreadViewEvent::MutateMessagesTags {
+                    thread_id,
+                    message_ids,
+                    add,
+                    remove,
+                    label,
+                } => {
+                    this.run_messages_tag_mutation(
+                        thread_id.clone(),
+                        message_ids.clone(),
+                        add.clone(),
+                        remove.clone(),
+                        label.clone(),
+                        cx,
+                    );
+                }
+                ThreadViewEvent::PromptMessagesTags {
+                    thread_id,
+                    message_ids,
+                    title,
+                    subtitle,
+                    current_tags,
+                } => {
+                    this.open_tag_prompt(
+                        TagTarget::Messages {
+                            thread_id: thread_id.clone(),
+                            message_ids: message_ids.clone(),
+                            title: title.clone(),
+                            subtitle: subtitle.clone(),
+                            current_tags: current_tags.clone(),
+                        },
+                        window,
+                        cx,
+                    );
+                }
+                ThreadViewEvent::OpenSearchNewTab(query) => {
+                    this.open_search_tab(query.clone(), false, window, cx);
+                }
+                ThreadViewEvent::OpenContextMenu(req) => {
+                    this.open_requested_menu(req, window, cx);
+                }
+                ThreadViewEvent::Toast(text, is_error) => {
+                    this.show_toast(text.clone(), *is_error, cx);
+                }
+                ThreadViewEvent::PreviewAttachments {
+                    message_path,
+                    items,
+                    index,
+                } => {
+                    this.open_lightbox(message_path.clone(), items.clone(), *index, window, cx);
+                }
+                ThreadViewEvent::AttachmentAction {
+                    message_path,
+                    index,
+                    name,
+                    op,
+                } => {
+                    this.handle_attachment_op(
+                        message_path.clone(),
+                        *index,
+                        name.clone(),
+                        *op,
+                        window,
+                        cx,
+                    );
+                }
+                ThreadViewEvent::OpenAttachmentMenu {
+                    message_path,
+                    index,
+                    name,
+                    previewable,
+                    total_count,
+                    position,
+                } => {
+                    this.open_attachment_context_menu(
+                        message_path.clone(),
+                        *index,
+                        name.clone(),
+                        *previewable,
+                        *total_count,
+                        *position,
+                        window,
+                        cx,
+                    );
+                }
+                ThreadViewEvent::OpenAttachments {
+                    message_path,
+                    from,
+                    items,
+                    error,
+                } => {
+                    this.open_attachment_modal(
+                        message_path.clone(),
+                        from.clone(),
+                        items.clone(),
+                        error.clone(),
+                        window,
+                        cx,
+                    );
+                }
+                ThreadViewEvent::OpenCompose(start) => {
+                    this.open_compose_tab(start.clone(), window, cx);
+                }
+            },
+        )
+    }
+
+    fn open_thread_from_tab(
+        &mut self,
+        source_tab_id: u64,
+        thread_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Reuse an already-open tab for this thread instead of creating duplicates.
+        if let Some(existing_ix) = self.tabs.iter().position(|t| match &t.kind {
+            TabKind::Thread { thread_id: tid, .. } => tid == thread_id,
+            _ => false,
+        }) {
+            self.select_tab(existing_ix, window, cx);
+            return;
+        }
+
+        let source_list = self
+            .tabs
+            .iter()
+            .find(|t| t.id == source_tab_id)
+            .and_then(|t| match &t.kind {
+                TabKind::Search { view, .. } => Some(view.downgrade()),
+                _ => None,
+            })
+            .unwrap_or_else(WeakEntity::new_invalid);
+
+        let tab_id = self.alloc_tab_id();
+        match self.build_thread_tab_kind(tab_id, thread_id, source_list, window, cx) {
+            Ok(kind) => {
+                let insert_ix = (self.active_tab + 1).min(self.tabs.len());
+                self.tabs
+                    .insert(insert_ix, WorkspaceTab { id: tab_id, kind });
+                self.active_tab = insert_ix;
+                cx.notify();
+            }
+            Err(err) => {
+                self.show_toast(
+                    format!("Could not open thread {thread_id}: {err:#}"),
+                    true,
+                    cx,
+                );
+            }
+        }
+    }
+
+    fn step_thread_in_tab(
+        &mut self,
+        tab_id: u64,
+        delta: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ix) = self.tabs.iter().position(|t| t.id == tab_id) else {
+            return;
+        };
+        let source_list = match &self.tabs[ix].kind {
+            TabKind::Thread { source_list, .. } => source_list.clone(),
+            _ => return,
+        };
+        let Some(list_entity) = source_list.upgrade() else {
+            return;
+        };
+        let Some(next_id) =
+            list_entity.update(cx, |list, cx| list.step_and_get_thread_id(delta, cx))
+        else {
+            return;
+        };
+
+        match self.build_thread_tab_kind(tab_id, &next_id, source_list, window, cx) {
+            Ok(kind) => {
+                self.tabs[ix].kind = kind;
+                cx.notify();
+            }
+            Err(err) => {
+                self.show_toast(
+                    format!("Could not open thread {next_id}: {err:#}"),
+                    true,
+                    cx,
+                );
+            }
+        }
+    }
+
+    /// Close the tabs other than `keep` (right of it only, with `right_only`).
+    /// Compose tabs stay: they may hold unsaved text.
+    pub(super) fn close_other_tabs(
+        &mut self,
+        keep: u64,
+        right_only: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(at) = self.tabs.iter().position(|t| t.id == keep) else {
+            return;
+        };
+        let doomed: Vec<u64> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(i, t)| {
+                t.id != keep
+                    && (!right_only || *i > at)
+                    && !matches!(t.kind, TabKind::Compose { .. })
+            })
+            .map(|(_, t)| t.id)
+            .collect();
+        for id in doomed {
+            self.force_close_tab_by_id(id, window, cx);
+        }
+        if let Some(ix) = self.tabs.iter().position(|t| t.id == keep) {
+            if ix != self.active_tab {
+                self.select_tab(ix, window, cx);
+            } else {
+                self.focus_active_tab(window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn render_tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let can_close = self.tabs.len() > 1;
+        // Elevated borderless tabs (Ghostty / Chrome style): active tab matches
+        // `theme.secondary` (the query bar / thread header directly below) and
+        // rises out of a subtly recessed bar strip with no border lines.
+        let bg_active = theme.secondary;
+        let bg_bar = Hsla {
+            l: if theme.is_dark() {
+                (bg_active.l - 0.045).max(0.02)
+            } else {
+                (bg_active.l - 0.06).max(0.0)
+            },
+            ..bg_active
+        };
+        let bg_inactive_hover = Hsla {
+            a: 0.55,
+            ..bg_active
+        };
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+
+        let mut tabs_row = div()
+            .id("workspace-tab-strip")
+            .flex()
+            .flex_row()
+            .items_end()
+            .gap_1()
+            .overflow_x_scroll();
+
+        for (ix, tab) in self.tabs.iter().enumerate() {
+            let active = ix == self.active_tab;
+            let tab_id = tab.id;
+            let raw_title = tab.label();
+            let (title, tab_icon): (String, AnyElement) = if tab.is_search() {
+                let matched = AppConfig::global(cx)
+                    .effective_searches()
+                    .into_iter()
+                    .find(|s| s.query.trim() == raw_title.trim());
+                let (display_name, icon_name) = match matched {
+                    Some(s) => {
+                        let ic = effective_search_icon(s.icon.as_deref(), &s.name, &s.query);
+                        (s.name, ic)
+                    }
+                    None => {
+                        let ic = if raw_title == "tag:inbox" {
+                            "inbox"
+                        } else {
+                            "search"
+                        };
+                        (raw_title, ic)
+                    }
+                };
+                (
+                    display_name,
+                    lucide_icon(icon_name)
+                        .size_4()
+                        .flex_shrink_0()
+                        .text_color(if active { fg } else { muted_fg })
+                        .into_any_element(),
+                )
+            } else if tab.is_compose() {
+                (
+                    raw_title,
+                    lucide_icon("pen-line")
+                        .size_4()
+                        .flex_shrink_0()
+                        .text_color(if active { fg } else { muted_fg })
+                        .into_any_element(),
+                )
+            } else {
+                (
+                    raw_title,
+                    Icon::new(IconName::FileText)
+                        .size_4()
+                        .flex_shrink_0()
+                        .text_color(if active { fg } else { muted_fg })
+                        .into_any_element(),
+                )
+            };
+            let group_name: SharedString = format!("tab-group-{tab_id}").into();
+            let tab_num = (ix < 9).then(|| (ix + 1).to_string());
+
+            let pill = div()
+                .id(("workspace-tab", tab_id as usize))
+                .group(group_name.clone())
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_3p5()
+                .py_2()
+                .min_w(rems(10.0))
+                .max_w(rems(20.0))
+                .flex_shrink_0()
+                .rounded_t_lg()
+                .bg(if active {
+                    bg_active
+                } else {
+                    transparent_black()
+                })
+                .hover(move |s| {
+                    if active {
+                        s
+                    } else {
+                        s.bg(bg_inactive_hover).text_color(fg)
+                    }
+                })
+                .cursor_pointer()
+                .text_sm()
+                .text_color(if active { fg } else { muted_fg })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        this.select_tab(ix, window, cx);
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(move |this, _, window, cx| {
+                        this.close_tab_by_id(tab_id, window, cx);
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.open_tab_context_menu(ix, event.position, window, cx);
+                    }),
+                )
+                .when_some(tab_num, |el, num| {
+                    el.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(muted_fg)
+                            .child(num),
+                    )
+                })
+                .child(tab_icon)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(if active {
+                            FontWeight::BOLD
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .child(title),
+                )
+                .when(can_close, |el| {
+                    let close_btn = div()
+                        .id(("workspace-tab-close", tab_id as usize))
+                        .p_0p5()
+                        .rounded_sm()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(muted_fg)
+                        .hover(move |s| s.text_color(fg))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.close_tab_by_id(tab_id, window, cx);
+                        }))
+                        .child(Icon::new(IconName::Close).size_3p5());
+
+                    el.child(if active {
+                        close_btn
+                    } else {
+                        close_btn
+                            .invisible()
+                            .group_hover(group_name, |s| s.visible())
+                    })
+                });
+
+            tabs_row = tabs_row.child(pill);
+        }
+
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .w_full()
+            .px_2()
+            .pt_1p5()
+            .bg(bg_bar)
+            .child(tabs_row)
+            .child(
+                div()
+                    .id("new-search-tab")
+                    .mb_1()
+                    .p_1p5()
+                    .rounded_md()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(muted_fg)
+                    .hover(move |s| s.bg(bg_inactive_hover).text_color(fg))
+                    .cursor_pointer()
+                    .tooltip(|window, cx| Tooltip::new("New search tab (Ctrl+t)").build(window, cx))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let q = this.default_new_tab_query(cx);
+                        this.open_search_tab(q, true, window, cx);
+                    }))
+                    .child(Icon::new(IconName::Plus).size_4()),
+            )
+            .child(
+                div()
+                    .id("new-compose-tab")
+                    .mb_1()
+                    .p_1p5()
+                    .rounded_md()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(muted_fg)
+                    .hover(move |s| s.bg(bg_inactive_hover).text_color(fg))
+                    .cursor_pointer()
+                    .tooltip(|window, cx| Tooltip::new("Compose new message (m)").build(window, cx))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_compose_tab(ComposeStart::New, window, cx);
+                    }))
+                    .child(lucide_icon("square-pen").size_4()),
+            )
+            .child(div().flex_1())
+            .child({
+                // Preview pane toggle, lit while the pane shows.
+                let on = AppConfig::global(cx).preview_pane;
+                let accent = theme.primary;
+                let tip = if on {
+                    "Hide the preview pane (Ctrl+\\)"
+                } else {
+                    "Show a preview pane beside the list (Ctrl+\\)"
+                };
+                div()
+                    .id("toggle-preview-pane")
+                    .mb_1()
+                    .p_1p5()
+                    .rounded_md()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(if on { accent } else { muted_fg })
+                    .when(on, |el| el.bg(bg_inactive_hover))
+                    .hover(move |s| {
+                        s.bg(bg_inactive_hover)
+                            .text_color(if on { accent } else { fg })
+                    })
+                    .cursor_pointer()
+                    .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_preview(window, cx)))
+                    .child(lucide_icon("panel-right").size_4())
+            })
+    }
+}
