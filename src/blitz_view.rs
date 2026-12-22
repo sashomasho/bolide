@@ -1674,6 +1674,12 @@ fn measure_content_height_css(doc: &HtmlDocument) -> f32 {
 ///    its own width, not the table's, and takes a third of the row besides:
 ///    the hero is pushed aside and cut to a strip.
 ///
+/// 4. A px-wide table whose first-row cells all have fixed widths adding up to
+///    less keeps them as its column widths ([`table_fill_fixes`]), and a
+///    table's `height` holds it like a cell's does ([`table_height_overflows`]).
+///
+/// It also gives font lists naming no generic family one ([`font_family_fix`]).
+///
 /// This pass restores `display: table-cell`/`table-row` on non-hidden dropped
 /// table children, converts overflowing fixed-height table cells into
 /// `min-height: <h>px !important; height: auto !important`, and gives
@@ -1684,6 +1690,10 @@ fn rescue_blitz_table_layout(doc: &mut HtmlDocument) -> bool {
     let mut height_fixes: Vec<(NodeId, f32)> = Vec::new();
     // Spacer cells: (cell, top %, bottom %, table content width).
     let mut ratio_fixes: Vec<(NodeId, f32, f32, f32)> = Vec::new();
+    // First-row cells of underfilled tables: (cell, new `width`).
+    let mut width_fixes: Vec<(NodeId, f32)> = Vec::new();
+    // Font lists naming no generic family: (element, list with one appended).
+    let mut font_fixes: Vec<(NodeId, String)> = Vec::new();
     let mut stack = vec![doc.root_node().id];
 
     while let Some(node_id) = stack.pop() {
@@ -1697,7 +1707,19 @@ fn rescue_blitz_table_layout(doc: &mut HtmlDocument) -> bool {
             None
         };
 
+        if display.is_some()
+            && let Some(fix) = font_family_fix(doc, node_id)
+        {
+            font_fixes.push((node_id, fix));
+        }
+
         if let Some(parent_display) = display.as_deref() {
+            if matches!(parent_display, "table" | "inline-table") {
+                width_fixes.extend(table_fill_fixes(doc, node_id));
+                if table_height_overflows(doc, node_id) {
+                    height_fixes.push((node_id, node.final_layout().size.height));
+                }
+            }
             match parent_display {
                 "table-cell" => {
                     if let Some(fix) = spacer_cell_fix(doc, node_id) {
@@ -1785,7 +1807,12 @@ fn rescue_blitz_table_layout(doc: &mut HtmlDocument) -> bool {
         stack.extend(children);
     }
 
-    if display_fixes.is_empty() && height_fixes.is_empty() && ratio_fixes.is_empty() {
+    if display_fixes.is_empty()
+        && height_fixes.is_empty()
+        && ratio_fixes.is_empty()
+        && width_fixes.is_empty()
+        && font_fixes.is_empty()
+    {
         return false;
     }
 
@@ -1803,30 +1830,48 @@ fn rescue_blitz_table_layout(doc: &mut HtmlDocument) -> bool {
         })
         .collect();
 
+    // Sets `props` (`!important` if flagged) in the element's style, on top of
+    // any update already queued for it.
+    let set_props =
+        |updates: &mut Vec<(NodeId, String)>, node_id: NodeId, props: &[(&str, &str, bool)]| {
+            let existing = updates
+                .iter()
+                .find(|(id, _)| *id == node_id)
+                .map(|(_, s)| s.as_str())
+                .or_else(|| {
+                    doc.get_node(node_id)
+                        .and_then(|n| n.element_data())
+                        .and_then(|el| el.attr(local_name!("style")))
+                })
+                .unwrap_or("");
+            let mut next = existing.to_string();
+            for &(name, value, important) in props {
+                let Some(s) = doc.style_attr_set_property(&next, name, value, important) else {
+                    return;
+                };
+                next = s;
+            }
+            if let Some(entry) = updates.iter_mut().find(|(id, _)| *id == node_id) {
+                entry.1 = next;
+            } else {
+                updates.push((node_id, next));
+            }
+        };
+
     for (node_id, min_h) in height_fixes {
-        let existing = updates
-            .iter()
-            .find(|(id, _)| *id == node_id)
-            .map(|(_, s)| s.as_str())
-            .or_else(|| {
-                doc.get_node(node_id)
-                    .and_then(|n| n.element_data())
-                    .and_then(|el| el.attr(local_name!("style")))
-            })
-            .unwrap_or("");
-        let min_h_val = format!("{}px", min_h.ceil() as u32);
-        let Some(step1) = doc.style_attr_set_property(existing, "min-height", &min_h_val, true)
-        else {
-            continue;
-        };
-        let Some(step2) = doc.style_attr_set_property(&step1, "height", "auto", true) else {
-            continue;
-        };
-        if let Some(entry) = updates.iter_mut().find(|(id, _)| *id == node_id) {
-            entry.1 = step2;
-        } else {
-            updates.push((node_id, step2));
-        }
+        let min_h = format!("{}px", min_h.ceil() as u32);
+        set_props(
+            &mut updates,
+            node_id,
+            &[("min-height", &min_h, true), ("height", "auto", true)],
+        );
+    }
+    for (node_id, width) in width_fixes {
+        let width = format!("{width:.2}px");
+        set_props(&mut updates, node_id, &[("width", &width, true)]);
+    }
+    for (node_id, families) in font_fixes {
+        set_props(&mut updates, node_id, &[("font-family", &families, false)]);
     }
 
     let pct_name = QualName::new(None, ns!(), LocalName::from(SPACER_PCT_ATTR));
@@ -1929,6 +1974,223 @@ fn spacer_cell_fix(doc: &HtmlDocument, node_id: NodeId) -> Option<(NodeId, f32, 
         && (l.padding.top - (top * table_w).round()).abs() < 0.5
         && (l.padding.bottom - (bottom * table_w).round()).abs() < 0.5;
     (!settled).then_some((node_id, top, bottom, table_w))
+}
+
+/// The element's computed `width` or `height` is a length (`300px`, not `50%`
+/// or `auto`).
+fn computed_size_is_length(doc: &HtmlDocument, node_id: NodeId, width: bool) -> bool {
+    use style::values::generics::length::GenericSize;
+    let Some(styles) = doc.get_node(node_id).and_then(|n| n.primary_styles()) else {
+        return false;
+    };
+    let pos = styles.get_position();
+    let size = if width { &pos.width } else { &pos.height };
+    matches!(size, GenericSize::LengthPercentage(lp) if lp.0.to_length().is_some())
+}
+
+/// The table's rows, in document order (directly or in its row groups).
+fn table_rows(doc: &HtmlDocument, table_id: NodeId) -> Vec<NodeId> {
+    let element_children = |id: NodeId| -> Vec<NodeId> {
+        doc.get_node(id)
+            .map(|n| n.children.to_vec())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|&c| doc.get_node(c).is_some_and(|c| c.is_element()))
+            .collect()
+    };
+    let mut rows = Vec::new();
+    for child in element_children(table_id) {
+        match doc.resolved_style_value(child, "display").as_str() {
+            "table-row" => rows.push(child),
+            "table-row-group" | "table-header-group" | "table-footer-group" => rows.extend(
+                element_children(child)
+                    .into_iter()
+                    .filter(|&r| doc.resolved_style_value(r, "display") == "table-row"),
+            ),
+            _ => {}
+        }
+    }
+    rows
+}
+
+fn row_cells(doc: &HtmlDocument, row_id: NodeId) -> Vec<NodeId> {
+    doc.get_node(row_id)
+        .map(|n| n.children.to_vec())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|&c| {
+            doc.get_node(c).is_some_and(|c| c.is_element())
+                && doc.resolved_style_value(c, "display") == "table-cell"
+        })
+        .collect()
+}
+
+/// Blitz makes each first-row cell's fixed `width` a fixed-size column, so a
+/// px-wide table whose first-row cells are all narrower than it leaves the rest
+/// empty, where browsers spread the extra width over the columns in proportion
+/// (CSS 2.1 §17.5.2.2). Outlook's templates hit it: a 305px one-column table
+/// whose first cell holds a `width: 36px` badge wraps every paragraph below it
+/// at 36px. The first-row cells' widths that fill the table, if it is short.
+fn table_fill_fixes(doc: &HtmlDocument, table_id: NodeId) -> Vec<(NodeId, f32)> {
+    if !computed_size_is_length(doc, table_id, true) {
+        // A percentage table changes width with the pane: px cells would go stale.
+        return Vec::new();
+    }
+    let Some(table) = doc.get_node(table_id) else {
+        return Vec::new();
+    };
+    // `<col>` widths take precedence over cells'; leave those tables be.
+    let has_cols = table.children.iter().any(|&c| {
+        matches!(
+            doc.resolved_style_value(c, "display").as_str(),
+            "table-column" | "table-column-group"
+        )
+    });
+    let Some(&first_row) = table_rows(doc, table_id).first() else {
+        return Vec::new();
+    };
+    let cells = row_cells(doc, first_row);
+    let spans = cells.iter().any(|&c| {
+        doc.get_node(c)
+            .and_then(|n| n.attr(local_name!("colspan")))
+            .and_then(|v| v.parse::<u32>().ok())
+            .is_some_and(|n| n > 1)
+    });
+    if has_cols || spans || cells.is_empty() {
+        return Vec::new();
+    }
+
+    let tl = table.final_layout();
+    let layouts: Vec<_> = cells
+        .iter()
+        .filter_map(|&c| doc.get_node(c).map(|n| *n.final_layout()))
+        .collect();
+    let (first, last) = (layouts[0], layouts[layouts.len() - 1]);
+    // Border spacing (or collapsed border) before the first column, as much
+    // as after the last.
+    let leading = first.location.x - tl.padding.left - tl.border.left;
+    let inner =
+        tl.size.width - tl.padding.left - tl.padding.right - tl.border.left - tl.border.right;
+    let used = last.location.x + last.size.width - first.location.x;
+    let gap = inner - 2.0 * leading - used;
+    if gap <= 0.5 {
+        return Vec::new();
+    }
+    let total: f32 = layouts.iter().map(|l| l.size.width).sum();
+    cells
+        .iter()
+        .zip(&layouts)
+        .map(|(&cell, l)| {
+            let share = if total > 0.0 {
+                gap * l.size.width / total
+            } else {
+                gap / layouts.len() as f32
+            };
+            let border_box = doc.resolved_style_value(cell, "box-sizing") == "border-box";
+            let width = if border_box {
+                l.size.width
+            } else {
+                l.size.width - l.padding.left - l.padding.right - l.border.left - l.border.right
+            };
+            (cell, width + share)
+        })
+        .collect()
+}
+
+/// A table's `height` is a minimum (CSS 2.1 §17.5.3), but Blitz holds the table
+/// to it and lets taller rows run out over what follows.
+fn table_height_overflows(doc: &HtmlDocument, table_id: NodeId) -> bool {
+    if !computed_size_is_length(doc, table_id, false) {
+        return false;
+    }
+    let Some(table) = doc.get_node(table_id) else {
+        return false;
+    };
+    let h = table.final_layout().size.height;
+    let bottom = table_rows(doc, table_id)
+        .into_iter()
+        .flat_map(|r| row_cells(doc, r))
+        .filter_map(|c| doc.get_node(c))
+        .map(|c| c.final_layout().location.y + c.final_layout().size.height)
+        .fold(0.0f32, f32::max);
+    bottom > h + 0.5
+}
+
+/// Fonts that stand for serif or monospace in a list naming no generic family
+/// (see [`font_family_fix`]); any other stands for sans-serif.
+const SERIF_FAMILIES: &[&str] = &[
+    "times",
+    "times new roman",
+    "georgia",
+    "cambria",
+    "garamond",
+    "book antiqua",
+    "palatino",
+    "palatino linotype",
+    "baskerville",
+    "constantia",
+    "century schoolbook",
+];
+const MONOSPACE_FAMILIES: &[&str] = &[
+    "courier",
+    "courier new",
+    "consolas",
+    "lucida console",
+    "monaco",
+    "menlo",
+    "andale mono",
+];
+const GENERIC_FAMILIES: &[&str] = &[
+    "serif",
+    "sans-serif",
+    "monospace",
+    "cursive",
+    "fantasy",
+    "system-ui",
+    "ui-serif",
+    "ui-sans-serif",
+    "ui-monospace",
+    "ui-rounded",
+    "emoji",
+    "math",
+    "fangsong",
+];
+
+/// Mail names fonts without a generic fallback (`font-family: Verdana`). When
+/// none is installed Blitz uses its default font, serif, where mail clients
+/// (through fontconfig's aliases) show Verdana, Calibri or Aptos as sans-serif.
+/// The element's family list with the generic family it stands for appended,
+/// for an element that declares (doesn't inherit) a list naming none.
+fn font_family_fix(doc: &HtmlDocument, node_id: NodeId) -> Option<String> {
+    let families = doc.resolved_style_value(node_id, "font-family");
+    let names: Vec<&str> = families.split(',').map(str::trim).collect();
+    if families.is_empty()
+        || names.iter().any(|n| {
+            !n.starts_with('"') && GENERIC_FAMILIES.contains(&n.to_ascii_lowercase().as_str())
+        })
+    {
+        return None;
+    }
+    let parent = doc.get_node(node_id)?.parent?;
+    if doc.get_node(parent).is_some_and(|p| p.is_element())
+        && doc.resolved_style_value(parent, "font-family") == families
+    {
+        return None;
+    }
+    let generic = names
+        .iter()
+        .map(|n| n.trim_matches(['"', '\'']).to_ascii_lowercase())
+        .find_map(|n| {
+            if SERIF_FAMILIES.contains(&n.as_str()) {
+                Some("serif")
+            } else if MONOSPACE_FAMILIES.contains(&n.as_str()) {
+                Some("monospace")
+            } else {
+                None
+            }
+        })
+        .unwrap_or("sans-serif");
+    Some(format!("{families}, {generic}"))
 }
 
 impl Render for BlitzMailView {
@@ -2755,6 +3017,109 @@ severity = critical<br>
         }
         assert!(direct.iter().any(|&b| b != 0), "nothing painted");
         assert_eq!(differing, 0, "replayed tile differs in {differing} px");
+    }
+
+    fn laid_out(html: &str, width: u32) -> HtmlDocument {
+        let mut doc = HtmlDocument::from_html(
+            html,
+            DocumentConfig {
+                viewport: Some(Viewport {
+                    window_size: (width, 600),
+                    hidpi_scale: 1.0,
+                    color_scheme: ColorScheme::Light,
+                    zoom: 1.0,
+                }),
+                ua_stylesheets: email_ua_stylesheets(),
+                ..Default::default()
+            },
+        );
+        doc.resolve_frame(Timestamp::from_duration(Duration::ZERO));
+        for _ in 0..2 {
+            if !rescue_blitz_table_layout(&mut doc) {
+                break;
+            }
+            doc.set_incremental_layout(false);
+            doc.resolve_frame(Timestamp::from_duration(Duration::ZERO));
+            doc.set_incremental_layout(true);
+        }
+        doc
+    }
+
+    fn layout_of(doc: &HtmlDocument, sel: &str) -> LaidOut {
+        let id = doc.query_selector(sel).unwrap().unwrap();
+        let l = doc.get_node(id).unwrap().final_layout();
+        LaidOut {
+            y: l.location.y,
+            width: l.size.width,
+            height: l.size.height,
+        }
+    }
+
+    struct LaidOut {
+        y: f32,
+        width: f32,
+        height: f32,
+    }
+
+    #[::core::prelude::v1::test]
+    fn fixed_width_first_row_cells_stretch_to_fill_the_table() {
+        // Outlook's template: a one-column 305px table whose first cell is a
+        // 36px badge; the paragraphs below must wrap at 305px, not 36px.
+        let html = r#"<!DOCTYPE html><html><body style="margin:0">
+<table id="t" cellspacing="0" cellpadding="0" style="width:305px">
+<tr><td id="badge" style="width:36px;height:36px"></td></tr>
+<tr><td id="text">Many words that wrap at the width of the table, not the badge</td></tr>
+</table>
+<table id="two" cellspacing="0" cellpadding="0" width="400">
+<tr><td id="a" width="50"></td><td id="b" width="150"></td></tr>
+</table>
+<table id="pct" cellspacing="0" cellpadding="0" style="width:50%">
+<tr><td id="p" style="width:36px"></td></tr>
+</table>
+</body></html>"#;
+        let doc = laid_out(html, 800);
+        assert!((layout_of(&doc, "#text").width - 305.0).abs() < 1.0);
+        assert!(layout_of(&doc, "#text").height < 40.0, "wraps at 305px");
+        // Extra width goes to the columns in proportion to their widths.
+        assert!((layout_of(&doc, "#a").width - 100.0).abs() < 1.0);
+        assert!((layout_of(&doc, "#b").width - 300.0).abs() < 1.0);
+        // A percentage table is left alone: px widths would go stale on resize.
+        let p = doc.query_selector("#p").unwrap().unwrap();
+        let style = doc.get_node(p).unwrap().attr(local_name!("style"));
+        assert_eq!(style, Some("width:36px"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn table_height_is_a_minimum() {
+        let html = r#"<!DOCTYPE html><html><body style="margin:0">
+<table id="t" cellspacing="0" cellpadding="0" style="width:200px;height:50px">
+<tr><td><div style="height:120px"></div></td></tr>
+</table>
+<div id="after">after</div>
+</body></html>"#;
+        let doc = laid_out(html, 800);
+        assert!(layout_of(&doc, "#t").height >= 120.0);
+        assert!(layout_of(&doc, "#after").y >= 120.0, "not painted over");
+    }
+
+    #[::core::prelude::v1::test]
+    fn font_lists_without_a_generic_family_get_one() {
+        let html = r#"<!DOCTYPE html><html><body>
+<div id="v" style="font-family: Verdana"><span id="inherits">x</span></div>
+<div id="t" style="font-family: 'Times New Roman'">x</div>
+<div id="c" style="font-family: Consolas, NoSuchFont">x</div>
+<div id="g" style="font-family: Verdana, serif">x</div>
+</body></html>"#;
+        let doc = laid_out(html, 800);
+        let family = |sel: &str| {
+            let id = doc.query_selector(sel).unwrap().unwrap();
+            doc.resolved_style_value(id, "font-family")
+        };
+        assert_eq!(family("#v"), "Verdana, sans-serif");
+        assert_eq!(family("#inherits"), "Verdana, sans-serif");
+        assert_eq!(family("#t"), "Times New Roman, serif");
+        assert_eq!(family("#c"), "Consolas, NoSuchFont, monospace");
+        assert_eq!(family("#g"), "Verdana, serif");
     }
 
     #[::core::prelude::v1::test]
