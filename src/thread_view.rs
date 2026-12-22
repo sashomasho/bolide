@@ -45,6 +45,7 @@ mod header;
 mod loading;
 mod menus;
 mod message_card;
+mod meta_panel;
 mod selection;
 mod status_bar;
 
