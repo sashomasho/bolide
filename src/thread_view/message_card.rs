@@ -9,7 +9,7 @@ use crate::subject::subject_changed;
 use crate::thread_list::{
     TagBudget, fit_tags, render_more_tags, render_status_icons, render_tag_chip, text_em,
 };
-use crate::toolbar::{self};
+use crate::toolbar;
 use gpui_kit::component::{ActiveTheme, Sizable, button::Button, text::TextView, tooltip::Tooltip};
 use gpui_kit::prelude::FluentBuilder;
 use jiff::ZonedDateTime;
