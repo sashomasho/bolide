@@ -2,7 +2,7 @@
 //! unread counts, narrow icon rail (`B`), and full keyboard navigation (`s`).
 
 use crate::config::{AppConfig, SavedSearch};
-use crate::icons::{effective_search_icon, lucide_icon};
+use crate::icons::lucide_icon;
 use crate::{keymap, notmuch_db};
 use gpui_kit::component::{ActiveTheme, tooltip::Tooltip};
 use gpui_kit::prelude::FluentBuilder;
@@ -12,6 +12,7 @@ use std::collections::HashSet;
 mod navigation;
 mod rail;
 mod reorder;
+mod rows;
 use reorder::{MoveTarget, compute_reordered_names, order_entries_by_group};
 
 /// Target of a right-click context menu in the sidebar.
@@ -56,6 +57,40 @@ pub enum SidebarEvent {
 enum SidebarRow {
     Group { name: String, members: Vec<usize> },
     Entry(usize),
+}
+
+/// The theme colors the sidebar draws with.
+#[derive(Clone, Copy)]
+struct SidebarColors {
+    bg: Hsla,
+    border: Hsla,
+    fg: Hsla,
+    muted_fg: Hsla,
+    hover_bg: Hsla,
+    active_bg: Hsla,
+    cursor_bg: Hsla,
+    cursor_fg: Hsla,
+    /// The active search's icon, the header icon and the focus stripe.
+    focus_border: Hsla,
+    badge_bg: Hsla,
+}
+
+impl SidebarColors {
+    fn of(cx: &App) -> Self {
+        let theme = cx.theme();
+        Self {
+            bg: theme.sidebar,
+            border: theme.border,
+            fg: theme.sidebar_foreground,
+            muted_fg: theme.muted_foreground,
+            hover_bg: theme.sidebar_accent,
+            active_bg: theme.sidebar_accent,
+            cursor_bg: theme.primary,
+            cursor_fg: theme.primary_foreground,
+            focus_border: theme.list_active_border,
+            badge_bg: theme.muted,
+        }
+    }
 }
 
 pub struct SidebarView {
@@ -235,297 +270,11 @@ fn help_tooltip(window: &mut Window, cx: &mut App) -> AnyView {
     Tooltip::new(text).build(window, cx)
 }
 
-impl Render for SidebarView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.collapsed {
-            return self.render_collapsed_rail(cx);
-        }
-
-        let focused = self.focus_handle.is_focused(window);
-        let width_px = AppConfig::global(cx).sidebar_width_px;
-        let theme = cx.theme();
-        let sidebar_bg = theme.sidebar;
-        let border = theme.border;
-        let fg = theme.sidebar_foreground;
-        let muted_fg = theme.muted_foreground;
-        let hover_bg = theme.sidebar_accent;
-        let active_bg = theme.sidebar_accent;
-        let cursor_bg = theme.primary;
-        let cursor_fg = theme.primary_foreground;
-        let focus_border = theme.list_active_border;
-        let badge_bg = theme.muted;
-
-        let rows = self.visible_rows();
-        let mut list = div()
-            .id("sidebar-entries")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap_0p5()
-            .px_2()
-            .py_1p5();
-
-        for (row_ix, row) in rows.iter().enumerate() {
-            let is_cursor = focused && row_ix == self.cursor;
-            match row {
-                SidebarRow::Group { name, members } => {
-                    let is_collapsed = self.collapsed_groups.contains(name);
-                    let group_unread: u32 = members
-                        .iter()
-                        .filter_map(|&m| self.unread_counts.get(m).copied().flatten())
-                        .sum();
-                    let group_name = name.clone();
-                    let ctx_group_name = name.clone();
-                    let can_up =
-                        compute_reordered_names(&self.entries, MoveTarget::Group(name), -1)
-                            .is_some();
-                    let can_down =
-                        compute_reordered_names(&self.entries, MoveTarget::Group(name), 1)
-                            .is_some();
-                    let chevron = if is_collapsed {
-                        "chevron-right"
-                    } else {
-                        "chevron-down"
-                    };
-
-                    list = list.child(
-                        div()
-                            .id(("sidebar-group", row_ix))
-                            .mt_2()
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_1p5()
-                            .cursor_pointer()
-                            .bg(if is_cursor {
-                                cursor_bg
-                            } else {
-                                transparent_black()
-                            })
-                            .hover(move |s| s.bg(if is_cursor { cursor_bg } else { hover_bg }))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.cursor = row_ix;
-                                this.toggle_group(&group_name, cx);
-                            }))
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    this.cursor = row_ix;
-                                    cx.emit(SidebarEvent::OpenContextMenu {
-                                        target: SidebarMenuTarget::Group {
-                                            name: ctx_group_name.clone(),
-                                            is_collapsed,
-                                            can_move_up: can_up,
-                                            can_move_down: can_down,
-                                        },
-                                        position: event.position,
-                                        collapsed: this.collapsed,
-                                    });
-                                }),
-                            )
-                            .child(lucide_icon(chevron).size_3p5().text_color(if is_cursor {
-                                cursor_fg
-                            } else {
-                                muted_fg
-                            }))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_xs()
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(if is_cursor { cursor_fg } else { muted_fg })
-                                    .child(name.clone()),
-                            )
-                            .when(is_collapsed && group_unread > 0, |el| {
-                                el.child(
-                                    div()
-                                        .px_1p5()
-                                        .rounded_sm()
-                                        .bg(if is_cursor {
-                                            cursor_fg.opacity(0.2)
-                                        } else {
-                                            badge_bg
-                                        })
-                                        .text_xs()
-                                        .text_color(if is_cursor { cursor_fg } else { muted_fg })
-                                        .child(group_unread.to_string()),
-                                )
-                            }),
-                    );
-                }
-                SidebarRow::Entry(ix) => {
-                    let Some(entry) = self.entries.get(*ix) else {
-                        continue;
-                    };
-                    let is_active = self
-                        .active_query
-                        .as_deref()
-                        .is_some_and(|q| q.trim() == entry.query.trim());
-                    let unread = self.unread_counts.get(*ix).copied().flatten().unwrap_or(0);
-                    let indented = entry.group.as_deref().is_some_and(|g| !g.trim().is_empty());
-                    let icon_name =
-                        effective_search_icon(entry.icon.as_deref(), &entry.name, &entry.query);
-                    let query_left = entry.query.clone();
-                    let query_mid = entry.query.clone();
-                    let edit_entry = entry.clone();
-                    let ctx_entry = entry.clone();
-                    let can_up =
-                        compute_reordered_names(&self.entries, MoveTarget::Entry(&entry.name), -1)
-                            .is_some();
-                    let can_down =
-                        compute_reordered_names(&self.entries, MoveTarget::Entry(&entry.name), 1)
-                            .is_some();
-                    let group_id: SharedString = format!("sidebar-row-{ix}").into();
-
-                    let row_bg = if is_cursor {
-                        cursor_bg
-                    } else if is_active {
-                        active_bg
-                    } else {
-                        transparent_black()
-                    };
-
-                    list = list.child(
-                        div()
-                            .id(("sidebar-entry", row_ix))
-                            .group(group_id.clone())
-                            .py_1p5()
-                            .pr_2()
-                            .pl(if indented { rems(1.25) } else { rems(0.5) })
-                            .rounded_md()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .cursor_pointer()
-                            .bg(row_bg)
-                            .hover(move |s| s.bg(if is_cursor { cursor_bg } else { hover_bg }))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.cursor = row_ix;
-                                    this.finish_temporary_expand();
-                                    cx.emit(SidebarEvent::OpenSearch {
-                                        query: query_left.clone(),
-                                        new_tab: false,
-                                    });
-                                    cx.notify();
-                                }),
-                            )
-                            .on_mouse_down(
-                                MouseButton::Middle,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.cursor = row_ix;
-                                    this.finish_temporary_expand();
-                                    cx.emit(SidebarEvent::OpenSearch {
-                                        query: query_mid.clone(),
-                                        new_tab: true,
-                                    });
-                                    cx.notify();
-                                }),
-                            )
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    this.cursor = row_ix;
-                                    cx.emit(SidebarEvent::OpenContextMenu {
-                                        target: SidebarMenuTarget::Entry {
-                                            entry: ctx_entry.clone(),
-                                            can_move_up: can_up,
-                                            can_move_down: can_down,
-                                        },
-                                        position: event.position,
-                                        collapsed: this.collapsed,
-                                    });
-                                }),
-                            )
-                            .child(lucide_icon(icon_name).size_4().flex_shrink_0().text_color(
-                                if is_cursor {
-                                    cursor_fg
-                                } else if is_active {
-                                    focus_border
-                                } else if unread > 0 {
-                                    fg
-                                } else {
-                                    muted_fg
-                                },
-                            ))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_sm()
-                                    .font_weight(if is_active || unread > 0 {
-                                        FontWeight::BOLD
-                                    } else {
-                                        FontWeight::NORMAL
-                                    })
-                                    .text_color(if is_cursor {
-                                        cursor_fg
-                                    } else if is_active || unread > 0 {
-                                        fg
-                                    } else {
-                                        muted_fg
-                                    })
-                                    .child(entry.name.clone()),
-                            )
-                            .child(
-                                div()
-                                    .id(("sidebar-edit-btn", *ix))
-                                    .p_0p5()
-                                    .rounded_sm()
-                                    .text_color(if is_cursor { cursor_fg } else { muted_fg })
-                                    .hover(move |s| {
-                                        s.text_color(if is_cursor { cursor_fg } else { fg })
-                                    })
-                                    .invisible()
-                                    .group_hover(group_id, |s| s.visible())
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation();
-                                    })
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        cx.emit(SidebarEvent::RequestEditSearch(
-                                            edit_entry.clone(),
-                                        ));
-                                    }))
-                                    .child(lucide_icon("pencil").size_3p5()),
-                            )
-                            .when(unread > 0, |el| {
-                                el.child(
-                                    div()
-                                        .px_1p5()
-                                        .rounded_sm()
-                                        .bg(if is_cursor {
-                                            cursor_fg.opacity(0.2)
-                                        } else {
-                                            badge_bg
-                                        })
-                                        .text_xs()
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(if is_cursor { cursor_fg } else { fg })
-                                        .child(unread.to_string()),
-                                )
-                            }),
-                    );
-                }
-            }
-        }
-
-        div()
-            .id("sidebar-root")
-            .track_focus(&self.focus_handle)
-            .key_context("Sidebar")
-            .on_action(cx.listener(|this, _: &keymap::SidebarDown, _, cx| this.move_cursor(1, cx)))
+impl SidebarView {
+    /// The sidebar's key actions: moving, opening, adding, editing,
+    /// deleting and reordering searches, and Escape.
+    fn on_sidebar_actions(el: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+        el.on_action(cx.listener(|this, _: &keymap::SidebarDown, _, cx| this.move_cursor(1, cx)))
             .on_action(cx.listener(|this, _: &keymap::SidebarUp, _, cx| this.move_cursor(-1, cx)))
             .on_action(cx.listener(|this, _: &keymap::SidebarOpen, _, cx| {
                 this.activate_cursor(false, cx);
@@ -557,6 +306,153 @@ impl Render for SidebarView {
                 cx.emit(SidebarEvent::ReturnFocus);
                 cx.notify();
             }))
+    }
+
+    /// "Searches" with the add and collapse-to-rail buttons.
+    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let SidebarColors {
+            border,
+            fg,
+            muted_fg,
+            hover_bg,
+            focus_border,
+            ..
+        } = SidebarColors::of(cx);
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_1()
+            .px_3()
+            .py_2()
+            .border_b_1()
+            .border_color(border)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .child(lucide_icon("mail").size_4().text_color(focus_border))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(fg)
+                            .truncate()
+                            .child("Searches"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .id("sidebar-add-btn")
+                            .p_1()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .text_color(muted_fg)
+                            .hover(move |s| s.bg(hover_bg).text_color(fg))
+                            .tooltip(|window, cx| {
+                                Tooltip::new("Add saved search (a)").build(window, cx)
+                            })
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.emit(SidebarEvent::RequestAddSearch { group: None });
+                            }))
+                            .child(lucide_icon("plus").size_4()),
+                    )
+                    .child(
+                        div()
+                            .id("sidebar-collapse-btn")
+                            .p_1()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .text_color(muted_fg)
+                            .hover(move |s| s.bg(hover_bg).text_color(fg))
+                            .tooltip(|window, cx| {
+                                Tooltip::new("Collapse to icon rail (B)").build(window, cx)
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_collapsed(window, cx);
+                            }))
+                            .child(lucide_icon("panel-left-close").size_4()),
+                    ),
+            )
+    }
+
+    /// The Help button, and the sidebar's keys while it has focus.
+    fn render_footer(focused: bool, cx: &App) -> impl IntoElement {
+        let SidebarColors {
+            border,
+            fg,
+            muted_fg,
+            hover_bg,
+            ..
+        } = SidebarColors::of(cx);
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .py_1()
+            .border_t_1()
+            .border_color(border)
+            .text_xs()
+            .text_color(muted_fg)
+            .child(
+                div()
+                    .id("sidebar-help-btn")
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover_bg).text_color(fg))
+                    .tooltip(help_tooltip)
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(keymap::ToggleHelp), cx)
+                    })
+                    .child(lucide_icon("circle-question-mark").size_4())
+                    .child("Help"),
+            )
+            // Only while the sidebar has focus, as in notmuch-tauri.
+            .when(focused, |el| {
+                el.child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .truncate()
+                        .child("Enter open · o new tab · a/e/D edit · J/K move · Esc back"),
+                )
+            })
+    }
+}
+
+impl Render for SidebarView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.collapsed {
+            return self.render_collapsed_rail(cx);
+        }
+
+        let focused = self.focus_handle.is_focused(window);
+        let width_px = AppConfig::global(cx).sidebar_width_px;
+        let colors = SidebarColors::of(cx);
+        let root = div()
+            .id("sidebar-root")
+            .track_focus(&self.focus_handle)
+            .key_context("Sidebar");
+        Self::on_sidebar_actions(root, cx)
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, event: &MouseDownEvent, _, cx| {
@@ -572,124 +468,15 @@ impl Render for SidebarView {
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .bg(sidebar_bg)
+            .bg(colors.bg)
             // The focus stripe is drawn over the 1px border (see the end) rather
             // than widening it, which would shift the badges by a pixel.
             .relative()
             .border_r_1()
-            .border_color(border)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap_1()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(border)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .min_w_0()
-                            .child(lucide_icon("mail").size_4().text_color(focus_border))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(fg)
-                                    .truncate()
-                                    .child("Searches"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_0p5()
-                            .child(
-                                div()
-                                    .id("sidebar-add-btn")
-                                    .p_1()
-                                    .rounded_sm()
-                                    .cursor_pointer()
-                                    .text_color(muted_fg)
-                                    .hover(move |s| s.bg(hover_bg).text_color(fg))
-                                    .tooltip(|window, cx| {
-                                        Tooltip::new("Add saved search (a)").build(window, cx)
-                                    })
-                                    .on_click(cx.listener(|_, _, _, cx| {
-                                        cx.emit(SidebarEvent::RequestAddSearch { group: None });
-                                    }))
-                                    .child(lucide_icon("plus").size_4()),
-                            )
-                            .child(
-                                div()
-                                    .id("sidebar-collapse-btn")
-                                    .p_1()
-                                    .rounded_sm()
-                                    .cursor_pointer()
-                                    .text_color(muted_fg)
-                                    .hover(move |s| s.bg(hover_bg).text_color(fg))
-                                    .tooltip(|window, cx| {
-                                        Tooltip::new("Collapse to icon rail (B)").build(window, cx)
-                                    })
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.toggle_collapsed(window, cx);
-                                    }))
-                                    .child(lucide_icon("panel-left-close").size_4()),
-                            ),
-                    ),
-            )
-            .child(list)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .py_1()
-                    .border_t_1()
-                    .border_color(border)
-                    .text_xs()
-                    .text_color(muted_fg)
-                    .child(
-                        div()
-                            .id("sidebar-help-btn")
-                            .flex_shrink_0()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_1()
-                            .px_1p5()
-                            .py_0p5()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(hover_bg).text_color(fg))
-                            .tooltip(help_tooltip)
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(keymap::ToggleHelp), cx)
-                            })
-                            .child(lucide_icon("circle-question-mark").size_4())
-                            .child("Help"),
-                    )
-                    // Only while the sidebar has focus, as in notmuch-tauri.
-                    .when(focused, |el| {
-                        el.child(
-                            div()
-                                .min_w_0()
-                                .flex_1()
-                                .truncate()
-                                .child("Enter open · o new tab · a/e/D edit · J/K move · Esc back"),
-                        )
-                    }),
-            )
+            .border_color(colors.border)
+            .child(self.render_header(cx))
+            .child(self.render_entries(focused, cx))
+            .child(Self::render_footer(focused, cx))
             // Over the border and the pixel inside it: 2px wide, in place of a
             // 2px border, without taking room from the rows.
             .when(focused, |el| {
@@ -700,7 +487,7 @@ impl Render for SidebarView {
                         .bottom_0()
                         .right(px(-1.))
                         .w(px(2.))
-                        .bg(focus_border),
+                        .bg(colors.focus_border),
                 )
             })
     }
