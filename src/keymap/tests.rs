@@ -1,4 +1,5 @@
 use super::*;
+use help::HelpEntry;
 
 #[::core::prelude::v1::test]
 fn default_specs_all_parse() {
