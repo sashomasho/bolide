@@ -1,4 +1,5 @@
-//! The configurable actions: each one's `[keys.<scope>]` name, key contexts and default keys.
+//! The configurable actions: each one's `[keys.<scope>]` name, key contexts
+//! and default keys.
 
 use super::*;
 

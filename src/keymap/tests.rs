@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::AppConfig;
 use help::HelpEntry;
 
 #[::core::prelude::v1::test]

@@ -1,4 +1,5 @@
-//! Key sequence syntax: user-written keys, in GPUI's or notmuch-tauri's (Emacs) notation, normalized for `KeyBinding::load`.
+//! Key sequence syntax: keys as users write them, in GPUI's or notmuch-tauri's
+//! (Emacs) notation, normalized for `KeyBinding::load`.
 
 use super::*;
 
