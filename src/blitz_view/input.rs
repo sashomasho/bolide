@@ -70,12 +70,12 @@ impl BlitzMailView {
         self.refresh_hover_state();
 
         let dragging = !buttons.is_empty();
-        let (prev_link, link) = (
-            shown_link(prev_href.as_deref()),
-            shown_link(self.hovered_href.as_deref()),
-        );
-        if link != prev_link {
-            cx.emit(BlitzViewEvent::LinkHovered(link));
+        if self.hovered_href != prev_href {
+            let prev_link = shown_link(prev_href.as_deref());
+            let link = shown_link(self.hovered_href.as_deref());
+            if link != prev_link {
+                cx.emit(BlitzViewEvent::LinkHovered(link));
+            }
         }
         let changed = dragging
             || self.doc.has_changes()
