@@ -12,11 +12,10 @@
 use crate::autosave::{self};
 use crate::compose::{self, ComposeStart, Draft, SendResult};
 use crate::config::AppConfig;
-use crate::icons::lucide_icon;
 use crate::{addresses, editor, keymap};
 use gpui_kit::component::{
-    ActiveTheme, Sizable, Theme,
-    input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    ActiveTheme, Theme,
+    input::{InputEvent, InputState, Textarea, TextareaState},
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -24,8 +23,10 @@ use gpui_kit::*;
 mod address_fields;
 mod attachment_strip;
 mod drafts;
+mod header;
 mod send;
 mod signature;
+mod toolbar;
 use address_fields::{AddressField, AddressSugg};
 use drafts::DraftContent;
 use send::PendingConfirm;
@@ -462,58 +463,57 @@ impl ComposeView {
         cx.notify();
     }
 
-    fn render_header_row(&self, label: &str, content: AnyElement, theme: &Theme) -> Div {
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .px_4()
-            .py_1()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(
-                div()
-                    .w(rems(4.5))
-                    .flex_shrink_0()
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.muted_foreground)
-                    .child(label.to_string()),
-            )
-            .child(div().flex_1().min_w_0().child(content))
+    /// The view's key actions: send, save, attach, body, signature,
+    /// external editor and Escape.
+    fn on_compose_actions(el: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+        el.on_action(cx.listener(|this, _: &keymap::ComposeSend, window, cx| {
+            this.request_send(window, cx);
+        }))
+        .on_action(
+            cx.listener(|this, _: &keymap::ComposeSaveDraft, window, cx| {
+                this.save_draft_now(window, cx);
+            }),
+        )
+        .on_action(cx.listener(|this, _: &keymap::ComposeAttach, window, cx| {
+            this.attach_files(window, cx);
+        }))
+        .on_action(
+            cx.listener(|this, _: &keymap::ComposeEditBody, window, cx| {
+                this.focus_body(window, cx);
+            }),
+        )
+        .on_action(
+            cx.listener(|this, _: &keymap::ComposeToggleSignature, window, cx| {
+                this.toggle_signature(window, cx);
+            }),
+        )
+        .on_action(
+            cx.listener(|this, _: &keymap::ComposeExternalEditor, window, cx| {
+                this.edit_externally(window, cx);
+            }),
+        )
+        .on_action(cx.listener(|this, _: &keymap::ComposeEscape, window, cx| {
+            this.handle_escape_in_input(window, cx);
+        }))
     }
 
-    /// A toolbar button: icon and label, filled while `active`.
-    fn toolbar_icon_btn(
-        id: &'static str,
-        icon: &'static str,
-        label: &'static str,
-        active: bool,
-        theme: &Theme,
-        on_click: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
-    ) -> Stateful<Div> {
+    /// The body editor, dimmed and read-only while sending or editing
+    /// externally.
+    fn render_body(&self) -> Div {
         div()
-            .id(id)
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_1()
-            .px_2()
-            .py_1()
-            .rounded_md()
-            .text_xs()
-            .cursor_pointer()
-            .when(active, |d| {
-                d.bg(theme.primary).text_color(theme.primary_foreground)
-            })
-            .when(!active, |d| {
-                d.text_color(theme.foreground)
-                    .hover(|s| s.bg(theme.list_hover))
-            })
-            .on_mouse_down(MouseButton::Left, on_click)
-            .child(lucide_icon(icon).size_3p5())
-            .child(label)
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .px_4()
+            .py_3()
+            .when(self.external_editing, |d| d.opacity(0.6))
+            .child(
+                Textarea::new(&self.body_input)
+                    .h_full()
+                    .appearance(false)
+                    .bordered(false)
+                    .readonly(self.sending || self.external_editing),
+            )
     }
 }
 
@@ -521,166 +521,7 @@ impl Render for ComposeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let root_focused = self.focus_handle.is_focused(window) && self.pending_confirm.is_none();
-        let sig_active = self.loaded && self.sig_shown(cx);
-        let from_missing = self.loaded && self.draft.from.trim().is_empty();
-
-        let status_text = if self.sending {
-            "Sending… then saving a copy".to_string()
-        } else if self.saving {
-            "Saving draft…".to_string()
-        } else if self.external_editing {
-            "Editing in external editor: save and quit it to return".to_string()
-        } else if let Some(err) = &self.error {
-            err.clone()
-        } else {
-            let mut prefix = String::new();
-            if self.recovered {
-                prefix.push_str("recovered · ");
-            }
-            match &self.start {
-                ComposeStart::Reply { all: true, .. } => prefix.push_str("reply all · "),
-                ComposeStart::Reply { all: false, .. } => prefix.push_str("reply · "),
-                ComposeStart::Forward { attached: true, .. } => {
-                    prefix.push_str("forward as attachment · ")
-                }
-                ComposeStart::Forward {
-                    attached: false, ..
-                } => prefix.push_str("forward · "),
-                _ => {}
-            }
-            if self.draft.draft_id.is_some() {
-                prefix.push_str("draft · ");
-            }
-            if self.is_dirty() {
-                prefix.push_str("modified · ");
-            }
-            format!(
-                "{prefix}Ctrl+Enter send · Ctrl+S save draft · Esc leaves field (a attach, S sig, E editor, q close)"
-            )
-        };
-        let is_error =
-            self.error.is_some() && !self.sending && !self.saving && !self.external_editing;
-
-        let from_content = div()
-            .key_context("ComposeHeaderField")
-            .on_action(
-                cx.listener(|this, _: &keymap::ComposeNextField, window, cx| {
-                    this.focus_next_header_field(window, cx);
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &keymap::ComposePrevField, window, cx| {
-                    this.focus_prev_header_field(window, cx);
-                }),
-            )
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .when(from_missing, |d| {
-                                d.rounded_sm().border_1().border_color(theme.warning)
-                            })
-                            .child(
-                                Input::new(&self.from_input)
-                                    .appearance(false)
-                                    .bordered(false)
-                                    .small()
-                                    .disabled(self.sending),
-                            ),
-                    )
-                    .when(self.identities.len() > 1, |el| {
-                        el.child(
-                            div()
-                                .id("compose-from-picker-toggle")
-                                .px_2()
-                                .py_0p5()
-                                .rounded_sm()
-                                .text_xs()
-                                .cursor_pointer()
-                                .bg(theme.background)
-                                .border_1()
-                                .border_color(theme.border)
-                                .text_color(theme.muted_foreground)
-                                .hover(|s| s.bg(theme.list_hover).text_color(theme.foreground))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, _w, cx| {
-                                        this.show_identity_picker = !this.show_identity_picker;
-                                        cx.notify();
-                                    }),
-                                )
-                                .child("Accounts ▾"),
-                        )
-                    }),
-            )
-            .when(
-                self.show_identity_picker && !self.identities.is_empty(),
-                |el| {
-                    let cur = self.draft.from.trim().to_string();
-                    el.child(div().flex().flex_row().flex_wrap().gap_1().pb_1().children(
-                        self.identities.iter().cloned().enumerate().map(|(ix, id)| {
-                            let selected = cur.eq_ignore_ascii_case(&id);
-                            let id_click = id.clone();
-                            div()
-                                .id(("compose-id-pill", ix))
-                                .px_2()
-                                .py_0p5()
-                                .rounded_md()
-                                .text_xs()
-                                .cursor_pointer()
-                                .when(selected, |d| {
-                                    d.bg(theme.primary).text_color(theme.primary_foreground)
-                                })
-                                .when(!selected, |d| {
-                                    d.bg(theme.background)
-                                        .border_1()
-                                        .border_color(theme.border)
-                                        .text_color(theme.foreground)
-                                        .hover(|s| s.bg(theme.list_hover))
-                                })
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        this.select_identity(id_click.clone(), window, cx);
-                                    }),
-                                )
-                                .child(id)
-                        }),
-                    ))
-                },
-            );
-
-        let subject_content = div()
-            .key_context("ComposeHeaderField")
-            .on_action(
-                cx.listener(|this, _: &keymap::ComposeNextField, window, cx| {
-                    this.focus_next_header_field(window, cx);
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &keymap::ComposePrevField, window, cx| {
-                    this.focus_prev_header_field(window, cx);
-                }),
-            )
-            .child(
-                Input::new(&self.subject_input)
-                    .appearance(false)
-                    .bordered(false)
-                    .small()
-                    .disabled(self.sending),
-            );
-
-        div()
+        let root = div()
             .id("compose-view-root")
             .relative()
             .size_full()
@@ -693,36 +534,8 @@ impl Render for ComposeView {
                 "ComposeView ComposeNormal"
             } else {
                 "ComposeView"
-            })
-            .on_action(cx.listener(|this, _: &keymap::ComposeSend, window, cx| {
-                this.request_send(window, cx);
-            }))
-            .on_action(
-                cx.listener(|this, _: &keymap::ComposeSaveDraft, window, cx| {
-                    this.save_draft_now(window, cx);
-                }),
-            )
-            .on_action(cx.listener(|this, _: &keymap::ComposeAttach, window, cx| {
-                this.attach_files(window, cx);
-            }))
-            .on_action(
-                cx.listener(|this, _: &keymap::ComposeEditBody, window, cx| {
-                    this.focus_body(window, cx);
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &keymap::ComposeToggleSignature, window, cx| {
-                    this.toggle_signature(window, cx);
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &keymap::ComposeExternalEditor, window, cx| {
-                    this.edit_externally(window, cx);
-                }),
-            )
-            .on_action(cx.listener(|this, _: &keymap::ComposeEscape, window, cx| {
-                this.handle_escape_in_input(window, cx);
-            }))
+            });
+        Self::on_compose_actions(root, cx)
             .when_some(self.load_error.as_ref(), |el, err| {
                 el.child(
                     div()
@@ -744,167 +557,10 @@ impl Render for ComposeView {
                 )
             })
             .when(self.loaded, |el| {
-                el.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_shrink_0()
-                        .bg(theme.secondary)
-                        .child(self.render_header_row(
-                            "From",
-                            from_content.into_any_element(),
-                            &theme,
-                        ))
-                        .child(self.render_address_row(
-                            "To",
-                            AddressField::To,
-                            &self.to_input,
-                            &theme,
-                            cx,
-                        ))
-                        .child(self.render_address_row(
-                            "Cc",
-                            AddressField::Cc,
-                            &self.cc_input,
-                            &theme,
-                            cx,
-                        ))
-                        .child(self.render_address_row(
-                            "Bcc",
-                            AddressField::Bcc,
-                            &self.bcc_input,
-                            &theme,
-                            cx,
-                        ))
-                        .child(self.render_header_row(
-                            "Subject",
-                            subject_content.into_any_element(),
-                            &theme,
-                        ))
-                        .when_some(self.render_attachments_strip(&theme, cx), |hdr, strip| {
-                            hdr.child(strip)
-                        }),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        .px_4()
-                        .py_3()
-                        .when(self.external_editing, |d| d.opacity(0.6))
-                        .child(
-                            Textarea::new(&self.body_input)
-                                .h_full()
-                                .appearance(false)
-                                .bordered(false)
-                                .readonly(self.sending || self.external_editing),
-                        ),
-                )
+                el.child(self.render_headers(&theme, cx))
+                    .child(self.render_body())
             })
-            // Bottom action toolbar & status bar
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py_1p5()
-                    .bg(theme.secondary)
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .child(
-                        div()
-                            .id("compose-btn-send")
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_1p5()
-                            .px_3()
-                            .py_1()
-                            .rounded_md()
-                            .bg(theme.primary)
-                            .text_color(theme.primary_foreground)
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .cursor_pointer()
-                            .when(self.sending || !self.loaded, |d| d.opacity(0.6))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    this.request_send(window, cx);
-                                }),
-                            )
-                            .child(lucide_icon("send").size_3p5())
-                            .child(if self.sending { "Sending…" } else { "Send" }),
-                    )
-                    .child(Self::toolbar_icon_btn(
-                        "compose-btn-attach",
-                        "paperclip",
-                        "Attach",
-                        false,
-                        &theme,
-                        cx.listener(|this, _, window, cx| {
-                            this.attach_files(window, cx);
-                        }),
-                    ))
-                    .child(Self::toolbar_icon_btn(
-                        "compose-btn-sig",
-                        "signature",
-                        "Sig",
-                        sig_active,
-                        &theme,
-                        cx.listener(|this, _, window, cx| {
-                            this.toggle_signature(window, cx);
-                        }),
-                    ))
-                    .child(Self::toolbar_icon_btn(
-                        "compose-btn-ext",
-                        "terminal",
-                        "Editor",
-                        self.external_editing,
-                        &theme,
-                        cx.listener(|this, _, window, cx| {
-                            this.edit_externally(window, cx);
-                        }),
-                    ))
-                    .child(Self::toolbar_icon_btn(
-                        "compose-btn-save",
-                        "save",
-                        if self.saving { "Saving…" } else { "Draft" },
-                        false,
-                        &theme,
-                        cx.listener(|this, _, window, cx| {
-                            this.save_draft_now(window, cx);
-                        }),
-                    ))
-                    .child(Self::toolbar_icon_btn(
-                        "compose-btn-discard",
-                        "trash",
-                        "Discard",
-                        false,
-                        &theme,
-                        cx.listener(|this, _, window, cx| {
-                            this.request_close(window, cx);
-                        }),
-                    ))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .pl_2()
-                            .text_xs()
-                            .truncate()
-                            .text_color(if is_error {
-                                theme.danger
-                            } else {
-                                theme.muted_foreground
-                            })
-                            .child(status_text),
-                    ),
-            )
+            .child(self.render_toolbar(&theme, cx))
             .when_some(self.pending_confirm.as_ref(), |el, confirm| {
                 el.child(self.render_confirm_modal(confirm, &theme, cx))
             })
