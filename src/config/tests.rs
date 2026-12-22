@@ -1,3 +1,4 @@
+use super::edit::{apply_reorder_searches, apply_set_display_u32, apply_upsert_search};
 use super::*;
 
 #[::core::prelude::v1::test]
