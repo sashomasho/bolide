@@ -6,8 +6,25 @@
 /// VS Finnish, TR French, RIF/R Italian, ODP Polish, Antw Dutch, Отг/Отн/Пр
 /// Bulgarian, Ответ/Пересл Russian, 回复/转发 Chinese.
 const PREFIXES: &[&str] = &[
-    "re", "fw", "fwd", "aw", "wg", "sv", "vs", "tr", "rif", "r", "odp", "antw", "отг", "отн", "пр",
-    "ответ", "пересл", "回复", "转发",
+    "re",
+    "fw",
+    "fwd",
+    "aw",
+    "wg",
+    "sv",
+    "vs",
+    "tr",
+    "rif",
+    "r",
+    "odp",
+    "antw",
+    "отг",
+    "отн",
+    "пр",
+    "ответ",
+    "пересл",
+    "回复",
+    "转发",
 ];
 
 /// `s` after one leading prefix word with its colon ("Re:", "Re[2]:", "AW :").
@@ -44,7 +61,10 @@ pub fn base_subject(s: &str) -> String {
     while let Some(rest) = strip_prefix_word(t).or_else(|| strip_tag(t)) {
         t = rest.trim_start();
     }
-    t.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+    t.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
 }
 
 /// Whether `msg` (a message's subject) changed from `thread` (its thread's).

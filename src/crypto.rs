@@ -19,8 +19,12 @@ use serde_json::Value;
 /// Whether the message has a signed part worth verifying.
 pub fn has_signature(msg: &mail_parser::Message) -> bool {
     msg.parts().any(|p| {
-        p.content_type()
-            .is_some_and(|ct| ct.ctype().eq_ignore_ascii_case("multipart") && ct.subtype().is_some_and(|s| s.eq_ignore_ascii_case("signed")))
+        p.content_type().is_some_and(|ct| {
+            ct.ctype().eq_ignore_ascii_case("multipart")
+                && ct
+                    .subtype()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("signed"))
+        })
     })
 }
 
@@ -55,7 +59,10 @@ pub fn verify_message(message_id: &str, path: &Path) -> Result<Option<Signatures
     if let Some(d) = decrypted(path) {
         return Ok(d.sigs.clone());
     }
-    let (out, _) = notmuch_show(&["--format=json", "--verify", "--include-html=false"], message_id)?;
+    let (out, _) = notmuch_show(
+        &["--format=json", "--verify", "--include-html=false"],
+        message_id,
+    )?;
     let json: Value = serde_json::from_slice(&out).map_err(|e| e.to_string())?;
     Ok(summarize(&json))
 }
@@ -120,9 +127,9 @@ fn is_encrypted_part(p: &mail_parser::MessagePart) -> bool {
         let sub = ct.subtype().unwrap_or("").to_ascii_lowercase();
         match ct.ctype().to_ascii_lowercase().as_str() {
             "multipart" => sub == "encrypted",
-            "application" if sub == "pkcs7-mime" || sub == "x-pkcs7-mime" => {
-                !ct.attribute("smime-type").is_some_and(|t| t.eq_ignore_ascii_case("signed-data"))
-            }
+            "application" if sub == "pkcs7-mime" || sub == "x-pkcs7-mime" => !ct
+                .attribute("smime-type")
+                .is_some_and(|t| t.eq_ignore_ascii_case("signed-data")),
             _ => false,
         }
     })
@@ -177,7 +184,10 @@ pub fn has_clear_parts(msg: &mail_parser::Message) -> bool {
 
 fn is_multipart_signed(p: &mail_parser::MessagePart) -> bool {
     p.content_type().is_some_and(|ct| {
-        ct.ctype().eq_ignore_ascii_case("multipart") && ct.subtype().is_some_and(|s| s.eq_ignore_ascii_case("signed"))
+        ct.ctype().eq_ignore_ascii_case("multipart")
+            && ct
+                .subtype()
+                .is_some_and(|s| s.eq_ignore_ascii_case("signed"))
     })
 }
 
@@ -212,7 +222,12 @@ const CACHE_MAX: usize = 50;
 
 /// The decrypted version of the message in `path`, if it was decrypted this session.
 pub fn decrypted(path: &Path) -> Option<Arc<Decrypted>> {
-    CACHE.lock().ok()?.iter().find(|(p, _)| p == path).map(|(_, d)| d.clone())
+    CACHE
+        .lock()
+        .ok()?
+        .iter()
+        .find(|(p, _)| p == path)
+        .map(|(_, d)| d.clone())
 }
 
 /// The message in `path` as the app reads it: the decrypted version when
@@ -241,12 +256,24 @@ pub fn decrypt_message(message_id: &str, path: &Path) -> Result<(), String> {
 }
 
 fn decrypt(message_id: &str, path: &Path) -> Result<Decrypted, String> {
-    let (out, stderr) =
-        notmuch_show(&["--format=json", "--decrypt=true", "--verify", "--include-html=false"], message_id)?;
+    let (out, stderr) = notmuch_show(
+        &[
+            "--format=json",
+            "--decrypt=true",
+            "--verify",
+            "--include-html=false",
+        ],
+        message_id,
+    )?;
     let json: Value = serde_json::from_slice(&out).map_err(|e| e.to_string())?;
     let mut parts = Vec::new();
     let msg = shown_message(&json).ok_or("notmuch showed no message")?;
-    for p in msg.get("body").and_then(Value::as_array).into_iter().flatten() {
+    for p in msg
+        .get("body")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
         encrypted_parts(p, &mut parts);
     }
     if parts.is_empty() {
@@ -257,13 +284,21 @@ fn decrypt(message_id: &str, path: &Path) -> Result<Decrypted, String> {
         let ok = p.pointer("/encstatus/0/status").and_then(Value::as_str) == Some("good");
         // The decrypted content is the last child (PGP/MIME: after the
         // "Version: 1" control part).
-        let child = p.get("content").and_then(Value::as_array).and_then(|c| c.last());
+        let child = p
+            .get("content")
+            .and_then(Value::as_array)
+            .and_then(|c| c.last());
         match child {
             Some(child) if ok => plain.push(entity(message_id, child)?),
             _ => {
                 // notmuch prints GnuPG's reason ("No secret key") on stderr.
-                let why = stderr.lines().rfind(|l| !l.is_empty()).unwrap_or("no usable secret key");
-                let why = why.trim_start_matches("Failed to decrypt part: ").trim_start_matches("Decryption failed: ");
+                let why = stderr
+                    .lines()
+                    .rfind(|l| !l.is_empty())
+                    .unwrap_or("no usable secret key");
+                let why = why
+                    .trim_start_matches("Failed to decrypt part: ")
+                    .trim_start_matches("Decryption failed: ");
                 return Err(format!("Cannot decrypt: {why}"));
             }
         }
@@ -272,12 +307,18 @@ fn decrypt(message_id: &str, path: &Path) -> Result<Decrypted, String> {
     let mut raw = splice(&original, &plain)?;
     // Protected headers: notmuch shows the real Subject (the outer one was a
     // stand-in like "..."); the rebuilt parts don't carry it.
-    if msg.pointer("/crypto/decrypted/header-mask/Subject").is_some() {
-        if let Some(subject) = msg.pointer("/headers/Subject").and_then(Value::as_str) {
-            raw = set_subject(&raw, subject);
-        }
+    if msg
+        .pointer("/crypto/decrypted/header-mask/Subject")
+        .is_some()
+        && let Some(subject) = msg.pointer("/headers/Subject").and_then(Value::as_str)
+    {
+        raw = set_subject(&raw, subject);
     }
-    Ok(Decrypted { raw: Arc::new(raw), sigs: summarize(&json), partial: partly_encrypted(&original) })
+    Ok(Decrypted {
+        raw: Arc::new(raw),
+        sigs: summarize(&json),
+        partial: partly_encrypted(&original),
+    })
 }
 
 /// notmuch JSON parts with a decryption status, depth first.
@@ -286,7 +327,12 @@ fn encrypted_parts<'a>(part: &'a Value, out: &mut Vec<&'a Value>) {
         out.push(part);
         return; // what is inside is the plaintext, not more encrypted parts of the original
     }
-    for c in part.get("content").and_then(Value::as_array).into_iter().flatten() {
+    for c in part
+        .get("content")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
         encrypted_parts(c, out);
     }
 }
@@ -295,10 +341,20 @@ fn encrypted_parts<'a>(part: &'a Value, out: &mut Vec<&'a Value>) {
 /// `--format=raw --part` gives a multipart with its headers, but only the
 /// decoded content of a single part: its headers are rebuilt from the JSON.
 fn entity(message_id: &str, child: &Value) -> Result<Vec<u8>, String> {
-    let n = child.get("id").and_then(Value::as_u64).ok_or("decrypted part without id")?;
-    let (body, _) = notmuch_show(&["--format=raw", "--decrypt=true", &format!("--part={n}")], message_id)?;
+    let n = child
+        .get("id")
+        .and_then(Value::as_u64)
+        .ok_or("decrypted part without id")?;
+    let (body, _) = notmuch_show(
+        &["--format=raw", "--decrypt=true", &format!("--part={n}")],
+        message_id,
+    )?;
     // From the mail: no line breaks into the header block we build.
-    let ct = child.get("content-type").and_then(Value::as_str).unwrap_or("text/plain").replace(['\r', '\n'], " ");
+    let ct = child
+        .get("content-type")
+        .and_then(Value::as_str)
+        .unwrap_or("text/plain")
+        .replace(['\r', '\n'], " ");
     let ct = ct.as_str();
     if ct.to_ascii_lowercase().starts_with("multipart/") {
         return Ok(body);
@@ -340,7 +396,11 @@ fn splice(original: &[u8], plain: &[Vec<u8>]) -> Result<Vec<u8>, String> {
     let msg = crate::mail::parse_message(original).ok_or("could not parse message")?;
     let enc: Vec<_> = msg.parts().filter(is_encrypted_part).collect();
     if enc.len() != plain.len() {
-        return Err(format!("unsupported structure: {} encrypted parts, {} decrypted", enc.len(), plain.len()));
+        return Err(format!(
+            "unsupported structure: {} encrypted parts, {} decrypted",
+            enc.len(),
+            plain.len()
+        ));
     }
     let mut out = original.to_vec();
     // Back to front, so the earlier offsets stay valid.
@@ -397,7 +457,9 @@ fn header_fields(block: &[u8]) -> Vec<&[u8]> {
 
 fn field_name(field: &[u8]) -> String {
     let end = field.iter().position(|&b| b == b':').unwrap_or(0);
-    String::from_utf8_lossy(&field[..end]).trim().to_ascii_lowercase()
+    String::from_utf8_lossy(&field[..end])
+        .trim()
+        .to_ascii_lowercase()
 }
 
 /// Base64 in 76-character CRLF lines.
@@ -408,11 +470,21 @@ fn base64_lines(data: &[u8]) -> Vec<u8> {
         if i > 0 && i % 19 == 0 {
             out.extend_from_slice(b"\r\n");
         }
-        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        let n = (c[0] as u32) << 16
+            | (*c.get(1).unwrap_or(&0) as u32) << 8
+            | *c.get(2).unwrap_or(&0) as u32;
         out.push(A[(n >> 18) as usize & 63]);
         out.push(A[(n >> 12) as usize & 63]);
-        out.push(if c.len() > 1 { A[(n >> 6) as usize & 63] } else { b'=' });
-        out.push(if c.len() > 2 { A[n as usize & 63] } else { b'=' });
+        out.push(if c.len() > 1 {
+            A[(n >> 6) as usize & 63]
+        } else {
+            b'='
+        });
+        out.push(if c.len() > 2 {
+            A[n as usize & 63]
+        } else {
+            b'='
+        });
     }
     out.extend_from_slice(b"\r\n");
     out
@@ -451,13 +523,23 @@ fn sender_address(from: &str) -> Option<String> {
     if boxes.next().is_some() {
         return None;
     }
-    only.address().map(|a| a.trim().to_ascii_lowercase()).filter(|a| !a.is_empty())
+    only.address()
+        .map(|a| a.trim().to_ascii_lowercase())
+        .filter(|a| !a.is_empty())
 }
 
 fn short_key(s: &Value) -> String {
-    let fpr = s.get("fingerprint").or_else(|| s.get("keyid")).and_then(Value::as_str).unwrap_or("?");
+    let fpr = s
+        .get("fingerprint")
+        .or_else(|| s.get("keyid"))
+        .and_then(Value::as_str)
+        .unwrap_or("?");
     // Spaced groups of four, like gpg prints them.
-    fpr.as_bytes().chunks(4).map(|c| String::from_utf8_lossy(c).into_owned()).collect::<Vec<_>>().join(" ")
+    fpr.as_bytes()
+        .chunks(4)
+        .map(|c| String::from_utf8_lossy(c).into_owned())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Level and description of one signature status.
@@ -466,18 +548,32 @@ fn judge(s: &Value, from: &str) -> (SigLevel, String) {
     let errors: Vec<&str> = s
         .get("errors")
         .and_then(Value::as_object)
-        .map(|m| m.iter().filter(|(_, v)| v.as_bool() == Some(true)).map(|(k, _)| k.as_str()).collect())
+        .map(|m| {
+            m.iter()
+                .filter(|(_, v)| v.as_bool() == Some(true))
+                .map(|(k, _)| k.as_str())
+                .collect()
+        })
         .unwrap_or_default();
     let userid = s.get("userid").and_then(Value::as_str);
-    let email = s.get("email").and_then(Value::as_str).map(str::to_ascii_lowercase);
+    let email = s
+        .get("email")
+        .and_then(Value::as_str)
+        .map(str::to_ascii_lowercase);
     let key = short_key(s);
     // Problems first: a "good" status with a revoked or expired key is not good.
     match status {
-        "bad" => (SigLevel::Bad, format!("BAD signature: the signed text was changed after signing (key {key})")),
-        _ if errors.contains(&"key-revoked") => (SigLevel::Bad, format!("Signed with a revoked key ({key})")),
-        _ if errors.contains(&"key-missing") => {
-            (SigLevel::Warn, format!("Cannot verify: the signer's key is not in your keyring ({key})"))
+        "bad" => (
+            SigLevel::Bad,
+            format!("BAD signature: the signed text was changed after signing (key {key})"),
+        ),
+        _ if errors.contains(&"key-revoked") => {
+            (SigLevel::Bad, format!("Signed with a revoked key ({key})"))
         }
+        _ if errors.contains(&"key-missing") => (
+            SigLevel::Warn,
+            format!("Cannot verify: the signer's key is not in your keyring ({key})"),
+        ),
         _ if errors.contains(&"key-expired") || errors.contains(&"sig-expired") => {
             (SigLevel::Warn, format!("Signature or key expired ({key})"))
         }
@@ -486,15 +582,31 @@ fn judge(s: &Value, from: &str) -> (SigLevel, String) {
             (Some(uid), Some(e)) if sender_address(from).is_some_and(|s| s == e) => {
                 (SigLevel::Good, format!("Good signature from {uid}"))
             }
-            (Some(uid), Some(_)) => (SigLevel::Warn, format!("Good signature, but from {uid}, not the sender address")),
-            (Some(uid), None) => {
-                (SigLevel::Warn, format!("Good signature from {uid}, but the key has no address to match the sender"))
-            }
-            (None, _) => (SigLevel::Warn, format!("Valid signature by a key you have not certified ({key})")),
+            (Some(uid), Some(_)) => (
+                SigLevel::Warn,
+                format!("Good signature, but from {uid}, not the sender address"),
+            ),
+            (Some(uid), None) => (
+                SigLevel::Warn,
+                format!(
+                    "Good signature from {uid}, but the key has no address to match the sender"
+                ),
+            ),
+            (None, _) => (
+                SigLevel::Warn,
+                format!("Valid signature by a key you have not certified ({key})"),
+            ),
         },
         _ => {
-            let why = if errors.is_empty() { "unknown error".to_string() } else { errors.join(", ") };
-            (SigLevel::Warn, format!("Cannot verify the signature: {why} ({key})"))
+            let why = if errors.is_empty() {
+                "unknown error".to_string()
+            } else {
+                errors.join(", ")
+            };
+            (
+                SigLevel::Warn,
+                format!("Cannot verify the signature: {why} ({key})"),
+            )
         }
     }
 }
@@ -502,32 +614,62 @@ fn judge(s: &Value, from: &str) -> (SigLevel, String) {
 /// From `notmuch show --format=json` output for one message.
 fn summarize(json: &Value) -> Option<Signatures> {
     let msg = shown_message(json)?;
-    let from = msg.pointer("/headers/From").and_then(Value::as_str).unwrap_or("");
+    let from = msg
+        .pointer("/headers/From")
+        .and_then(Value::as_str)
+        .unwrap_or("");
     let mut parts = Vec::new();
     for p in msg.get("body").and_then(Value::as_array)? {
         signed_parts(p, &mut parts);
     }
-    let judged: Vec<(SigLevel, String)> = parts.iter().flat_map(|p| p.statuses.iter().map(|s| judge(s, from))).collect();
+    let judged: Vec<(SigLevel, String)> = parts
+        .iter()
+        .flat_map(|p| p.statuses.iter().map(|s| judge(s, from)))
+        .collect();
     if judged.is_empty() {
         return None;
     }
     // notmuch reports `crypto.signed` only when the message as a whole is.
     let whole = msg.pointer("/crypto/signed").is_some();
-    let worst = judged.iter().map(|(l, _)| *l).fold(SigLevel::Good, |a, b| if b > a { b } else { a });
-    let level = if whole || worst == SigLevel::Bad { worst } else { SigLevel::Warn };
+    let worst = judged
+        .iter()
+        .map(|(l, _)| *l)
+        .fold(SigLevel::Good, |a, b| if b > a { b } else { a });
+    let level = if whole || worst == SigLevel::Bad {
+        worst
+    } else {
+        SigLevel::Warn
+    };
     // The worst one speaks for all.
-    let first = judged.iter().find(|(l, _)| *l == worst).map(|(_, d)| d.clone()).unwrap_or_default();
-    let summary = if whole { first } else { format!("Only part of this message is signed · {first}") };
+    let first = judged
+        .iter()
+        .find(|(l, _)| *l == worst)
+        .map(|(_, d)| d.clone())
+        .unwrap_or_default();
+    let summary = if whole {
+        first
+    } else {
+        format!("Only part of this message is signed · {first}")
+    };
     let details = parts
         .iter()
         .flat_map(|p| p.statuses.iter())
         .zip(&judged)
         .map(|(s, (_, d))| {
-            let created = s.get("created").and_then(Value::as_i64).map(|t| format!(" · signed {}", date(t))).unwrap_or_default();
+            let created = s
+                .get("created")
+                .and_then(Value::as_i64)
+                .map(|t| format!(" · signed {}", date(t)))
+                .unwrap_or_default();
             format!("{d}{created}")
         })
         .collect();
-    Some(Signatures { level, summary, details, whole })
+    Some(Signatures {
+        level,
+        summary,
+        details,
+        whole,
+    })
 }
 
 /// YYYY-MM-DD (UTC) of a Unix time.
@@ -551,7 +693,11 @@ mod tests {
     use serde_json::json;
 
     fn show(from: &str, whole: bool, body: Value) -> Value {
-        let crypto = if whole { json!({"signed": {"status": []}}) } else { json!({}) };
+        let crypto = if whole {
+            json!({"signed": {"status": []}})
+        } else {
+            json!({})
+        };
         json!([[[{"headers": {"From": from}, "crypto": crypto, "body": [body]}, []]]])
     }
     fn signed(status: Value) -> Value {
@@ -562,55 +708,118 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn good_signature_from_the_sender() {
-        let s = summarize(&show(ALICE, true, signed(json!({"status": "good", "fingerprint": "BECFAB03C7E3BC1A",
-            "created": 1795423102, "userid": ALICE, "email": "Alice@example.invalid"})))).unwrap();
+        let s = summarize(&show(
+            ALICE,
+            true,
+            signed(json!({"status": "good", "fingerprint": "BECFAB03C7E3BC1A",
+            "created": 1795423102, "userid": ALICE, "email": "Alice@example.invalid"})),
+        ))
+        .unwrap();
         assert_eq!(s.level, SigLevel::Good);
         assert_eq!(s.summary, format!("Good signature from {ALICE}"));
-        assert_eq!(s.details, [format!("Good signature from {ALICE} · signed 2026-11-23")]);
+        assert_eq!(
+            s.details,
+            [format!("Good signature from {ALICE} · signed 2026-11-23")]
+        );
         assert!(s.whole);
     }
 
     #[::core::prelude::v1::test]
     fn other_address_or_uncertified_key_warns() {
-        let other = summarize(&show("Eve <eve@example.invalid>", true, signed(json!({"status": "good",
-            "fingerprint": "AAAA", "userid": ALICE, "email": "alice@example.invalid"})))).unwrap();
+        let other = summarize(&show(
+            "Eve <eve@example.invalid>",
+            true,
+            signed(json!({"status": "good",
+            "fingerprint": "AAAA", "userid": ALICE, "email": "alice@example.invalid"})),
+        ))
+        .unwrap();
         assert_eq!(other.level, SigLevel::Warn);
-        assert!(other.summary.contains("not the sender address"), "{}", other.summary);
-        let uncertified = summarize(&show(ALICE, true, signed(json!({"status": "good", "fingerprint": "4DEE6E11"})))).unwrap();
+        assert!(
+            other.summary.contains("not the sender address"),
+            "{}",
+            other.summary
+        );
+        let uncertified = summarize(&show(
+            ALICE,
+            true,
+            signed(json!({"status": "good", "fingerprint": "4DEE6E11"})),
+        ))
+        .unwrap();
         assert_eq!(uncertified.level, SigLevel::Warn);
-        assert!(uncertified.summary.contains("4DEE 6E11"), "{}", uncertified.summary);
+        assert!(
+            uncertified.summary.contains("4DEE 6E11"),
+            "{}",
+            uncertified.summary
+        );
     }
 
     #[::core::prelude::v1::test]
     fn good_needs_one_sender_matching_the_key_and_no_errors() {
         let sig = |extra: Value| {
             let mut v = json!({"status": "good", "fingerprint": "AAAA", "userid": ALICE, "email": "alice@example.invalid"});
-            v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            v.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
             v
         };
         // Two mailboxes in From: the shown one isn't necessarily the signer.
-        let two = summarize(&show("Victim <v@corp.invalid>, Alice <alice@example.invalid>", true, signed(sig(json!({})))));
+        let two = summarize(&show(
+            "Victim <v@corp.invalid>, Alice <alice@example.invalid>",
+            true,
+            signed(sig(json!({}))),
+        ));
         assert_eq!(two.unwrap().level, SigLevel::Warn);
         // A key without an address can't vouch for the sender.
         let mut no_email = sig(json!({}));
         no_email.as_object_mut().unwrap().remove("email");
-        assert_eq!(summarize(&show(ALICE, true, signed(no_email))).unwrap().level, SigLevel::Warn);
+        assert_eq!(
+            summarize(&show(ALICE, true, signed(no_email)))
+                .unwrap()
+                .level,
+            SigLevel::Warn
+        );
         // "good" with a revoked key is bad; with an expired one a warning.
         let revoked = sig(json!({"errors": {"key-revoked": true}}));
-        assert_eq!(summarize(&show(ALICE, true, signed(revoked))).unwrap().level, SigLevel::Bad);
+        assert_eq!(
+            summarize(&show(ALICE, true, signed(revoked)))
+                .unwrap()
+                .level,
+            SigLevel::Bad
+        );
         let expired = sig(json!({"errors": {"key-expired": true}}));
-        assert_eq!(summarize(&show(ALICE, true, signed(expired))).unwrap().level, SigLevel::Warn);
+        assert_eq!(
+            summarize(&show(ALICE, true, signed(expired)))
+                .unwrap()
+                .level,
+            SigLevel::Warn
+        );
         // Comments and quotes in From are parsed, not searched for '<'.
-        assert_eq!(sender_address("\"A <x@evil.invalid>\" <alice@example.invalid>").as_deref(), Some("alice@example.invalid"));
-        assert_eq!(sender_address("Alice <alice@example.invalid> (not <x@evil.invalid>)").as_deref(), Some("alice@example.invalid"));
+        assert_eq!(
+            sender_address("\"A <x@evil.invalid>\" <alice@example.invalid>").as_deref(),
+            Some("alice@example.invalid")
+        );
+        assert_eq!(
+            sender_address("Alice <alice@example.invalid> (not <x@evil.invalid>)").as_deref(),
+            Some("alice@example.invalid")
+        );
     }
 
     #[::core::prelude::v1::test]
     fn bad_and_missing_key() {
-        let bad = summarize(&show(ALICE, true, signed(json!({"status": "bad", "keyid": "B1CE7D75"})))).unwrap();
+        let bad = summarize(&show(
+            ALICE,
+            true,
+            signed(json!({"status": "bad", "keyid": "B1CE7D75"})),
+        ))
+        .unwrap();
         assert_eq!(bad.level, SigLevel::Bad);
-        let missing = summarize(&show(ALICE, true, signed(json!({"status": "error", "keyid": "CB90",
-            "errors": {"key-missing": true}})))).unwrap();
+        let missing = summarize(&show(
+            ALICE,
+            true,
+            signed(json!({"status": "error", "keyid": "CB90",
+            "errors": {"key-missing": true}})),
+        ))
+        .unwrap();
         assert_eq!(missing.level, SigLevel::Warn);
         assert!(missing.summary.contains("not in your keyring"));
     }
@@ -632,12 +841,18 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn whole_message_keeps_outer_headers_and_takes_protected_ones() {
-        let original = format!("From: A <a@x.invalid>\r\nSubject: ...\r\n X\r\nMIME-Version: 1.0\r\n{ENC}");
-        let inner = b"Content-Type: text/plain; protected-headers=v1\r\nSubject: Real\r\n\r\nsecret\r\n".to_vec();
+        let original =
+            format!("From: A <a@x.invalid>\r\nSubject: ...\r\n X\r\nMIME-Version: 1.0\r\n{ENC}");
+        let inner =
+            b"Content-Type: text/plain; protected-headers=v1\r\nSubject: Real\r\n\r\nsecret\r\n"
+                .to_vec();
         let out = splice(original.as_bytes(), &[inner]).unwrap();
         let msg = mail_parser::MessageParser::new().parse(&out).unwrap();
         assert_eq!(msg.subject(), Some("Real"));
-        assert_eq!(msg.from().and_then(|f| f.first()).and_then(|a| a.address()), Some("a@x.invalid"));
+        assert_eq!(
+            msg.from().and_then(|f| f.first()).and_then(|a| a.address()),
+            Some("a@x.invalid")
+        );
         assert_eq!(msg.body_text(0).as_deref().map(str::trim), Some("secret"));
         assert!(!is_encrypted(&msg));
     }
@@ -646,22 +861,36 @@ mod tests {
     fn partial_encryption_is_noticed() {
         let whole = format!("From: A <a@x.invalid>\r\nMIME-Version: 1.0\r\n{ENC}");
         assert!(!partly_encrypted(whole.as_bytes()));
-        let nested = format!("Subject: s\r\nContent-Type: multipart/mixed; boundary=m\r\n\r\n\
-            --m\r\nContent-Type: text/plain\r\n\r\nintro\r\n--m\r\n{ENC}\r\n--m--\r\n");
+        let nested = format!(
+            "Subject: s\r\nContent-Type: multipart/mixed; boundary=m\r\n\r\n\
+            --m\r\nContent-Type: text/plain\r\n\r\nintro\r\n--m\r\n{ENC}\r\n--m--\r\n"
+        );
         assert!(partly_encrypted(nested.as_bytes()));
         // Encrypt-then-sign: the signature wrapper is not content in the clear.
-        let signed = format!("Subject: s\r\nContent-Type: multipart/signed; protocol=\"application/pgp-signature\"; boundary=s\r\n\r\n\
-            --s\r\n{ENC}\r\n--s\r\nContent-Type: application/pgp-signature\r\n\r\nSIG\r\n--s--\r\n");
+        let signed = format!(
+            "Subject: s\r\nContent-Type: multipart/signed; protocol=\"application/pgp-signature\"; boundary=s\r\n\r\n\
+            --s\r\n{ENC}\r\n--s\r\nContent-Type: application/pgp-signature\r\n\r\nSIG\r\n--s--\r\n"
+        );
         assert!(!partly_encrypted(signed.as_bytes()));
     }
 
     #[::core::prelude::v1::test]
     fn nested_part_is_replaced_in_place() {
-        let original = format!("Subject: s\r\nContent-Type: multipart/mixed; boundary=m\r\n\r\n\
-            --m\r\nContent-Type: text/plain\r\n\r\nintro\r\n--m\r\n{ENC}\r\n--m--\r\n");
-        let out = splice(original.as_bytes(), &[b"Content-Type: text/plain\r\n\r\nsecret\r\n".to_vec()]).unwrap();
+        let original = format!(
+            "Subject: s\r\nContent-Type: multipart/mixed; boundary=m\r\n\r\n\
+            --m\r\nContent-Type: text/plain\r\n\r\nintro\r\n--m\r\n{ENC}\r\n--m--\r\n"
+        );
+        let out = splice(
+            original.as_bytes(),
+            &[b"Content-Type: text/plain\r\n\r\nsecret\r\n".to_vec()],
+        )
+        .unwrap();
         let msg = mail_parser::MessageParser::new().parse(&out).unwrap();
-        let texts: Vec<String> = msg.text_body().filter_map(|p| p.text()).map(|t| t.trim().to_string()).collect();
+        let texts: Vec<String> = msg
+            .text_body()
+            .filter_map(|p| p.text())
+            .map(|t| t.trim().to_string())
+            .collect();
         assert_eq!(texts, ["intro", "secret"]);
         assert!(splice(original.as_bytes(), &[]).is_err(), "count mismatch");
     }
@@ -675,7 +904,11 @@ mod tests {
             .args(["search", "--output=files", &id_query(&id)])
             .output()
             .unwrap();
-        let path = String::from_utf8_lossy(&out.stdout).lines().next().unwrap().to_string();
+        let path = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .next()
+            .unwrap()
+            .to_string();
         let sigs = verify_message(&id, Path::new(&path)).unwrap();
         eprintln!("{sigs:#?}");
         assert!(sigs.is_some());
@@ -696,7 +929,10 @@ mod tests {
         let out = set_subject(raw, "Real \u{fc}ber\r\nInjected: x");
         let msg = mail_parser::MessageParser::new().parse(&out).unwrap();
         assert_eq!(msg.subject(), Some("Real \u{fc}ber  Injected: x"));
-        assert_eq!(msg.to().and_then(|t| t.first()).and_then(|a| a.address()), Some("b@x.invalid"));
+        assert_eq!(
+            msg.to().and_then(|t| t.first()).and_then(|a| a.address()),
+            Some("b@x.invalid")
+        );
         assert_eq!(msg.body_text(0).as_deref().map(str::trim), Some("body"));
     }
 
@@ -706,8 +942,15 @@ mod tests {
         assert_eq!(inline_pgp(signed), Some(InlinePgp::Signed));
         let both = format!("{signed}\n  -----BEGIN PGP MESSAGE-----  \nhF4D\n");
         assert_eq!(inline_pgp(&both), Some(InlinePgp::Encrypted));
-        assert_eq!(inline_pgp("> -----BEGIN PGP MESSAGE-----\n> hF4D"), None, "quoted");
-        assert_eq!(inline_pgp("see -----BEGIN PGP MESSAGE----- in the docs"), None);
+        assert_eq!(
+            inline_pgp("> -----BEGIN PGP MESSAGE-----\n> hF4D"),
+            None,
+            "quoted"
+        );
+        assert_eq!(
+            inline_pgp("see -----BEGIN PGP MESSAGE----- in the docs"),
+            None
+        );
         assert_eq!(inline_pgp(""), None);
     }
 
@@ -717,12 +960,23 @@ mod tests {
         assert_eq!(base64_lines(b"Ma"), b"TWE=\r\n");
         assert_eq!(base64_lines(b"M"), b"TQ==\r\n");
         let long = base64_lines(&[0u8; 60]);
-        assert_eq!(long.split(|&b| b == b'\n').next().unwrap().len(), 77, "76 chars + CR");
+        assert_eq!(
+            long.split(|&b| b == b'\n').next().unwrap().len(),
+            77,
+            "76 chars + CR"
+        );
     }
 
     #[::core::prelude::v1::test]
     fn unsigned_is_none_and_queries_are_quoted() {
-        assert!(summarize(&show(ALICE, false, json!({"id": 1, "content-type": "text/plain"}))).is_none());
+        assert!(
+            summarize(&show(
+                ALICE,
+                false,
+                json!({"id": 1, "content-type": "text/plain"})
+            ))
+            .is_none()
+        );
         assert_eq!(id_query("a\"b@c"), "id:\"a\"\"b@c\"");
     }
 }

@@ -104,7 +104,11 @@ impl Smooth {
 /// under half a pixel would be left.
 fn ease_step(remaining: f32, dt_ms: f32) -> f32 {
     let step = remaining * (1.0 - (-dt_ms / EASE_TAU_MS).exp());
-    if (remaining - step).abs() < 0.5 { remaining } else { step }
+    if (remaining - step).abs() < 0.5 {
+        remaining
+    } else {
+        step
+    }
 }
 
 /// An invisible overlay (place it `absolute` over the scrolled area, inside a

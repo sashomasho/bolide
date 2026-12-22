@@ -43,7 +43,11 @@ pub struct MenuRequest {
 
 /// The key bound to `action` where `focus` is (else where the focus is now),
 /// as shown in menus and help ("S", "Enter", "Ctrl+W", "g g").
-pub fn shortcut(window: &Window, action: &dyn Action, focus: Option<&FocusHandle>) -> Option<SharedString> {
+pub fn shortcut(
+    window: &Window,
+    action: &dyn Action,
+    focus: Option<&FocusHandle>,
+) -> Option<SharedString> {
     let binding = focus
         .and_then(|f| window.highest_precedence_binding_for_action_in(action, f))
         .or_else(|| window.highest_precedence_binding_for_action(action))?;
@@ -64,7 +68,11 @@ fn key_label(m: &Modifiers, key: &str) -> String {
         out.push_str("Alt+");
     }
     if m.platform {
-        out.push_str(if cfg!(target_os = "macos") { "Cmd+" } else { "Super+" });
+        out.push_str(if cfg!(target_os = "macos") {
+            "Cmd+"
+        } else {
+            "Super+"
+        });
     }
     let named = match key {
         "enter" => Some("Enter"),

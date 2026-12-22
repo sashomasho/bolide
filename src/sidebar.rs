@@ -53,10 +53,7 @@ pub enum SidebarEvent {
 
 #[derive(Clone, Debug)]
 enum SidebarRow {
-    Group {
-        name: String,
-        members: Vec<usize>,
-    },
+    Group { name: String, members: Vec<usize> },
     Entry(usize),
 }
 
@@ -101,9 +98,7 @@ fn top_level_blocks(entries: &[SavedSearch]) -> Vec<(Option<&str>, std::ops::Ran
             .filter(|s| !s.is_empty());
         if let Some(group) = g {
             let start = i;
-            while i < entries.len()
-                && entries[i].group.as_deref().map(str::trim) == Some(group)
-            {
+            while i < entries.len() && entries[i].group.as_deref().map(str::trim) == Some(group) {
                 i += 1;
             }
             blocks.push((Some(group), start..i));
@@ -189,7 +184,12 @@ fn order_entries_by_group(list: Vec<SavedSearch>) -> Vec<SavedSearch> {
     let mut out = Vec::with_capacity(list.len());
     let mut placed_groups: HashSet<String> = HashSet::new();
     for entry in &list {
-        match entry.group.as_deref().map(str::trim).filter(|g| !g.is_empty()) {
+        match entry
+            .group
+            .as_deref()
+            .map(str::trim)
+            .filter(|g| !g.is_empty())
+        {
             None => out.push(entry.clone()),
             Some(group) => {
                 if placed_groups.insert(group.to_string()) {
@@ -253,11 +253,7 @@ impl SidebarView {
             if let Some(new_pos) = rows.iter().position(|r| match r {
                 SidebarRow::Group { name, .. } => is_group && name == &target_name,
                 SidebarRow::Entry(ix) => {
-                    !is_group
-                        && self
-                            .entries
-                            .get(*ix)
-                            .is_some_and(|e| e.name == target_name)
+                    !is_group && self.entries.get(*ix).is_some_and(|e| e.name == target_name)
                 }
             }) {
                 self.cursor = new_pos;
@@ -515,14 +511,12 @@ impl SidebarView {
                 .as_deref()
                 .is_some_and(|q| q.trim() == entry.query.trim());
             let unread = self.unread_counts.get(ix).copied().flatten().unwrap_or(0);
-            let icon_name =
-                effective_search_icon(entry.icon.as_deref(), &entry.name, &entry.query);
+            let icon_name = effective_search_icon(entry.icon.as_deref(), &entry.name, &entry.query);
             let query_left = entry.query.clone();
             let query_mid = entry.query.clone();
             let ctx_entry = entry.clone();
-            let can_up =
-                compute_reordered_names(&self.entries, MoveTarget::Entry(&entry.name), -1)
-                    .is_some();
+            let can_up = compute_reordered_names(&self.entries, MoveTarget::Entry(&entry.name), -1)
+                .is_some();
             let can_down =
                 compute_reordered_names(&self.entries, MoveTarget::Entry(&entry.name), 1).is_some();
             let tip_text = if unread > 0 {
@@ -531,79 +525,78 @@ impl SidebarView {
                 entry.name.clone()
             };
 
-            items = items.child(
-                div()
-                    .id(("sidebar-rail-item", ix))
-                    .relative()
-                    .w_8()
-                    .h_8()
-                    .rounded_md()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .bg(if is_active {
-                        active_bg
-                    } else {
-                        transparent_black()
-                    })
-                    .hover(move |s| s.bg(if is_active { active_bg } else { hover_bg }))
-                    .tooltip(move |window, cx| Tooltip::new(tip_text.clone()).build(window, cx))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |_, _, _, cx| {
-                            cx.emit(SidebarEvent::OpenSearch {
-                                query: query_left.clone(),
-                                new_tab: false,
-                            });
-                        }),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Middle,
-                        cx.listener(move |_, _, _, cx| {
-                            cx.emit(SidebarEvent::OpenSearch {
-                                query: query_mid.clone(),
-                                new_tab: true,
-                            });
-                        }),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            cx.emit(SidebarEvent::OpenContextMenu {
-                                target: SidebarMenuTarget::Entry {
-                                    entry: ctx_entry.clone(),
-                                    can_move_up: can_up,
-                                    can_move_down: can_down,
-                                },
-                                position: event.position,
-                                collapsed: this.collapsed,
-                            });
-                        }),
-                    )
-                    .child(
-                        lucide_icon(icon_name)
-                            .size_4()
-                            .text_color(if is_active || unread > 0 {
+            items =
+                items.child(
+                    div()
+                        .id(("sidebar-rail-item", ix))
+                        .relative()
+                        .w_8()
+                        .h_8()
+                        .rounded_md()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .bg(if is_active {
+                            active_bg
+                        } else {
+                            transparent_black()
+                        })
+                        .hover(move |s| s.bg(if is_active { active_bg } else { hover_bg }))
+                        .tooltip(move |window, cx| Tooltip::new(tip_text.clone()).build(window, cx))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |_, _, _, cx| {
+                                cx.emit(SidebarEvent::OpenSearch {
+                                    query: query_left.clone(),
+                                    new_tab: false,
+                                });
+                            }),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Middle,
+                            cx.listener(move |_, _, _, cx| {
+                                cx.emit(SidebarEvent::OpenSearch {
+                                    query: query_mid.clone(),
+                                    new_tab: true,
+                                });
+                            }),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                cx.emit(SidebarEvent::OpenContextMenu {
+                                    target: SidebarMenuTarget::Entry {
+                                        entry: ctx_entry.clone(),
+                                        can_move_up: can_up,
+                                        can_move_down: can_down,
+                                    },
+                                    position: event.position,
+                                    collapsed: this.collapsed,
+                                });
+                            }),
+                        )
+                        .child(lucide_icon(icon_name).size_4().text_color(
+                            if is_active || unread > 0 {
                                 fg
                             } else {
                                 muted_fg
-                            }),
-                    )
-                    .when(unread > 0, |el| {
-                        el.child(
-                            div()
-                                .absolute()
-                                .top_1()
-                                .right_1()
-                                .w(px(6.0))
-                                .h(px(6.0))
-                                .rounded_full()
-                                .bg(accent),
-                        )
-                    }),
-            );
+                            },
+                        ))
+                        .when(unread > 0, |el| {
+                            el.child(
+                                div()
+                                    .absolute()
+                                    .top_1()
+                                    .right_1()
+                                    .w(px(6.0))
+                                    .h(px(6.0))
+                                    .rounded_full()
+                                    .bg(accent),
+                            )
+                        }),
+                );
         }
 
         div()
@@ -793,11 +786,11 @@ impl Render for SidebarView {
                                     });
                                 }),
                             )
-                            .child(
-                                lucide_icon(chevron)
-                                    .size_3p5()
-                                    .text_color(if is_cursor { cursor_fg } else { muted_fg }),
-                            )
+                            .child(lucide_icon(chevron).size_3p5().text_color(if is_cursor {
+                                cursor_fg
+                            } else {
+                                muted_fg
+                            }))
                             .child(
                                 div()
                                     .flex_1()
@@ -834,28 +827,19 @@ impl Render for SidebarView {
                         .as_deref()
                         .is_some_and(|q| q.trim() == entry.query.trim());
                     let unread = self.unread_counts.get(*ix).copied().flatten().unwrap_or(0);
-                    let indented = entry
-                        .group
-                        .as_deref()
-                        .is_some_and(|g| !g.trim().is_empty());
+                    let indented = entry.group.as_deref().is_some_and(|g| !g.trim().is_empty());
                     let icon_name =
                         effective_search_icon(entry.icon.as_deref(), &entry.name, &entry.query);
                     let query_left = entry.query.clone();
                     let query_mid = entry.query.clone();
                     let edit_entry = entry.clone();
                     let ctx_entry = entry.clone();
-                    let can_up = compute_reordered_names(
-                        &self.entries,
-                        MoveTarget::Entry(&entry.name),
-                        -1,
-                    )
-                    .is_some();
-                    let can_down = compute_reordered_names(
-                        &self.entries,
-                        MoveTarget::Entry(&entry.name),
-                        1,
-                    )
-                    .is_some();
+                    let can_up =
+                        compute_reordered_names(&self.entries, MoveTarget::Entry(&entry.name), -1)
+                            .is_some();
+                    let can_down =
+                        compute_reordered_names(&self.entries, MoveTarget::Entry(&entry.name), 1)
+                            .is_some();
                     let group_id: SharedString = format!("sidebar-row-{ix}").into();
 
                     let row_bg = if is_cursor {
@@ -921,20 +905,17 @@ impl Render for SidebarView {
                                     });
                                 }),
                             )
-                            .child(
-                                lucide_icon(icon_name)
-                                    .size_4()
-                                    .flex_shrink_0()
-                                    .text_color(if is_cursor {
-                                        cursor_fg
-                                    } else if is_active {
-                                        focus_border
-                                    } else if unread > 0 {
-                                        fg
-                                    } else {
-                                        muted_fg
-                                    }),
-                            )
+                            .child(lucide_icon(icon_name).size_4().flex_shrink_0().text_color(
+                                if is_cursor {
+                                    cursor_fg
+                                } else if is_active {
+                                    focus_border
+                                } else if unread > 0 {
+                                    fg
+                                } else {
+                                    muted_fg
+                                },
+                            ))
                             .child(
                                 div()
                                     .flex_1()
@@ -1146,7 +1127,9 @@ impl Render for SidebarView {
                             .cursor_pointer()
                             .hover(move |s| s.bg(hover_bg).text_color(fg))
                             .tooltip(help_tooltip)
-                            .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleHelp), cx))
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(ToggleHelp), cx)
+                            })
                             .child(lucide_icon("circle-question-mark").size_4())
                             .child("Help"),
                     )
@@ -1185,7 +1168,10 @@ mod tests {
             mk("Receipts", Some("Finance")),
         ]);
         let names: Vec<&str> = ordered.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, vec!["Inbox", "Alerts", "GitLab", "Personal", "Receipts"]);
+        assert_eq!(
+            names,
+            vec!["Inbox", "Alerts", "GitLab", "Personal", "Receipts"]
+        );
 
         // Move inside a group: GitLab up swaps with Alerts.
         let moved_in_group =
@@ -1206,8 +1192,7 @@ mod tests {
         );
 
         // Moving a whole group (Work) down swaps it past Personal.
-        let moved_group =
-            compute_reordered_names(&ordered, MoveTarget::Group("Work"), 1).unwrap();
+        let moved_group = compute_reordered_names(&ordered, MoveTarget::Group("Work"), 1).unwrap();
         assert_eq!(
             moved_group,
             vec!["Inbox", "Personal", "Alerts", "GitLab", "Receipts"]

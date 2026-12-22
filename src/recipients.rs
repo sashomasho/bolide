@@ -73,7 +73,10 @@ impl Recipients {
             .map(|(n, _)| n)
             .collect();
         for p in r.to.iter_mut().chain(r.cc.iter_mut()) {
-            if p.name.as_ref().is_some_and(|n| shared.contains(&n.to_lowercase())) {
+            if p.name
+                .as_ref()
+                .is_some_and(|n| shared.contains(&n.to_lowercase()))
+            {
                 p.label = format!("{} ({})", p.label, p.address);
             }
         }
@@ -95,7 +98,11 @@ fn parse_list(raw: &str, mine: &dyn Fn(&str) -> bool) -> Vec<Recipient> {
     }
     let header = format!("To: {}\r\n\r\n", raw.replace(['\r', '\n'], " "));
     let parsed = crate::mail::parse_headers(header.as_bytes());
-    let Some(list) = parsed.as_ref().and_then(|m| m.to()).filter(|l| !l.is_empty()) else {
+    let Some(list) = parsed
+        .as_ref()
+        .and_then(|m| m.to())
+        .filter(|l| !l.is_empty())
+    else {
         // Not parseable as addresses: keep the text whole.
         return vec![Recipient {
             name: None,
@@ -106,10 +113,14 @@ fn parse_list(raw: &str, mine: &dyn Fn(&str) -> bool) -> Vec<Recipient> {
     };
     let mut out = Vec::new();
     for a in list.mailboxes() {
-        let address = a.address().map(|s| s.trim().to_string()).unwrap_or_default();
-        let name = a.name().map(clean_name).filter(|n| {
-            !n.is_empty() && !n.eq_ignore_ascii_case(&address)
-        });
+        let address = a
+            .address()
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        let name = a
+            .name()
+            .map(clean_name)
+            .filter(|n| !n.is_empty() && !n.eq_ignore_ascii_case(&address));
         if address.is_empty() && name.is_none() {
             continue;
         }
@@ -143,7 +154,12 @@ fn my_addresses() -> &'static [String] {
 /// How many of the chips (widths in order) fit in `avail` after the label:
 /// all if they do, else as many as leave room for the "+N" badge (`badge(n)`
 /// its width with `n` left out).
-pub fn chips_that_fit(label: f32, chips: &[f32], badge: impl Fn(usize) -> f32, avail: f32) -> usize {
+pub fn chips_that_fit(
+    label: f32,
+    chips: &[f32],
+    badge: impl Fn(usize) -> f32,
+    avail: f32,
+) -> usize {
     if label + chips.iter().sum::<f32>() <= avail {
         return chips.len();
     }
@@ -173,7 +189,12 @@ mod tests {
         let labels: Vec<&str> = r.to.iter().map(|p| p.label.as_str()).collect();
         assert_eq!(
             labels,
-            ["Petar Georgiev", "jdoe@corp.example", "bare@x.com", "Elena K. Dimitrova"]
+            [
+                "Petar Georgiev",
+                "jdoe@corp.example",
+                "bare@x.com",
+                "Elena K. Dimitrova"
+            ]
         );
         assert_eq!(r.to[1].name, None);
         assert_eq!(r.to[3].address, "g@x.com");
@@ -181,7 +202,10 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn a_shared_name_shows_its_address() {
-        let r = parse("Ivan Petrov <ivan@a.com>", "ivan petrov <ivan@b.com>, Ana <ana@a.com>");
+        let r = parse(
+            "Ivan Petrov <ivan@a.com>",
+            "ivan petrov <ivan@b.com>, Ana <ana@a.com>",
+        );
         assert_eq!(r.to[0].label, "Ivan Petrov (ivan@a.com)");
         assert_eq!(r.cc[0].label, "ivan petrov (ivan@b.com)");
         assert_eq!(r.cc[1].label, "Ana");
@@ -196,7 +220,10 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn mailboxes_quote_names_that_need_it() {
-        let r = parse("Ana Lee <a@x.com>, \"Lee, Ana\" <b@x.com>, \"G. K. Georgiev\" <c@x.com>, d@x.com", "");
+        let r = parse(
+            "Ana Lee <a@x.com>, \"Lee, Ana\" <b@x.com>, \"G. K. Georgiev\" <c@x.com>, d@x.com",
+            "",
+        );
         assert_eq!(
             Recipients::joined(&r.to),
             "Ana Lee <a@x.com>, \"Lee, Ana\" <b@x.com>, \"G. K. Georgiev\" <c@x.com>, d@x.com"

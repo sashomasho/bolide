@@ -81,9 +81,8 @@ pub fn load_email(path: &Path) -> Result<ParsedEmail> {
             }
         }
 
-        return fallback.with_context(|| {
-            format!("no parseable email messages found in {}", path.display())
-        });
+        return fallback
+            .with_context(|| format!("no parseable email messages found in {}", path.display()));
     }
 
     bail!("path does not exist: {}", path.display());
@@ -125,7 +124,7 @@ fn collect_maildir_files(dir: &Path) -> Result<Vec<PathBuf>> {
     }
 
     // Newest messages first.
-    entries.sort_by(|a, b| b.0.cmp(&a.0));
+    entries.sort_by_key(|a| std::cmp::Reverse(a.0));
     Ok(entries.into_iter().map(|(_, p)| p).collect())
 }
 
@@ -133,12 +132,16 @@ fn collect_maildir_files(dir: &Path) -> Result<Vec<PathBuf>> {
 /// input, and a panic would bring down the app (on the UI thread directly; in
 /// a background task once its result is awaited).
 pub fn parse_message(raw: &[u8]) -> Option<Message<'_>> {
-    std::panic::catch_unwind(|| MessageParser::default().parse(raw)).ok().flatten()
+    std::panic::catch_unwind(|| MessageParser::default().parse(raw))
+        .ok()
+        .flatten()
 }
 
 /// The headers of `raw` parsed, `None` also when the parser panics.
 pub fn parse_headers(raw: &[u8]) -> Option<Message<'_>> {
-    std::panic::catch_unwind(|| MessageParser::default().parse_headers(raw)).ok().flatten()
+    std::panic::catch_unwind(|| MessageParser::default().parse_headers(raw))
+        .ok()
+        .flatten()
 }
 
 /// The message ready to show; an error also when a parser or converter
@@ -150,8 +153,7 @@ pub fn parse_rfc822(raw: &[u8], source_label: String) -> Result<ParsedEmail> {
 }
 
 pub(crate) fn parse_rfc822_unguarded(raw: &[u8], source_label: String) -> Result<ParsedEmail> {
-    let message = parse_message(raw)
-        .context("failed to parse RFC 5322 / MIME email")?;
+    let message = parse_message(raw).context("failed to parse RFC 5322 / MIME email")?;
 
     let subject = message
         .subject()
@@ -502,10 +504,10 @@ fn converted_to_rich_html(converted: &Converted) -> String {
         match piece {
             Piece::Text(t) => {
                 let mut parts = t.split('\n');
-                if let Some(first) = parts.next() {
-                    if !first.is_empty() {
-                        lines.last_mut().unwrap().push(Segment::Text(first));
-                    }
+                if let Some(first) = parts.next()
+                    && !first.is_empty()
+                {
+                    lines.last_mut().unwrap().push(Segment::Text(first));
                 }
                 for rest in parts {
                     lines.push(Vec::new());
@@ -614,7 +616,7 @@ fn linkify_and_escape(line: &str, out: &mut String) {
             .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\''))
             .unwrap_or(after.len());
         let raw_url = &after[..end];
-        let trimmed_url = raw_url.trim_end_matches(|c: char| matches!(c, '.' | ',' | ';' | ':' | ')' | ']' | '!' | '?'));
+        let trimmed_url = raw_url.trim_end_matches(['.', ',', ';', ':', ')', ']', '!', '?']);
         let trailing = &raw_url[trimmed_url.len()..];
 
         let escaped_url = escape_html(trimmed_url);
@@ -817,7 +819,9 @@ mod tests {
         let html = plain_text_to_rich_html(
             "Hello there!\nSee https://gpui.rs.\n\n> Previous message\n> line 2\n",
         );
-        assert!(html.contains("<p>Hello there!<br>See <a href=\"https://gpui.rs\">https://gpui.rs</a>.</p>"));
+        assert!(html.contains(
+            "<p>Hello there!<br>See <a href=\"https://gpui.rs\">https://gpui.rs</a>.</p>"
+        ));
         assert!(html.contains("<blockquote>Previous message<br>line 2</blockquote>"));
     }
 
@@ -898,7 +902,9 @@ mod tests {
             .as_deref()
             .expect("expected converted plain-text fallback");
         assert!(!text_html.contains("secret preheader"));
-        assert!(text_html.contains("View Alert <a href=\"https://example.com/alerts\">[example.com/alerts]</a>"));
+        assert!(text_html.contains(
+            "View Alert <a href=\"https://example.com/alerts\">[example.com/alerts]</a>"
+        ));
         assert!(text_html.contains("<blockquote>Previous alert</blockquote>"));
     }
 
@@ -971,4 +977,3 @@ mod tests {
         assert_eq!(parsed.headers[5].value, "hello");
     }
 }
-

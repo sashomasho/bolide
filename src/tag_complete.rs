@@ -216,7 +216,10 @@ pub fn complete_query_tags(stem: &str, all_tags: &[String]) -> Vec<String> {
 
 /// Format `lead + tag`, quoting `tag` if it contains whitespace, parens, or `"`.
 pub fn format_query_tag_term(lead: &str, tag: &str) -> String {
-    if tag.chars().any(|c| c.is_whitespace() || matches!(c, '(' | ')' | '"')) {
+    if tag
+        .chars()
+        .any(|c| c.is_whitespace() || matches!(c, '(' | ')' | '"'))
+    {
         format!("{lead}\"{}\"", tag.replace('"', "\"\""))
     } else {
         format!("{lead}{tag}")
@@ -265,11 +268,7 @@ fn rank_tag_candidates(needle_lower: &str, pool: Vec<&String>) -> Vec<String> {
 /// Count how many leading `candidates` fit comfortably within `max_lines` wrapped
 /// rows of width `line_width_rem` (reserving room on the final line for a
 /// `"+N more"` badge when not all candidates fit).
-pub fn fit_tags_in_lines(
-    candidates: &[String],
-    max_lines: usize,
-    line_width_rem: f32,
-) -> usize {
+pub fn fit_tags_in_lines(candidates: &[String], max_lines: usize, line_width_rem: f32) -> usize {
     if candidates.is_empty() || max_lines == 0 {
         return 0;
     }
@@ -443,7 +442,10 @@ mod tests {
     fn fits_more_tags_across_three_lines_and_reserves_overflow_badge() {
         let many: Vec<String> = (0..30).map(|i| format!("tag{i:02}")).collect();
         let shown = fit_tags_in_lines(&many, 3, 31.5);
-        assert!(shown >= 18 && shown < many.len(), "expected >18 tags across 3 lines, got {shown}");
+        assert!(
+            shown >= 18 && shown < many.len(),
+            "expected >18 tags across 3 lines, got {shown}"
+        );
 
         let few = tags(&["inbox", "unread", "flagged"]);
         assert_eq!(fit_tags_in_lines(&few, 3, 31.5), 3);

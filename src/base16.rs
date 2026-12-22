@@ -129,7 +129,10 @@ palette:
     fn reads_both_scheme_formats() {
         let new = parse_scheme(GRUVBOX).unwrap();
         assert_eq!(new.dark, Some(true));
-        assert_eq!((new.slots[0x0], new.slots[0xD]), (Some(0x282828), Some(0x83a598)));
+        assert_eq!(
+            (new.slots[0x0], new.slots[0xD]),
+            (Some(0x282828), Some(0x83a598))
+        );
         assert!(new.slots.iter().all(Option::is_some));
 
         // The older format: bare keys, no `#`, no variant, comments.
@@ -139,11 +142,20 @@ palette:
         .unwrap();
         assert_eq!(old.dark, None);
         assert_eq!(
-            (old.slots[0x0], old.slots[0x5], old.slots[0xD], old.slots[0x1]),
+            (
+                old.slots[0x0],
+                old.slots[0x5],
+                old.slots[0xD],
+                old.slots[0x1]
+            ),
             (Some(0xf2eede), Some(0xeeeeee), Some(0x1e6fcc), None)
         );
 
-        assert!(parse_scheme("base00: \"nope\"\n").unwrap_err().contains("base00"));
+        assert!(
+            parse_scheme("base00: \"nope\"\n")
+                .unwrap_err()
+                .contains("base00")
+        );
         assert!(parse_scheme("name: empty\n").is_err());
     }
 
@@ -152,7 +164,10 @@ palette:
         assert_eq!(slot("base0D"), Some(13));
         assert_eq!(slot("BASE0a"), Some(10));
         assert_eq!(slot("base00"), Some(0));
-        assert_eq!((slot("base10"), slot("base0G"), slot("bg")), (None, None, None));
+        assert_eq!(
+            (slot("base10"), slot("base0G"), slot("bg")),
+            (None, None, None)
+        );
     }
 
     #[::core::prelude::v1::test]
@@ -160,8 +175,17 @@ palette:
         let s = parse_scheme(GRUVBOX).unwrap().slots.map(Option::unwrap);
         let p = palette("gruvbox".into(), &s, None);
         assert!(p.dark);
-        assert_eq!((p.bg, p.fg, p.accent, p.link), (0x282828, 0xd5c4a1, 0x83a598, 0x83a598));
-        assert_eq!((p.bar_bg, p.sel_bg, p.muted), (0x3c3836, 0x504945, 0xbdae93));
-        assert_eq!((p.red, p.orange, p.green, p.cyan), (0xfb4934, 0xfe8019, 0xb8bb26, 0x8ec07c));
+        assert_eq!(
+            (p.bg, p.fg, p.accent, p.link),
+            (0x282828, 0xd5c4a1, 0x83a598, 0x83a598)
+        );
+        assert_eq!(
+            (p.bar_bg, p.sel_bg, p.muted),
+            (0x3c3836, 0x504945, 0xbdae93)
+        );
+        assert_eq!(
+            (p.red, p.orange, p.green, p.cyan),
+            (0xfb4934, 0xfe8019, 0xb8bb26, 0x8ec07c)
+        );
     }
 }

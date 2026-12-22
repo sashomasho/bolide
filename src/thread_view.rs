@@ -15,37 +15,27 @@ use crate::attachments::{
 use crate::blitz_view::{BlitzMailView, BlitzSizing, BlitzViewEvent};
 use crate::compose::ComposeStart;
 use crate::config::{AppConfig, RecipientForm};
+use crate::crypto::{self, InlinePgp, SigLevel, Signatures, inline_pgp};
 use crate::dates;
-use crate::perf;
-use jiff::ZonedDateTime;
+use crate::event_card::{self, CardActions, EventEntry};
+use crate::filters::{self, FilteredPart};
 use crate::find::{count_matches_in_text, find_matches_in_text, highlight_html_matches};
 use crate::icons::lucide_icon;
-use crate::keymap::{
-    FindEscape, ThreadArchive, ThreadAttachments, ThreadBottom, ThreadClose, ThreadDelete,
-    ThreadEditDraft, ThreadEditTags, ThreadFind, ThreadForward, ThreadForwardAttached,
-    ThreadHalfPageDown, ThreadHalfPageUp, ThreadMarkAll, ThreadNextMessage, ThreadNextThread,
-    ThreadNextUnread, ThreadPageDown, ThreadPageUp, ThreadPrevMessage, ThreadPrevThread,
-    ThreadDecrypt, ThreadPrevUnread, ThreadRemoteImages, ThreadReply, ThreadReplyAll, ThreadScrollDown,
-    ThreadScrollUp, ThreadSender, ThreadSpam, ThreadToggleAll, ThreadToggleFlag,
-    ThreadToggleHeaders, ThreadToggleHtml, ThreadToggleMark, ThreadToggleMessage,
-    ThreadToggleRecipients, ThreadToggleUnread, ThreadTop, ThreadVisual, UndoTag, ZoomReset,
-};
-use crate::event_card::{self, CardActions, EventEntry};
-use crate::menu::{self, MenuItem, MenuRequest, MenuRun};
-use crate::toolbar::{self, Tool, ToolbarColors};
-use crate::wheel;
-use crate::crypto::{self, InlinePgp, SigLevel, Signatures, inline_pgp};
-use crate::filters::{self, FilteredPart};
+use crate::keymap;
 use crate::mail::{HeaderField, load_email, plain_text_to_rich_html};
+use crate::menu::{self, MenuItem, MenuRequest, MenuRun};
 use crate::notmuch_db::{
     DbRevision, TagUpdate, ThreadDetail, ThreadMessageMeta, from_sender_query,
     load_thread_messages_if_changed,
 };
+use crate::perf;
 use crate::recipients::{Recipient, Recipients, chips_that_fit};
 use crate::subject::subject_changed;
 use crate::thread_list::{
     TagBudget, fit_tags, render_more_tags, render_status_icons, render_tag_chip, text_em,
 };
+use crate::toolbar::{self, Tool, ToolbarColors};
+use crate::wheel;
 use crate::zoom::AppZoom;
 use gpui_kit::component::{
     ActiveTheme, Sizable,
@@ -57,13 +47,14 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use image::Frame;
+use jiff::ZonedDateTime;
+use smallvec::smallvec;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use image::Frame;
-use smallvec::smallvec;
 use std::time::Duration;
 
 /// Events emitted from `ThreadView` to `AppView`.
@@ -201,7 +192,8 @@ impl LoadedMessage {
     }
 
     fn uses_blitz(&self) -> bool {
-        !self.show_text && self.blitz.is_some() || (self.text_state.is_none() && self.blitz.is_some())
+        !self.show_text && self.blitz.is_some()
+            || (self.text_state.is_none() && self.blitz.is_some())
     }
 }
 
@@ -516,8 +508,12 @@ impl ThreadView {
         let result = load_email(&slot.meta.path)
             .map(|email| {
                 let parse_ms = perf::ms_since(t0);
-                let (signed, encrypted, partly_encrypted, decrypted) =
-                    (email.signed, email.encrypted, email.partly_encrypted, email.decrypted);
+                let (signed, encrypted, partly_encrypted, decrypted) = (
+                    email.signed,
+                    email.encrypted,
+                    email.partly_encrypted,
+                    email.decrypted,
+                );
                 // Remote content stays blocked in decrypted mail: loading it
                 // would tell the sender (or anyone watching) it was read.
                 let allow_remote_images = allow_remote_images && !decrypted;
@@ -559,8 +555,7 @@ impl ThreadView {
                         move |this, view, event: &BlitzViewEvent, cx| match event {
                             BlitzViewEvent::HeightChanged => this.remeasure_message(&id, cx),
                             BlitzViewEvent::LinkHovered(link) => {
-                                this.hovered_link =
-                                    link.clone().map(|l| (view.entity_id(), l));
+                                this.hovered_link = link.clone().map(|l| (view.entity_id(), l));
                                 cx.notify();
                             }
                             BlitzViewEvent::LinkMenu { href, position } => {
@@ -690,7 +685,9 @@ impl ThreadView {
                 }
                 loaded.thumbs = Thumbs::Ready(
                     made.into_iter()
-                        .map(|(ix, img)| (ix, Arc::new(RenderImage::new(smallvec![Frame::new(img)]))))
+                        .map(|(ix, img)| {
+                            (ix, Arc::new(RenderImage::new(smallvec![Frame::new(img)])))
+                        })
                         .collect(),
                 );
                 this.remeasure_message(&id, cx);
@@ -815,7 +812,10 @@ impl ThreadView {
                             });
                             (state, sub)
                         });
-                        FilteredView { part: part.clone(), state }
+                        FilteredView {
+                            part: part.clone(),
+                            state,
+                        }
                     })
                     .collect();
                 this.remeasure_message(&id, cx);
@@ -859,11 +859,11 @@ impl ThreadView {
         slot.expanded = true;
         Self::load_slot(slot, allow, use_tv, cx);
         Self::request_thumbnails(slot, cx);
-        if let Some(Ok(loaded)) = &slot.loaded {
-            if let Some(blitz) = &loaded.blitz {
-                let allow = allow && !loaded.decrypted;
-                blitz.update(cx, |b, cx| b.set_allow_remote_images(allow, cx));
-            }
+        if let Some(Ok(loaded)) = &slot.loaded
+            && let Some(blitz) = &loaded.blitz
+        {
+            let allow = allow && !loaded.decrypted;
+            blitz.update(cx, |b, cx| b.set_allow_remote_images(allow, cx));
         }
         Self::sync_panels(slot, cx);
         self.collapsed_match_counts.remove(&ix);
@@ -900,13 +900,12 @@ impl ThreadView {
         self.allow_remote_images = !self.allow_remote_images;
         let allow = self.allow_remote_images;
         for slot in &self.messages {
-            if slot.expanded {
-                if let Some(Ok(loaded)) = &slot.loaded {
-                    if let Some(blitz) = &loaded.blitz {
-                        let allow = allow && !loaded.decrypted;
-                        blitz.update(cx, |b, cx| b.set_allow_remote_images(allow, cx));
-                    }
-                }
+            if slot.expanded
+                && let Some(Ok(loaded)) = &slot.loaded
+                && let Some(blitz) = &loaded.blitz
+            {
+                let allow = allow && !loaded.decrypted;
+                blitz.update(cx, |b, cx| b.set_allow_remote_images(allow, cx));
             }
         }
         cx.notify();
@@ -914,13 +913,12 @@ impl ThreadView {
 
     fn toggle_message_renderer(&mut self, index: usize, cx: &mut Context<Self>) {
         let mut toggled = false;
-        if let Some(slot) = self.messages.get_mut(index) {
-            if let Some(Ok(loaded)) = &mut slot.loaded {
-                if loaded.can_toggle() {
-                    loaded.show_text = !loaded.show_text;
-                    toggled = true;
-                }
-            }
+        if let Some(slot) = self.messages.get_mut(index)
+            && let Some(Ok(loaded)) = &mut slot.loaded
+            && loaded.can_toggle()
+        {
+            loaded.show_text = !loaded.show_text;
+            toggled = true;
         }
         if toggled {
             self.list_state.remeasure_items(index..index + 1);
@@ -966,12 +964,7 @@ impl ThreadView {
         cx.notify();
     }
 
-    fn schedule_find_query(
-        &mut self,
-        query: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn schedule_find_query(&mut self, query: String, window: &mut Window, cx: &mut Context<Self>) {
         self.find_debounce_task = None;
         if query.is_empty() {
             self.on_find_query_changed(query, window, cx);
@@ -1026,11 +1019,8 @@ impl ThreadView {
             .messages
             .iter()
             .enumerate()
-            .filter_map(|(ix, slot)| {
-                slot.loaded
-                    .is_none()
-                    .then(|| (ix, slot.meta.path.clone()))
-            })
+            .filter(|&(_ix, slot)| slot.loaded.is_none())
+            .map(|(ix, slot)| (ix, slot.meta.path.clone()))
             .collect();
         self.scanning_collapsed = collapsed.len();
         if collapsed.is_empty() {
@@ -1047,8 +1037,8 @@ impl ThreadView {
                         .into_iter()
                         .filter_map(|(ix, path)| {
                             let email = load_email(&path).ok()?;
-                            let use_blitz =
-                                email.html.is_some() && !(email.text_html.is_some() && default_use_text);
+                            let use_blitz = email.html.is_some()
+                                && !(email.text_html.is_some() && default_use_text);
                             let count = if use_blitz {
                                 let html = email.html.as_deref().unwrap_or("");
                                 highlight_html_matches(html, &query, None).1
@@ -1153,22 +1143,22 @@ impl ThreadView {
     fn sync_find_highlights(&mut self, cx: &mut Context<Self>) {
         let query = self.find_query.clone();
         for (ix, slot) in self.messages.iter().enumerate() {
-            if let Some(Ok(loaded)) = &slot.loaded {
-                if let Some(blitz) = &loaded.blitz {
-                    let active = if loaded.uses_blitz() {
-                        self.active_match_in_message(ix)
-                    } else {
-                        None
-                    };
-                    let q = if loaded.uses_blitz() {
-                        query.as_str()
-                    } else {
-                        ""
-                    };
-                    blitz.update(cx, |b, cx| {
-                        b.set_find_highlight(q, active, cx);
-                    });
-                }
+            if let Some(Ok(loaded)) = &slot.loaded
+                && let Some(blitz) = &loaded.blitz
+            {
+                let active = if loaded.uses_blitz() {
+                    self.active_match_in_message(ix)
+                } else {
+                    None
+                };
+                let q = if loaded.uses_blitz() {
+                    query.as_str()
+                } else {
+                    ""
+                };
+                blitz.update(cx, |b, cx| {
+                    b.set_find_highlight(q, active, cx);
+                });
             }
         }
     }
@@ -1281,7 +1271,8 @@ impl ThreadView {
         self.inner_focus = Some(focused.downgrade());
         let view = cx.entity().downgrade();
         window.on_next_frame(move |window, cx| {
-            view.update(cx, |this, cx| this.reclaim_dropped_focus(window, cx)).ok();
+            view.update(cx, |this, cx| this.reclaim_dropped_focus(window, cx))
+                .ok();
         });
     }
 
@@ -1374,7 +1365,9 @@ impl ThreadView {
                 .messages
                 .iter()
                 .zip(detail.messages.iter())
-                .all(|(old, new)| old.meta.id == new.id && same_maildir_file(&old.meta.path, &new.path));
+                .all(|(old, new)| {
+                    old.meta.id == new.id && same_maildir_file(&old.meta.path, &new.path)
+                });
 
         if same_shape {
             for (slot, meta) in self.messages.iter_mut().zip(detail.messages) {
@@ -1421,14 +1414,13 @@ impl ThreadView {
 
         self.messages = rebuilt;
         if !self.marked.is_empty() {
-            let present: HashSet<&str> =
-                self.messages.iter().map(|s| s.meta.id.as_str()).collect();
+            let present: HashSet<&str> = self.messages.iter().map(|s| s.meta.id.as_str()).collect();
             self.marked.retain(|id| present.contains(id.as_str()));
         }
-        if let Some(ref fid) = focused_id {
-            if let Some(pos) = self.messages.iter().position(|s| &s.meta.id == fid) {
-                self.focused_index = pos;
-            }
+        if let Some(ref fid) = focused_id
+            && let Some(pos) = self.messages.iter().position(|s| &s.meta.id == fid)
+        {
+            self.focused_index = pos;
         }
         if !self.messages.is_empty() && self.focused_index >= self.messages.len() {
             self.focused_index = self.messages.len() - 1;
@@ -1456,7 +1448,11 @@ impl ThreadView {
             .iter()
             .any(|m| m.meta.tags.iter().any(|t| t == "inbox"));
         let (add, remove, label) = if in_inbox {
-            (Vec::new(), vec!["inbox".to_string()], "Archived".to_string())
+            (
+                Vec::new(),
+                vec!["inbox".to_string()],
+                "Archived".to_string(),
+            )
         } else {
             (
                 vec!["inbox".to_string()],
@@ -1594,7 +1590,11 @@ impl ThreadView {
 
     fn target_messages(&self) -> Vec<&MessageSlot> {
         if let Some(ids) = &self.menu_targets {
-            return self.messages.iter().filter(|s| ids.contains(&s.meta.id)).collect();
+            return self
+                .messages
+                .iter()
+                .filter(|s| ids.contains(&s.meta.id))
+                .collect();
         }
         if !self.marked.is_empty() {
             let slots: Vec<&MessageSlot> = self
@@ -1621,9 +1621,7 @@ impl ThreadView {
             return;
         }
         let n = targets.len();
-        let any_has = targets
-            .iter()
-            .any(|s| s.meta.tags.iter().any(|t| t == tag));
+        let any_has = targets.iter().any(|s| s.meta.tags.iter().any(|t| t == tag));
         let message_ids: Vec<String> = targets.iter().map(|s| s.meta.id.clone()).collect();
         let (add, remove, base_label) = if any_has {
             (Vec::new(), vec![tag.to_string()], remove_label)
@@ -1663,7 +1661,10 @@ impl ThreadView {
         let mut current_tags: Vec<String> = tag_set.into_iter().collect();
         current_tags.sort();
         let (title, subtitle) = if n == 1 {
-            ("Edit message tags".to_string(), targets[0].meta.from.clone())
+            (
+                "Edit message tags".to_string(),
+                targets[0].meta.from.clone(),
+            )
         } else {
             (
                 format!("Edit tags ({n} messages)"),
@@ -1686,12 +1687,11 @@ impl ThreadView {
     /// views whenever application zoom changes.
     pub fn on_zoom_changed(&mut self, cx: &mut Context<Self>) {
         for slot in &self.messages {
-            if slot.expanded {
-                if let Some(Ok(loaded)) = &slot.loaded {
-                    if let Some(blitz) = &loaded.blitz {
-                        blitz.update(cx, |_, cx| cx.notify());
-                    }
-                }
+            if slot.expanded
+                && let Some(Ok(loaded)) = &slot.loaded
+                && let Some(blitz) = &loaded.blitz
+            {
+                blitz.update(cx, |_, cx| cx.notify());
             }
         }
         self.list_state.remeasure();
@@ -1712,7 +1712,12 @@ impl ThreadView {
         self.smooth.scroll(delta_down_px, apply, window, cx);
     }
 
-    fn scroll_by_viewport_fraction(&mut self, fraction: f32, window: &mut Window, cx: &mut Context<Self>) {
+    fn scroll_by_viewport_fraction(
+        &mut self,
+        fraction: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let viewport_h = f32::from(self.list_state.viewport_bounds().size.height).max(200.0);
         self.scroll_by_px(viewport_h * fraction, window, cx);
     }
@@ -1846,11 +1851,11 @@ impl ThreadView {
     fn sync_panels(slot: &mut MessageSlot, cx: &mut Context<Self>) {
         if !slot.show_headers {
             slot.headers_panel = None;
-        } else if slot.headers_panel.is_none() {
-            if let Some(Ok(loaded)) = &slot.loaded {
-                let html = headers_to_html(&loaded.headers);
-                slot.headers_panel = Some(Self::panel_text(&slot.meta.id, &html, cx));
-            }
+        } else if slot.headers_panel.is_none()
+            && let Some(Ok(loaded)) = &slot.loaded
+        {
+            let html = headers_to_html(&loaded.headers);
+            slot.headers_panel = Some(Self::panel_text(&slot.meta.id, &html, cx));
         }
     }
 
@@ -1910,7 +1915,10 @@ impl ThreadView {
             let _ = this.update(cx, |_, cx| match res {
                 Ok(file) => {
                     cx.open_with_system(&file);
-                    cx.emit(ThreadViewEvent::Toast("Opened the message source".into(), false));
+                    cx.emit(ThreadViewEvent::Toast(
+                        "Opened the message source".into(),
+                        false,
+                    ));
                 }
                 Err(err) => cx.emit(ThreadViewEvent::Toast(
                     format!("Could not open the source: {err:#}"),
@@ -1952,7 +1960,11 @@ impl ThreadView {
             vec![(m.id.clone(), m.tags.clone())]
         };
         let ids: Vec<String> = targets.iter().map(|(id, _)| id.clone()).collect();
-        let has = |tag: &str| targets.iter().any(|(_, tags)| tags.iter().any(|t| t == tag));
+        let has = |tag: &str| {
+            targets
+                .iter()
+                .any(|(_, tags)| tags.iter().any(|t| t == tag))
+        };
         let thread_has = |tag: &str| {
             self.messages
                 .iter()
@@ -2001,7 +2013,10 @@ impl ThreadView {
             MenuRun::new(move |_, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                 let _ = weak.update(cx, |_, cx| {
-                    cx.emit(ThreadViewEvent::Toast(format!("Copied {what}: {text}"), false))
+                    cx.emit(ThreadViewEvent::Toast(
+                        format!("Copied {what}: {text}"),
+                        false,
+                    ))
                 });
             })
         };
@@ -2018,7 +2033,7 @@ impl ThreadView {
             items.push(item(
                 "file-pen",
                 "Edit draft".into(),
-                key(&ThreadEditDraft),
+                key(&keymap::ThreadEditDraft),
                 on_msg(|this, _, _, cx| this.edit_focused_draft(cx)),
             ));
         }
@@ -2030,38 +2045,57 @@ impl ThreadView {
             items.push(item(
                 "lock-open",
                 "Decrypt".into(),
-                key(&ThreadDecrypt),
+                key(&keymap::ThreadDecrypt),
                 on_msg(|this, _, _, cx| this.decrypt_focused(cx)),
             ));
         }
         items.extend([
-            item("reply", "Reply".into(), key(&ThreadReply), on_msg(|this, _, _, cx| this.reply_focused(false, cx))),
+            item(
+                "reply",
+                "Reply".into(),
+                key(&keymap::ThreadReply),
+                on_msg(|this, _, _, cx| this.reply_focused(false, cx)),
+            ),
             item(
                 "reply-all",
                 "Reply all".into(),
-                key(&ThreadReplyAll),
+                key(&keymap::ThreadReplyAll),
                 on_msg(|this, _, _, cx| this.reply_focused(true, cx)),
             ),
-            item("forward", "Forward".into(), key(&ThreadForward), on_msg(|this, _, _, cx| this.forward_focused(false, cx))),
+            item(
+                "forward",
+                "Forward".into(),
+                key(&keymap::ThreadForward),
+                on_msg(|this, _, _, cx| this.forward_focused(false, cx)),
+            ),
             item(
                 "paperclip",
                 "Forward as attachment".into(),
-                key(&ThreadForwardAttached),
+                key(&keymap::ThreadForwardAttached),
                 on_msg(|this, _, _, cx| this.forward_focused(true, cx)),
             ),
             MenuItem::Separator,
             item(
-                if expanded { "fold-vertical" } else { "unfold-vertical" },
+                if expanded {
+                    "fold-vertical"
+                } else {
+                    "unfold-vertical"
+                },
                 if expanded { "Collapse" } else { "Expand" }.into(),
-                key(&ThreadToggleMessage),
+                key(&keymap::ThreadToggleMessage),
                 on_msg(|this, ix, window, cx| this.toggle_message(ix, window, cx)),
             ),
         ]);
         if can_toggle_html {
             items.push(item(
                 "code-xml",
-                if shows_text { "Show HTML" } else { "Show plain text" }.into(),
-                key(&ThreadToggleHtml),
+                if shows_text {
+                    "Show HTML"
+                } else {
+                    "Show plain text"
+                }
+                .into(),
+                key(&keymap::ThreadToggleHtml),
                 on_msg(|this, ix, _, cx| this.toggle_message_renderer(ix, cx)),
             ));
         }
@@ -2074,52 +2108,79 @@ impl ThreadView {
                     "Load remote content"
                 }
                 .into(),
-                key(&ThreadRemoteImages),
+                key(&keymap::ThreadRemoteImages),
                 on_msg(|this, _, _, cx| this.toggle_remote_images(cx)),
             ),
             item(
                 "users",
-                if wide { "Collapse recipients" } else { "Show all recipients" }.into(),
-                key(&ThreadToggleRecipients),
+                if wide {
+                    "Collapse recipients"
+                } else {
+                    "Show all recipients"
+                }
+                .into(),
+                key(&keymap::ThreadToggleRecipients),
                 on_msg(|this, ix, _, cx| this.toggle_recipients_at(ix, cx)),
             ),
             item(
                 "list",
-                if headers { "Hide header fields" } else { "Show all header fields" }.into(),
-                key(&ThreadToggleHeaders),
+                if headers {
+                    "Hide header fields"
+                } else {
+                    "Show all header fields"
+                }
+                .into(),
+                key(&keymap::ThreadToggleHeaders),
                 on_msg(|this, ix, _, cx| this.toggle_headers_at(ix, cx)),
             ),
             MenuItem::Item {
                 icon: "paperclip",
                 label: "Attachments…".into(),
-                shortcut: key(&ThreadAttachments),
+                shortcut: key(&keymap::ThreadAttachments),
                 enabled: has_attachments,
                 run: on_msg(|this, _, _, cx| this.open_attachments_modal(cx)),
             },
             MenuItem::Separator,
             item(
                 if has("unread") { "mail-open" } else { "mail" },
-                format!("{}{n}", if has("unread") { "Mark read" } else { "Mark unread" }),
-                key(&ThreadToggleUnread),
+                format!(
+                    "{}{n}",
+                    if has("unread") {
+                        "Mark read"
+                    } else {
+                        "Mark unread"
+                    }
+                ),
+                key(&keymap::ThreadToggleUnread),
                 run(Self::toggle_unread_targets),
             ),
             item(
                 "star",
                 format!("{}{n}", if has("flagged") { "Unflag" } else { "Flag" }),
-                key(&ThreadToggleFlag),
+                key(&keymap::ThreadToggleFlag),
                 run(Self::toggle_flag_targets),
             ),
-            item("tag", format!("Edit tags…{n}"), key(&ThreadEditTags), run(Self::edit_tags_on_target_messages)),
+            item(
+                "tag",
+                format!("Edit tags…{n}"),
+                key(&keymap::ThreadEditTags),
+                run(Self::edit_tags_on_target_messages),
+            ),
             MenuItem::Separator,
             item(
                 if on_marked { "square-check" } else { "square" },
                 if on_marked { "Unmark" } else { "Mark" }.into(),
-                key(&ThreadToggleMark),
+                key(&keymap::ThreadToggleMark),
                 on_msg(|this, ix, _, cx| this.toggle_mark_at(ix, false, cx)),
             ),
         ]);
         if !self.marked.is_empty() {
-            items.push(item("x", "Clear marks".into(), None, run(Self::clear_marks)));
+            items.push(item(
+                "x",
+                "Clear marks".into(),
+                None,
+                run(Self::clear_marks),
+            ));
         }
         let sender_query = from_sender_query(&m.from);
         items.extend([
@@ -2127,19 +2188,30 @@ impl ThreadView {
             MenuItem::Item {
                 icon: "user-search",
                 label: "More from sender".into(),
-                shortcut: key(&ThreadSender),
+                shortcut: key(&keymap::ThreadSender),
                 enabled: sender_query.is_some(),
                 run: {
                     let weak = weak.clone();
                     MenuRun::new(move |_, cx| {
                         if let Some(q) = sender_query.clone() {
-                            let _ = weak.update(cx, |_, cx| cx.emit(ThreadViewEvent::OpenSearchNewTab(q)));
+                            let _ = weak
+                                .update(cx, |_, cx| cx.emit(ThreadViewEvent::OpenSearchNewTab(q)));
                         }
                     })
                 },
             },
-            item("at-sign", "Copy sender address".into(), None, copy("address", addr)),
-            item("copy", "Copy subject".into(), None, copy("subject", m.subject.clone())),
+            item(
+                "at-sign",
+                "Copy sender address".into(),
+                None,
+                copy("address", addr),
+            ),
+            item(
+                "copy",
+                "Copy subject".into(),
+                None,
+                copy("subject", m.subject.clone()),
+            ),
             item(
                 "fingerprint-pattern",
                 "Copy message query".into(),
@@ -2154,21 +2226,40 @@ impl ThreadView {
             ),
             MenuItem::Separator,
             item(
-                if thread_has("inbox") { "archive" } else { "inbox" },
-                if thread_has("inbox") { "Archive thread" } else { "Thread back to inbox" }.into(),
-                key(&ThreadArchive),
+                if thread_has("inbox") {
+                    "archive"
+                } else {
+                    "inbox"
+                },
+                if thread_has("inbox") {
+                    "Archive thread"
+                } else {
+                    "Thread back to inbox"
+                }
+                .into(),
+                key(&keymap::ThreadArchive),
                 run(Self::toggle_archive_thread),
             ),
             item(
                 "shield-alert",
-                if thread_has("spam") { "Thread not spam" } else { "Spam thread" }.into(),
-                key(&ThreadSpam),
+                if thread_has("spam") {
+                    "Thread not spam"
+                } else {
+                    "Spam thread"
+                }
+                .into(),
+                key(&keymap::ThreadSpam),
                 run(Self::spam_thread),
             ),
             item(
                 "trash",
-                if thread_has("deleted") { "Undelete thread" } else { "Delete thread" }.into(),
-                key(&ThreadDelete),
+                if thread_has("deleted") {
+                    "Undelete thread"
+                } else {
+                    "Delete thread"
+                }
+                .into(),
+                key(&keymap::ThreadDelete),
                 run(Self::delete_thread),
             ),
         ]);
@@ -2215,7 +2306,10 @@ impl ThreadView {
                 run: MenuRun::new(move |_, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                     let _ = weak.update(cx, |_, cx| {
-                        cx.emit(ThreadViewEvent::Toast(format!("Copied {what}: {text}"), false))
+                        cx.emit(ThreadViewEvent::Toast(
+                            format!("Copied {what}: {text}"),
+                            false,
+                        ))
                     });
                 }),
             },
@@ -2228,7 +2322,13 @@ impl ThreadView {
     }
 
     /// Open or close an event card's attendee list or description.
-    fn toggle_event_part(&mut self, ix: usize, ev_ix: usize, description: bool, cx: &mut Context<Self>) {
+    fn toggle_event_part(
+        &mut self,
+        ix: usize,
+        ev_ix: usize,
+        description: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(Some(Ok(loaded))) = self.messages.get_mut(ix).map(|s| s.loaded.as_mut()) else {
             return;
         };
@@ -2295,38 +2395,34 @@ impl ThreadView {
             .any(|m| m.meta.tags.iter().any(|t| t == "flagged"));
         let find_active = self.find_open || !self.find_query.is_empty();
 
-        let tool_btn = |id: &'static str,
-                        icon: &'static str,
-                        tip: String,
-                        active: bool,
-                        enabled: bool| {
-            let icon_color = if active { active_fg } else { muted_fg };
-            div()
-                .id(id)
-                .w_7()
-                .h_7()
-                .rounded_md()
-                .flex()
-                .items_center()
-                .justify_center()
-                .flex_shrink_0()
-                .bg(if active {
-                    active_bg
-                } else {
-                    transparent_black()
-                })
-                .when(!enabled, |el| el.opacity(0.35))
-                .when(enabled, |el| {
-                    el.cursor_pointer()
-                        .hover(move |s| {
-                            s.bg(if active { active_bg } else { hover_bg })
-                                .text_color(if active { active_fg } else { fg })
-                        })
-                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                })
-                .child(lucide_icon(icon).size_4().text_color(icon_color))
-        };
-
+        let tool_btn =
+            |id: &'static str, icon: &'static str, tip: String, active: bool, enabled: bool| {
+                let icon_color = if active { active_fg } else { muted_fg };
+                div()
+                    .id(id)
+                    .w_7()
+                    .h_7()
+                    .rounded_md()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .flex_shrink_0()
+                    .bg(if active {
+                        active_bg
+                    } else {
+                        transparent_black()
+                    })
+                    .when(!enabled, |el| el.opacity(0.35))
+                    .when(enabled, |el| {
+                        el.cursor_pointer()
+                            .hover(move |s| {
+                                s.bg(if active { active_bg } else { hover_bg })
+                                    .text_color(if active { active_fg } else { fg })
+                            })
+                            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    })
+                    .child(lucide_icon(icon).size_4().text_color(icon_color))
+            };
 
         let weak = cx.weak_entity();
         // Runs `f` on this view (from a button, or the overflow menu).
@@ -2368,7 +2464,11 @@ impl ThreadView {
             Tool::button(
                 "tv-archive",
                 if in_inbox { "archive" } else { "inbox" },
-                if in_inbox { "Archive thread (a)" } else { "Move thread to inbox (a)" },
+                if in_inbox {
+                    "Archive thread (a)"
+                } else {
+                    "Move thread to inbox (a)"
+                },
                 false,
                 true,
                 on(|this, _, cx| this.toggle_archive_thread(cx)),
@@ -2376,7 +2476,11 @@ impl ThreadView {
             Tool::button(
                 "tv-spam",
                 "octagon-alert",
-                if is_spam { "Not spam (S)" } else { "Mark thread spam (S)" },
+                if is_spam {
+                    "Not spam (S)"
+                } else {
+                    "Mark thread spam (S)"
+                },
                 is_spam,
                 true,
                 on(|this, _, cx| {
@@ -2386,7 +2490,11 @@ impl ThreadView {
             Tool::button(
                 "tv-delete",
                 "trash",
-                if is_deleted { "Undelete thread (D)" } else { "Delete thread (D)" },
+                if is_deleted {
+                    "Undelete thread (D)"
+                } else {
+                    "Delete thread (D)"
+                },
                 is_deleted,
                 true,
                 on(|this, _, cx| {
@@ -2447,7 +2555,11 @@ impl ThreadView {
                 if msg_unread { "mail-open" } else { "mail" },
                 format!(
                     "{}{msg_suffix}",
-                    if msg_unread { "Mark read (N)" } else { "Mark unread (N)" }
+                    if msg_unread {
+                        "Mark read (N)"
+                    } else {
+                        "Mark unread (N)"
+                    }
                 ),
                 msg_unread,
                 has_msg,
@@ -2460,7 +2572,11 @@ impl ThreadView {
                 "star",
                 format!(
                     "{}{msg_suffix}",
-                    if msg_flagged { "Unflag (*)" } else { "Flag (*)" }
+                    if msg_flagged {
+                        "Unflag (*)"
+                    } else {
+                        "Flag (*)"
+                    }
                 ),
                 msg_flagged,
                 has_msg,
@@ -2523,7 +2639,11 @@ impl ThreadView {
         if total > 1 {
             tools.push(Tool::button(
                 "tv-expand-all",
-                if all_expanded { "chevrons-down-up" } else { "chevrons-up-down" },
+                if all_expanded {
+                    "chevrons-down-up"
+                } else {
+                    "chevrons-up-down"
+                },
                 if all_expanded {
                     "Collapse all messages (O)"
                 } else {
@@ -2540,7 +2660,7 @@ impl ThreadView {
             "Undo last tag change (u)",
             false,
             true,
-            MenuRun::new(|window, cx| window.dispatch_action(Box::new(UndoTag), cx)),
+            MenuRun::new(|window, cx| window.dispatch_action(Box::new(keymap::UndoTag), cx)),
         ));
 
         // Room left for the buttons: the row less its padding, the nav
@@ -2557,9 +2677,10 @@ impl ThreadView {
         let avail = toolbar::to_rems(self.toolbar_width.get(), window).map(|w| w - fixed_rem);
         let (shown, overflow) = toolbar::split(tools, avail);
         let weak = cx.weak_entity();
-        let open_menu: Rc<dyn Fn(MenuRequest, &mut Window, &mut App)> = Rc::new(move |req, _, cx| {
-            let _ = weak.update(cx, |_, cx| cx.emit(ThreadViewEvent::OpenContextMenu(req)));
-        });
+        let open_menu: Rc<dyn Fn(MenuRequest, &mut Window, &mut App)> =
+            Rc::new(move |req, _, cx| {
+                let _ = weak.update(cx, |_, cx| cx.emit(ThreadViewEvent::OpenContextMenu(req)));
+            });
         let toolbar = toolbar::render(shown, overflow, ToolbarColors::from_theme(cx), open_menu);
 
         let nav_group = div()
@@ -2568,18 +2689,20 @@ impl ThreadView {
             .items_center()
             .gap_0p5()
             .flex_shrink_0()
-            .when(!self.preview, |el| el.child(
-                tool_btn(
-                    "tv-back",
-                    "arrow-left",
-                    "Back to list (q / Esc)".to_string(),
-                    false,
-                    true,
+            .when(!self.preview, |el| {
+                el.child(
+                    tool_btn(
+                        "tv-back",
+                        "arrow-left",
+                        "Back to list (q / Esc)".to_string(),
+                        false,
+                        true,
+                    )
+                    .on_click(cx.listener(|_this, _, _, cx| {
+                        cx.emit(ThreadViewEvent::Close);
+                    })),
                 )
-                .on_click(cx.listener(|_this, _, _, cx| {
-                    cx.emit(ThreadViewEvent::Close);
-                })),
-            ))
+            })
             .child(
                 tool_btn(
                     "tv-prev-thread",
@@ -2647,10 +2770,14 @@ impl ThreadView {
             .border_b_1()
             .border_color(border)
             // As the preview, it underlines its toolbar while it has focus.
-            .when(self.preview && self.focus_handle.contains_focused(window, cx), |el| {
-                el.child(toolbar::focus_line(cx))
-            })
-            .child(toolbar::width_probe(self.toolbar_width.clone(), cx.entity_id()))
+            .when(
+                self.preview && self.focus_handle.contains_focused(window, cx),
+                |el| el.child(toolbar::focus_line(cx)),
+            )
+            .child(toolbar::width_probe(
+                self.toolbar_width.clone(),
+                cx.entity_id(),
+            ))
             .child(nav_group)
             .child(
                 div()
@@ -2720,15 +2847,20 @@ impl ThreadView {
             ZonedDateTime::now().time_zone(),
             cfg.time_format,
         );
-        let can_toggle = slot.expanded
-            && matches!(&slot.loaded, Some(Ok(loaded)) if loaded.can_toggle());
+        let can_toggle =
+            slot.expanded && matches!(&slot.loaded, Some(Ok(loaded)) if loaded.can_toggle());
         // The tags get what the header row leaves once the sender keeps a
         // few words and the toggle and date have their room; what doesn't
         // fit goes into a "+N" badge. When that row is too narrow for more
         // than a tag or two, the toggle and tags move to a second line under
         // the sender, where they have the card's width. Before the view is
         // measured, one line and four tags.
-        let all_tags: Vec<&String> = slot.meta.tags.iter().filter(|t| !cfg.is_tag_hidden(t)).collect();
+        let all_tags: Vec<&String> = slot
+            .meta
+            .tags
+            .iter()
+            .filter(|t| !cfg.is_tag_hidden(t))
+            .collect();
         let is_icon = |t: &str| cfg.pill_icon(t).is_some();
         let mark_rem = if any_marked { 1.5 } else { 0.0 };
         // The sender's start: list and card padding, the card's border,
@@ -2736,9 +2868,17 @@ impl ThreadView {
         let lead_rem = 1.0 + 0.85 + indent_rems + mark_rem + 1.4;
         let (two_lines, shown) = match toolbar::to_rems(self.toolbar_width.get(), window) {
             Some(width) => {
-                let icons = cfg.resolve_status_slots(&slot.meta.tags).iter().filter(|s| s.is_some()).count();
+                let icons = cfg
+                    .resolve_status_slots(&slot.meta.tags)
+                    .iter()
+                    .filter(|s| s.is_some())
+                    .count();
                 let icons_rem = if icons == 0 { 0.0 } else { icons as f32 * 1.25 };
-                let toggle_rem = if can_toggle { text_em("Show Plain Text") * 0.75 + 1.75 } else { 0.0 };
+                let toggle_rem = if can_toggle {
+                    text_em("Show Plain Text") * 0.75 + 1.75
+                } else {
+                    0.0
+                };
                 let date_rem = text_em(&date_label) * 0.75 + 0.5;
                 // The row's other edge: card padding and border, list
                 // padding and the scrollbar.
@@ -2769,7 +2909,10 @@ impl ThreadView {
             tags_el = tags_el.child(render_more_tags("msg-tag-more", ix, &hidden, cx));
         }
         let has_tag_line = !all_tags.is_empty()
-            || cfg.resolve_status_slots(&slot.meta.tags).iter().any(|s| s.is_some());
+            || cfg
+                .resolve_status_slots(&slot.meta.tags)
+                .iter()
+                .any(|s| s.is_some());
 
         // Per-message HTML (Blitz) <-> Plain Text (TextView) toggle when both parts exist.
         let renderer_toggle: Option<AnyElement> = if slot.expanded {
@@ -2884,7 +3027,9 @@ impl ThreadView {
             .id(("msg-header", ix))
             .flex()
             .when(two_lines, |el| el.flex_col().gap_1p5())
-            .when(!two_lines, |el| el.flex_row().items_center().justify_between().gap_3())
+            .when(!two_lines, |el| {
+                el.flex_row().items_center().justify_between().gap_3()
+            })
             .px_3()
             .py_2()
             .bg(header_bg)
@@ -3052,21 +3197,15 @@ impl ThreadView {
                                             .text_xs()
                                             .text_color(theme.muted_foreground)
                                             .hover(|s| {
-                                                s.bg(theme.list_hover)
-                                                    .text_color(theme.foreground)
+                                                s.bg(theme.list_hover).text_color(theme.foreground)
                                             })
                                             .cursor_pointer()
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                move |_, _, cx| {
-                                                    cx.stop_propagation();
-                                                    cx.write_to_clipboard(
-                                                        ClipboardItem::new_string(
-                                                            raw_copy_text.clone(),
-                                                        ),
-                                                    );
-                                                },
-                                            )
+                                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                                cx.stop_propagation();
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    raw_copy_text.clone(),
+                                                ));
+                                            })
                                             .child("Copy all"),
                                     )
                                     .child(
@@ -3078,19 +3217,15 @@ impl ThreadView {
                                             .text_xs()
                                             .text_color(theme.muted_foreground)
                                             .hover(|s| {
-                                                s.bg(theme.list_hover)
-                                                    .text_color(theme.foreground)
+                                                s.bg(theme.list_hover).text_color(theme.foreground)
                                             })
                                             .cursor_pointer()
                                             .on_mouse_down(
                                                 MouseButton::Left,
-                                                window.listener_for(
-                                                    view,
-                                                    move |this, _, _, cx| {
-                                                        cx.stop_propagation();
-                                                        this.toggle_headers_at(ix, cx);
-                                                    },
-                                                ),
+                                                window.listener_for(view, move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.toggle_headers_at(ix, cx);
+                                                }),
                                             )
                                             .child("Hide headers (.)"),
                                     ),
@@ -3110,11 +3245,7 @@ impl ThreadView {
                                 .w_full()
                                 .text_xs()
                                 .text_color(theme.foreground)
-                                .child(
-                                    TextView::new(&state)
-                                        .scrollable(false)
-                                        .selectable(true),
-                                ),
+                                .child(TextView::new(&state).scrollable(false).selectable(true)),
                         )
                     })
                     .into_any_element()
@@ -3187,7 +3318,8 @@ impl ThreadView {
                             measure(&text, weight) + 1.25 * rem
                         })
                         .collect();
-                    let badge = |n: usize| measure(&format!("+{n}"), FontWeight::NORMAL) + 0.75 * rem;
+                    let badge =
+                        |n: usize| measure(&format!("+{n}"), FontWeight::NORMAL) + 0.75 * rem;
                     // A little slack for rounding.
                     chips_that_fit(label_w, &widths, badge, avail - 2.0)
                 };
@@ -3252,7 +3384,9 @@ impl ThreadView {
                                         d.text_color(theme.foreground)
                                     }
                                 })
-                                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(tip.clone()).build(window, cx)
+                                })
                                 .child(if full_form { p.full() } else { p.label.clone() })
                                 .child(
                                     // A dot after each name (none after the last),
@@ -3328,8 +3462,10 @@ impl ThreadView {
                                 .cursor_pointer()
                                 .hover(|s| s.bg(theme.list_hover).text_color(theme.foreground))
                                 .tooltip(move |window, cx| {
-                                    Tooltip::new(format!("Copy all {label} as \"Name <address>, …\""))
-                                        .build(window, cx)
+                                    Tooltip::new(format!(
+                                        "Copy all {label} as \"Name <address>, …\""
+                                    ))
+                                    .build(window, cx)
                                 })
                                 .on_mouse_down(
                                     MouseButton::Left,
@@ -3382,28 +3518,32 @@ impl ThreadView {
                                     .h_0(),
                                 )
                             })
-                            .when(has_to, |el| el.child(chip_row("msg-to", "To", &recipients.to)))
-                            .when(has_cc, |el| el.child(chip_row("msg-cc", "Cc", &recipients.cc)))
+                            .when(has_to, |el| {
+                                el.child(chip_row("msg-to", "To", &recipients.to))
+                            })
+                            .when(has_cc, |el| {
+                                el.child(chip_row("msg-cc", "Cc", &recipients.cc))
+                            })
                             .child(
                                 div()
                                     .flex()
                                     .min_w_0()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(div().flex_shrink_0().child("Subject:\u{a0}"))
-                                        .child(
-                                            div()
-                                                .min_w_0()
-                                                .when(!wide, |el| el.truncate())
-                                                .when(subject_is_new, |el| {
-                                                    // Primary is a fill color; link is
-                                                    // the readable one for text.
-                                                    el.text_color(theme.link)
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                })
-                                                .child(own_subject),
-                                        ),
-                                ),
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(div().flex_shrink_0().child("Subject:\u{a0}"))
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .when(!wide, |el| el.truncate())
+                                            .when(subject_is_new, |el| {
+                                                // Primary is a fill color; link is
+                                                // the readable one for text.
+                                                el.text_color(theme.link)
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                            })
+                                            .child(own_subject),
+                                    ),
+                            ),
                     )
                     .child(
                         div()
@@ -3425,8 +3565,9 @@ impl ThreadView {
                                             d.bg(theme.primary).text_color(theme.primary_foreground)
                                         })
                                         .when(!wide, |d| {
-                                            d.text_color(theme.muted_foreground)
-                                                .hover(|s| s.bg(theme.list_hover).text_color(theme.foreground))
+                                            d.text_color(theme.muted_foreground).hover(|s| {
+                                                s.bg(theme.list_hover).text_color(theme.foreground)
+                                            })
                                         })
                                         .tooltip(|window, cx| {
                                             Tooltip::new("Toggle full To/Cc recipients (,)")
@@ -3476,7 +3617,8 @@ impl ThreadView {
                     let toggle = |description: bool| {
                         Box::new(window.listener_for(view, move |this, _, _, cx| {
                             this.toggle_event_part(ix, ev_ix, description, cx);
-                        })) as Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App)>
+                        }))
+                            as Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App)>
                     };
                     let actions = CardActions {
                         toggle_people: toggle(false),
@@ -3571,10 +3713,18 @@ impl ThreadView {
                     card = card.child(banner);
                 }
                 if loaded.encrypted {
-                    card = card.child(Self::render_encrypted_panel(ix, slot, loaded, view.clone(), window, cx));
+                    card = card.child(Self::render_encrypted_panel(
+                        ix,
+                        slot,
+                        loaded,
+                        view.clone(),
+                        window,
+                        cx,
+                    ));
                 }
             }
-            let body_hidden = matches!(&slot.loaded, Some(Ok(l)) if l.encrypted && !l.partly_encrypted);
+            let body_hidden =
+                matches!(&slot.loaded, Some(Ok(l)) if l.encrypted && !l.partly_encrypted);
             if !body_hidden {
                 card = card.child(body);
             }
@@ -3607,10 +3757,11 @@ impl ThreadView {
             .into_any_element()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_message_attachments(
         &self,
         msg_ix: usize,
-        message_path: &PathBuf,
+        message_path: &Path,
         attachments: &[AttachmentMeta],
         thumbs: Option<&HashMap<usize, Arc<RenderImage>>>,
         view: &Entity<Self>,
@@ -3647,79 +3798,79 @@ impl ThreadView {
                 "{} · {kind} · {size_label} · Click: open · Shift+Click: save · Right-click: menu",
                 att.name
             );
-            let path_click = message_path.clone();
-            let path_menu = message_path.clone();
+            let path_click = message_path.to_path_buf();
+            let path_menu = message_path.to_path_buf();
             let name_click = att.name.clone();
             let name_menu = att.name.clone();
             let att_index = att.index;
             let previewable = attachments::wants_thumbnail(att);
 
             let chip = div()
-                    .id(("att-chip", (msg_ix << 12) | att.index))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_1p5()
-                    .px_2()
-                    .py_1()
-                    .max_w(rems(22.0))
-                    .rounded_md()
-                    .bg(theme.background)
-                    .border_1()
-                    .border_color(theme.border)
-                    .hover(|s| s.bg(theme.list_hover))
-                    .cursor_pointer()
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        window.listener_for(view, move |_this, event: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            let op = if event.modifiers.shift {
-                                AttachmentOp::Save
-                            } else {
-                                AttachmentOp::Open
-                            };
-                            cx.emit(ThreadViewEvent::AttachmentAction {
-                                message_path: path_click.clone(),
-                                index: att_index,
-                                name: name_click.clone(),
-                                op,
-                            });
-                        }),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        window.listener_for(view, move |_this, event: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            cx.emit(ThreadViewEvent::OpenAttachmentMenu {
-                                message_path: path_menu.clone(),
-                                index: att_index,
-                                name: name_menu.clone(),
-                                previewable,
-                                total_count: total,
-                                position: event.position,
-                            });
-                        }),
-                    )
-                    .child(
-                        lucide_icon(icon_name)
-                            .size_3p5()
-                            .flex_shrink_0()
-                            .text_color(theme.muted_foreground),
-                    )
-                    .child(
-                        render_attachment_name(&att.name)
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.foreground),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(size_label),
-                    );
+                .id(("att-chip", (msg_ix << 12) | att.index))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1p5()
+                .px_2()
+                .py_1()
+                .max_w(rems(22.0))
+                .rounded_md()
+                .bg(theme.background)
+                .border_1()
+                .border_color(theme.border)
+                .hover(|s| s.bg(theme.list_hover))
+                .cursor_pointer()
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    window.listener_for(view, move |_this, event: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        let op = if event.modifiers.shift {
+                            AttachmentOp::Save
+                        } else {
+                            AttachmentOp::Open
+                        };
+                        cx.emit(ThreadViewEvent::AttachmentAction {
+                            message_path: path_click.clone().to_path_buf(),
+                            index: att_index,
+                            name: name_click.clone(),
+                            op,
+                        });
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    window.listener_for(view, move |_this, event: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(ThreadViewEvent::OpenAttachmentMenu {
+                            message_path: path_menu.clone().to_path_buf(),
+                            index: att_index,
+                            name: name_menu.clone(),
+                            previewable,
+                            total_count: total,
+                            position: event.position,
+                        });
+                    }),
+                )
+                .child(
+                    lucide_icon(icon_name)
+                        .size_3p5()
+                        .flex_shrink_0()
+                        .text_color(theme.muted_foreground),
+                )
+                .child(
+                    render_attachment_name(&att.name)
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.foreground),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(size_label),
+                );
             let Some(thumb) = thumbs.and_then(|m| m.get(&att.index)) else {
                 strip = strip.child(chip);
                 continue;
@@ -3729,9 +3880,12 @@ impl ThreadView {
             let size = thumb.size(0);
             let (w, h) = (size.width.0 as f32, size.height.0 as f32);
             let scale = (240.0 / w).min(120.0 / h).min(1.0);
-            let (path_open, name_open) = (message_path.clone(), att.name.clone());
+            let (path_open, name_open) = (message_path.to_path_buf(), att.name.clone());
             let items = gallery.clone();
-            let at = gallery.iter().position(|a| a.index == att.index).unwrap_or(0);
+            let at = gallery
+                .iter()
+                .position(|a| a.index == att.index)
+                .unwrap_or(0);
             let thumb_tip = format!("{} · Click: preview · Shift+Click: save", att.name);
             strip = strip.child(
                 div()
@@ -3753,26 +3907,31 @@ impl ThreadView {
                             // Hover: the accent border, the image a touch dimmed.
                             .hover(|s| s.border_color(theme.ring))
                             .cursor_pointer()
-                            .tooltip(move |window, cx| Tooltip::new(thumb_tip.clone()).build(window, cx))
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(thumb_tip.clone()).build(window, cx)
+                            })
                             .on_mouse_down(
                                 MouseButton::Left,
-                                window.listener_for(view, move |_this, event: &MouseDownEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    if event.modifiers.shift {
-                                        cx.emit(ThreadViewEvent::AttachmentAction {
-                                            message_path: path_open.clone(),
-                                            index: att_index,
-                                            name: name_open.clone(),
-                                            op: AttachmentOp::Save,
-                                        });
-                                    } else {
-                                        cx.emit(ThreadViewEvent::PreviewAttachments {
-                                            message_path: path_open.clone(),
-                                            items: items.clone(),
-                                            index: at,
-                                        });
-                                    }
-                                }),
+                                window.listener_for(
+                                    view,
+                                    move |_this, event: &MouseDownEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        if event.modifiers.shift {
+                                            cx.emit(ThreadViewEvent::AttachmentAction {
+                                                message_path: path_open.clone(),
+                                                index: att_index,
+                                                name: name_open.clone(),
+                                                op: AttachmentOp::Save,
+                                            });
+                                        } else {
+                                            cx.emit(ThreadViewEvent::PreviewAttachments {
+                                                message_path: path_open.clone(),
+                                                items: items.clone(),
+                                                index: at,
+                                            });
+                                        }
+                                    },
+                                ),
                             )
                             // The image's own corners: the box's clip is square.
                             .child(
@@ -3787,7 +3946,7 @@ impl ThreadView {
         }
 
         if total > 1 {
-            let path_all = message_path.clone();
+            let path_all = message_path.to_path_buf();
             strip = strip.child(
                 div()
                     .id(("att-save-all", msg_ix))
@@ -3819,7 +3978,11 @@ impl ThreadView {
                             });
                         }),
                     )
-                    .child(lucide_icon("download").size_3p5().text_color(theme.muted_foreground))
+                    .child(
+                        lucide_icon("download")
+                            .size_3p5()
+                            .text_color(theme.muted_foreground),
+                    )
                     .child(format!("Save all ({total})")),
             );
         }
@@ -3896,7 +4059,10 @@ impl ThreadView {
             };
             (format!("{cur}/{total}{suffix}"), false)
         } else if self.scanning_collapsed > 0 {
-            (format!("Searching {} collapsed…", self.scanning_collapsed), false)
+            (
+                format!("Searching {} collapsed…", self.scanning_collapsed),
+                false,
+            )
         } else {
             ("No matches".to_string(), true)
         };
@@ -3924,10 +4090,10 @@ impl ThreadView {
         div()
             .id("thread-find-bar")
             .key_context("FindBar")
-            .on_action(cx.listener(|this, _: &FindEscape, window, cx| {
+            .on_action(cx.listener(|this, _: &keymap::FindEscape, window, cx| {
                 this.clear_find(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ThreadFind, window, cx| {
+            .on_action(cx.listener(|this, _: &keymap::ThreadFind, window, cx| {
                 this.open_find(window, cx);
             }))
             .flex()
@@ -3939,7 +4105,12 @@ impl ThreadView {
             .bg(bg)
             .border_b_1()
             .border_color(border)
-            .child(lucide_icon("search").size_4().flex_shrink_0().text_color(muted_fg))
+            .child(
+                lucide_icon("search")
+                    .size_4()
+                    .flex_shrink_0()
+                    .text_color(muted_fg),
+            )
             .child(
                 div()
                     .w(rems(22.0))
@@ -3962,27 +4133,31 @@ impl ThreadView {
                     .items_center()
                     .gap_0p5()
                     .child(
-                        nav_btn("find-prev", "chevron-up", "Previous match (p)", total > 0)
-                            .when(total > 0, |el| {
+                        nav_btn("find-prev", "chevron-up", "Previous match (p)", total > 0).when(
+                            total > 0,
+                            |el| {
                                 el.on_click(cx.listener(|this, _, window, cx| {
                                     this.step_find_match(-1, window, cx);
                                 }))
-                            }),
+                            },
+                        ),
                     )
                     .child(
-                        nav_btn("find-next", "chevron-down", "Next match (n)", total > 0)
-                            .when(total > 0, |el| {
+                        nav_btn("find-next", "chevron-down", "Next match (n)", total > 0).when(
+                            total > 0,
+                            |el| {
                                 el.on_click(cx.listener(|this, _, window, cx| {
                                     this.step_find_match(1, window, cx);
                                 }))
-                            }),
+                            },
+                        ),
                     )
                     .child(
-                        nav_btn("find-close", "x", "Clear find (Esc)", true).on_click(
-                            cx.listener(|this, _, window, cx| {
+                        nav_btn("find-close", "x", "Clear find (Esc)", true).on_click(cx.listener(
+                            |this, _, window, cx| {
                                 this.clear_find(window, cx);
-                            }),
-                        ),
+                            },
+                        )),
                     ),
             )
             .child(
@@ -4059,7 +4234,11 @@ impl ThreadView {
                 theme.primary,
                 format!(
                     "Decrypted{}",
-                    if remote { " · remote content stays blocked in encrypted mail" } else { "" }
+                    if remote {
+                        " · remote content stays blocked in encrypted mail"
+                    } else {
+                        ""
+                    }
                 ),
                 false,
                 None,
@@ -4107,9 +4286,13 @@ impl ThreadView {
         }
         if loaded.signed {
             let banner = match &loaded.sigs {
-                SigCheck::Checking => {
-                    Some(("shield", theme.muted_foreground, "Checking signature…".to_string(), false, None))
-                }
+                SigCheck::Checking => Some((
+                    "shield",
+                    theme.muted_foreground,
+                    "Checking signature…".to_string(),
+                    false,
+                    None,
+                )),
                 SigCheck::Failed(e) => Some((
                     "shield-alert",
                     theme.warning,
@@ -4129,12 +4312,32 @@ impl ThreadView {
                     } else {
                         "Only part of the message is signed; the rest could be from anyone."
                     };
-                    let details = s.details.iter().map(String::as_str).chain([what]).collect::<Vec<_>>().join("\n");
-                    Some((icon, color, s.summary.clone(), s.level == SigLevel::Bad, Some(details)))
+                    let details = s
+                        .details
+                        .iter()
+                        .map(String::as_str)
+                        .chain([what])
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    Some((
+                        icon,
+                        color,
+                        s.summary.clone(),
+                        s.level == SigLevel::Bad,
+                        Some(details),
+                    ))
                 }
             };
             if let Some((icon, color, text, strong, details)) = banner {
-                out.push(Self::crypto_banner(("crypto-sig", ix), icon, color, text, strong, details, cx));
+                out.push(Self::crypto_banner(
+                    ("crypto-sig", ix),
+                    icon,
+                    color,
+                    text,
+                    strong,
+                    details,
+                    cx,
+                ));
             }
         }
         out
@@ -4150,7 +4353,7 @@ impl ThreadView {
         cx: &App,
     ) -> AnyElement {
         let theme = cx.theme();
-        let key = menu::shortcut(window, &ThreadDecrypt, None)
+        let key = menu::shortcut(window, &keymap::ThreadDecrypt, None)
             .map(|k| format!(" ({k})"))
             .unwrap_or_default();
         let text: AnyElement = if slot.decrypting {
@@ -4187,7 +4390,11 @@ impl ThreadView {
                         .primary()
                         .label(format!(
                             "{}{key}",
-                            if slot.decrypt_error.is_some() { "Try again" } else { "Decrypt" }
+                            if slot.decrypt_error.is_some() {
+                                "Try again"
+                            } else {
+                                "Decrypt"
+                            }
                         ))
                         .on_click(window.listener_for(&view, move |this, _, _, cx| {
                             this.focused_index = ix;
@@ -4206,7 +4413,12 @@ impl ThreadView {
             .border_t_1()
             .border_color(theme.border)
             .text_sm()
-            .child(lucide_icon("lock").size_5().flex_shrink_0().text_color(theme.muted_foreground))
+            .child(
+                lucide_icon("lock")
+                    .size_5()
+                    .flex_shrink_0()
+                    .text_color(theme.muted_foreground),
+            )
             .child(text)
             .into_any_element()
     }
@@ -4244,7 +4456,10 @@ impl ThreadView {
                 .pb_3()
                 .text_xs()
                 .text_color(theme.danger)
-                .child(format!("Filter failed: {}", error.as_deref().unwrap_or("no output")))
+                .child(format!(
+                    "Filter failed: {}",
+                    error.as_deref().unwrap_or("no output")
+                ))
                 .into_any_element(),
         };
         div()
@@ -4333,9 +4548,7 @@ impl ThreadView {
         let zoom_pct = AppZoom::percent(cx);
         let mark_count = self.marked.len();
         let mark_badge = if self.visual.is_some() {
-            Some(format!(
-                "-- VISUAL -- {mark_count} marked (Esc ends range)"
-            ))
+            Some(format!("-- VISUAL -- {mark_count} marked (Esc ends range)"))
         } else if mark_count > 0 {
             Some(format!("{mark_count} marked (Esc clears)"))
         } else {
@@ -4409,7 +4622,7 @@ impl ThreadView {
                                 .text_color(theme.foreground)
                                 .cursor_pointer()
                                 .on_click(|_, window, cx| {
-                                    window.dispatch_action(Box::new(ZoomReset), cx);
+                                    window.dispatch_action(Box::new(keymap::ZoomReset), cx);
                                 })
                                 .child(format!("{zoom_pct}%")),
                         )
@@ -4431,7 +4644,7 @@ impl Render for ThreadView {
             .id("thread-view-focus-scope")
             .track_focus(&self.focus_handle)
             .key_context("ThreadView")
-            .on_action(cx.listener(|this, _: &ThreadClose, window, cx| {
+            .on_action(cx.listener(|this, _: &keymap::ThreadClose, window, cx| {
                 if this.find_open || !this.find_query.is_empty() {
                     this.clear_find(window, cx);
                 } else if this.visual.take().is_some() {
@@ -4443,131 +4656,151 @@ impl Render for ThreadView {
                     cx.emit(ThreadViewEvent::Close);
                 }
             }))
-            .on_action(cx.listener(|this, _: &ThreadAttachments, _, cx| {
+            .on_action(cx.listener(|this, _: &keymap::ThreadAttachments, _, cx| {
                 this.open_attachments_modal(cx);
             }))
-            .on_action(cx.listener(|this, _: &ThreadToggleMark, _, cx| {
+            .on_action(cx.listener(|this, _: &keymap::ThreadToggleMark, _, cx| {
                 let ix = this.focused_index;
                 this.toggle_mark_at(ix, true, cx);
             }))
-            .on_action(cx.listener(|this, _: &ThreadMarkAll, _, cx| {
+            .on_action(cx.listener(|this, _: &keymap::ThreadMarkAll, _, cx| {
                 this.toggle_mark_all(cx);
             }))
-            .on_action(cx.listener(|this, _: &ThreadVisual, _, cx| {
+            .on_action(cx.listener(|this, _: &keymap::ThreadVisual, _, cx| {
                 this.toggle_visual(cx);
             }))
-            .on_action(cx.listener(|this, _: &ThreadFind, window, cx| {
+            .on_action(cx.listener(|this, _: &keymap::ThreadFind, window, cx| {
                 this.open_find(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ThreadScrollDown, window, cx| {
-                this.scroll_by_px(72.0, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ThreadScrollUp, window, cx| {
+            .on_action(
+                cx.listener(|this, _: &keymap::ThreadScrollDown, window, cx| {
+                    this.scroll_by_px(72.0, window, cx);
+                }),
+            )
+            .on_action(cx.listener(|this, _: &keymap::ThreadScrollUp, window, cx| {
                 this.scroll_by_px(-72.0, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ThreadHalfPageDown, window, cx| {
-                this.scroll_by_viewport_fraction(0.5, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ThreadHalfPageUp, window, cx| {
-                this.scroll_by_viewport_fraction(-0.5, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ThreadPageDown, window, cx| {
+            .on_action(
+                cx.listener(|this, _: &keymap::ThreadHalfPageDown, window, cx| {
+                    this.scroll_by_viewport_fraction(0.5, window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &keymap::ThreadHalfPageUp, window, cx| {
+                    this.scroll_by_viewport_fraction(-0.5, window, cx);
+                }),
+            )
+            .on_action(cx.listener(|this, _: &keymap::ThreadPageDown, window, cx| {
                 this.scroll_by_viewport_fraction(0.85, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ThreadPageUp, window, cx| {
+            .on_action(cx.listener(|this, _: &keymap::ThreadPageUp, window, cx| {
                 this.scroll_by_viewport_fraction(-0.85, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ThreadTop, _, cx| {
+            .on_action(cx.listener(|this, _: &keymap::ThreadTop, _, cx| {
                 this.scroll_to_top(cx);
             }))
-            .on_action(cx.listener(|this, _: &ThreadBottom, _, cx| {
+            .on_action(cx.listener(|this, _: &keymap::ThreadBottom, _, cx| {
                 this.scroll_to_bottom(cx);
             }))
-            .on_action(cx.listener(|this, _: &ThreadNextMessage, window, cx| {
-                if !this.find_query.is_empty() {
-                    this.step_find_match(1, window, cx);
-                } else {
-                    this.move_focus(1, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &ThreadPrevMessage, window, cx| {
-                if !this.find_query.is_empty() {
-                    this.step_find_match(-1, window, cx);
-                } else {
-                    this.move_focus(-1, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &ThreadNextUnread, _, cx| {
+            .on_action(
+                cx.listener(|this, _: &keymap::ThreadNextMessage, window, cx| {
+                    if !this.find_query.is_empty() {
+                        this.step_find_match(1, window, cx);
+                    } else {
+                        this.move_focus(1, cx);
+                    }
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &keymap::ThreadPrevMessage, window, cx| {
+                    if !this.find_query.is_empty() {
+                        this.step_find_match(-1, window, cx);
+                    } else {
+                        this.move_focus(-1, cx);
+                    }
+                }),
+            )
+            .on_action(cx.listener(|this, _: &keymap::ThreadNextUnread, _, cx| {
                 this.jump_unread(true, cx);
             }))
-            .on_action(cx.listener(|this, _: &ThreadPrevUnread, _, cx| {
+            .on_action(cx.listener(|this, _: &keymap::ThreadPrevUnread, _, cx| {
                 this.jump_unread(false, cx);
             }))
             .on_action(
-                cx.listener(|this, _: &ThreadToggleMessage, window, cx| {
+                cx.listener(|this, _: &keymap::ThreadToggleMessage, window, cx| {
                     let ix = this.focused_index;
                     this.toggle_message(ix, window, cx);
                 }),
             )
-            .on_action(cx.listener(|this, _: &ThreadToggleAll, window, cx| {
-                this.toggle_expand_all(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ThreadRemoteImages, _, cx| {
+            .on_action(
+                cx.listener(|this, _: &keymap::ThreadToggleAll, window, cx| {
+                    this.toggle_expand_all(window, cx);
+                }),
+            )
+            .on_action(cx.listener(|this, _: &keymap::ThreadRemoteImages, _, cx| {
                 this.toggle_remote_images(cx);
             }))
-            .on_action(cx.listener(|this, _: &ThreadDecrypt, _, cx| {
+            .on_action(cx.listener(|this, _: &keymap::ThreadDecrypt, _, cx| {
                 this.decrypt_focused(cx);
             }))
-            .on_action(cx.listener(|this, _: &ThreadToggleHtml, _, cx| {
+            .on_action(cx.listener(|this, _: &keymap::ThreadToggleHtml, _, cx| {
                 let ix = this.focused_index;
                 this.toggle_message_renderer(ix, cx);
             }))
-            .on_action(cx.listener(|this, _: &ThreadToggleHeaders, _, cx| {
+            .on_action(cx.listener(|this, _: &keymap::ThreadToggleHeaders, _, cx| {
                 let ix = this.focused_index;
                 this.toggle_headers_at(ix, cx);
             }))
-            .on_action(cx.listener(|this, _: &ThreadToggleRecipients, _, cx| {
-                let ix = this.focused_index;
-                this.toggle_recipients_at(ix, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ThreadArchive, _, cx| {
+            .on_action(
+                cx.listener(|this, _: &keymap::ThreadToggleRecipients, _, cx| {
+                    let ix = this.focused_index;
+                    this.toggle_recipients_at(ix, cx);
+                }),
+            )
+            .on_action(cx.listener(|this, _: &keymap::ThreadArchive, _, cx| {
                 this.toggle_archive_thread(cx);
             }))
-            .on_action(cx.listener(|this, _: &ThreadSpam, _, cx| this.spam_thread(cx)))
-            .on_action(cx.listener(|this, _: &ThreadDelete, _, cx| this.delete_thread(cx)))
-            .on_action(cx.listener(|this, _: &ThreadToggleUnread, _, cx| {
+            .on_action(cx.listener(|this, _: &keymap::ThreadSpam, _, cx| this.spam_thread(cx)))
+            .on_action(cx.listener(|this, _: &keymap::ThreadDelete, _, cx| this.delete_thread(cx)))
+            .on_action(cx.listener(|this, _: &keymap::ThreadToggleUnread, _, cx| {
                 this.toggle_unread_targets(cx)
             }))
-            .on_action(cx.listener(|this, _: &ThreadToggleFlag, _, cx| this.toggle_flag_targets(cx)))
-            .on_action(cx.listener(|this, _: &ThreadEditTags, _, cx| {
+            .on_action(
+                cx.listener(|this, _: &keymap::ThreadToggleFlag, _, cx| {
+                    this.toggle_flag_targets(cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &keymap::ThreadEditTags, _, cx| {
                 this.edit_tags_on_target_messages(cx);
             }))
-            .on_action(cx.listener(|this, _: &ThreadSender, _, cx| {
-                if let Some(slot) = this.messages.get(this.focused_index) {
-                    if let Some(q) = from_sender_query(&slot.meta.from) {
-                        cx.emit(ThreadViewEvent::OpenSearchNewTab(q));
-                    }
+            .on_action(cx.listener(|this, _: &keymap::ThreadSender, _, cx| {
+                if let Some(slot) = this.messages.get(this.focused_index)
+                    && let Some(q) = from_sender_query(&slot.meta.from)
+                {
+                    cx.emit(ThreadViewEvent::OpenSearchNewTab(q));
                 }
             }))
-            .on_action(cx.listener(|this, _: &ThreadReply, _, cx| {
+            .on_action(cx.listener(|this, _: &keymap::ThreadReply, _, cx| {
                 this.reply_focused(false, cx);
             }))
-            .on_action(cx.listener(|this, _: &ThreadReplyAll, _, cx| {
+            .on_action(cx.listener(|this, _: &keymap::ThreadReplyAll, _, cx| {
                 this.reply_focused(true, cx);
             }))
-            .on_action(cx.listener(|this, _: &ThreadForward, _, cx| {
+            .on_action(cx.listener(|this, _: &keymap::ThreadForward, _, cx| {
                 this.forward_focused(false, cx);
             }))
-            .on_action(cx.listener(|this, _: &ThreadForwardAttached, _, cx| {
-                this.forward_focused(true, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ThreadEditDraft, _, cx| {
+            .on_action(
+                cx.listener(|this, _: &keymap::ThreadForwardAttached, _, cx| {
+                    this.forward_focused(true, cx);
+                }),
+            )
+            .on_action(cx.listener(|this, _: &keymap::ThreadEditDraft, _, cx| {
                 this.edit_focused_draft(cx);
             }))
-            .on_action(cx.listener(|_this, _: &ThreadNextThread, _, cx| {
+            .on_action(cx.listener(|_this, _: &keymap::ThreadNextThread, _, cx| {
                 cx.emit(ThreadViewEvent::StepThread(1));
             }))
-            .on_action(cx.listener(|_this, _: &ThreadPrevThread, _, cx| {
+            .on_action(cx.listener(|_this, _: &keymap::ThreadPrevThread, _, cx| {
                 cx.emit(ThreadViewEvent::StepThread(-1));
             }))
             .relative()
@@ -4687,7 +4920,6 @@ fn estimate_plain_text_match_y(
     header_and_pad + (visual_lines as f32) * line_h
 }
 
-
 #[cfg(test)]
 mod maildir_tests {
     use super::same_maildir_file;
@@ -4697,12 +4929,24 @@ mod maildir_tests {
     fn a_flag_rename_is_the_same_file() {
         let p = |s: &str| Path::new(s).to_path_buf();
         // Reading it: new/ -> cur/, Seen flag added.
-        assert!(same_maildir_file(&p("/m/INBOX/new/1734.M1P2.host"), &p("/m/INBOX/cur/1734.M1P2.host:2,S")));
+        assert!(same_maildir_file(
+            &p("/m/INBOX/new/1734.M1P2.host"),
+            &p("/m/INBOX/cur/1734.M1P2.host:2,S")
+        ));
         // Flagging it.
-        assert!(same_maildir_file(&p("/m/INBOX/cur/1734.M1P2.host:2,S"), &p("/m/INBOX/cur/1734.M1P2.host:2,FS")));
+        assert!(same_maildir_file(
+            &p("/m/INBOX/cur/1734.M1P2.host:2,S"),
+            &p("/m/INBOX/cur/1734.M1P2.host:2,FS")
+        ));
         // Another folder or another file is not.
-        assert!(!same_maildir_file(&p("/m/INBOX/cur/1734.M1P2.host:2,S"), &p("/m/Archive/cur/1734.M1P2.host:2,S")));
-        assert!(!same_maildir_file(&p("/m/INBOX/cur/1734.M1P2.host:2,S"), &p("/m/INBOX/cur/1999.M5P6.host:2,S")));
+        assert!(!same_maildir_file(
+            &p("/m/INBOX/cur/1734.M1P2.host:2,S"),
+            &p("/m/Archive/cur/1734.M1P2.host:2,S")
+        ));
+        assert!(!same_maildir_file(
+            &p("/m/INBOX/cur/1734.M1P2.host:2,S"),
+            &p("/m/INBOX/cur/1999.M5P6.host:2,S")
+        ));
         // Outside a maildir only the same path is.
         assert!(!same_maildir_file(&p("/tmp/a.eml"), &p("/tmp/a.eml:2,S")));
     }

@@ -76,10 +76,8 @@ pub fn prepare_open_attachment(
     confirmed: bool,
 ) -> Result<OpenOutcome> {
     let (name, mime, bytes) = load_attachment_bytes(message_path, index)?;
-    if !confirmed {
-        if let Some(reason) = risk_reason(&name, &mime, &bytes) {
-            return Ok(OpenOutcome::Risky { name, reason });
-        }
+    if !confirmed && let Some(reason) = risk_reason(&name, &mime, &bytes) {
+        return Ok(OpenOutcome::Risky { name, reason });
     }
     let dir = temp_dir()?;
     let dest = write_unique(&dir, &name, &bytes, true)?;
@@ -167,7 +165,12 @@ pub fn write_message_source(message_path: &Path, message_id: &str) -> Result<Pat
         .filter(|c| c.is_ascii_alphanumeric() || "-_.@".contains(*c))
         .take(60)
         .collect();
-    write_unique(&temp_dir()?, &safe_name(&format!("message-{stem}.txt")), &bytes, true)
+    write_unique(
+        &temp_dir()?,
+        &safe_name(&format!("message-{stem}.txt")),
+        &bytes,
+        true,
+    )
 }
 
 /// Remove attachments opened in earlier runs (cannot remove at exit since the
@@ -270,7 +273,12 @@ pub fn render_attachment_name(name: &str) -> Div {
         .overflow_hidden()
         .child(div().min_w_0().truncate().child(stem.to_string()))
         .when(!ext.is_empty(), |el| {
-            el.child(div().flex_shrink_0().whitespace_nowrap().child(ext.to_string()))
+            el.child(
+                div()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .child(ext.to_string()),
+            )
         })
 }
 
@@ -325,10 +333,8 @@ pub fn attachment_icon(name: &str, mime: &str) -> &'static str {
         "ics" => "calendar",
         "vcf" => "contact",
         "eml" => "mail",
-        "json" | "xml" | "yaml" | "yml" | "toml" | "rs" | "py" | "js" | "ts" | "sh" | "c"
-        | "h" | "cpp" | "go" | "java" | "html" | "htm" | "css" | "sql" | "patch" | "diff" => {
-            "file-code"
-        }
+        "json" | "xml" | "yaml" | "yml" | "toml" | "rs" | "py" | "js" | "ts" | "sh" | "c" | "h"
+        | "cpp" | "go" | "java" | "html" | "htm" | "css" | "sql" | "patch" | "diff" => "file-code",
         _ if ty == "text" => "file-text",
         _ => "file",
     }
@@ -375,23 +381,25 @@ pub fn attachment_kind(name: &str, mime: &str) -> String {
         return label.to_string();
     }
 
-    if let Some((ty, sub)) = mime_lc.split_once('/') {
-        if matches!(ty, "image" | "video" | "audio") {
-            let trimmed = sub
-                .strip_prefix("x-")
-                .or_else(|| sub.strip_prefix("vnd."))
-                .unwrap_or(sub);
-            let short = trimmed.split(['.', '+', ';']).next().unwrap_or("");
-            if !short.is_empty() {
-                return format!("{} {ty}", short.to_ascii_uppercase());
-            }
+    if let Some((ty, sub)) = mime_lc.split_once('/')
+        && matches!(ty, "image" | "video" | "audio")
+    {
+        let trimmed = sub
+            .strip_prefix("x-")
+            .or_else(|| sub.strip_prefix("vnd."))
+            .unwrap_or(sub);
+        let short = trimmed.split(['.', '+', ';']).next().unwrap_or("");
+        if !short.is_empty() {
+            return format!("{} {ty}", short.to_ascii_uppercase());
         }
     }
 
-    if let Some((_, ext)) = name.rsplit_once('.') {
-        if !ext.is_empty() && ext.len() <= 8 && ext.chars().all(|c| c.is_ascii_alphanumeric()) {
-            return format!("{} file", ext.to_ascii_uppercase());
-        }
+    if let Some((_, ext)) = name.rsplit_once('.')
+        && !ext.is_empty()
+        && ext.len() <= 8
+        && ext.chars().all(|c| c.is_ascii_alphanumeric())
+    {
+        return format!("{} file", ext.to_ascii_uppercase());
     }
 
     if mime.is_empty() {
@@ -495,11 +503,20 @@ const THUMB_MAX_BYTES: usize = 25 * 1024 * 1024;
 /// MIME type or, for generic types, by extension.
 pub fn wants_thumbnail(att: &AttachmentMeta) -> bool {
     const MIMES: &[&str] = &[
-        "image/png", "image/jpeg", "image/jpg", "image/pjpeg", "image/gif", "image/webp",
-        "image/bmp", "image/x-ms-bmp",
+        "image/png",
+        "image/jpeg",
+        "image/jpg",
+        "image/pjpeg",
+        "image/gif",
+        "image/webp",
+        "image/bmp",
+        "image/x-ms-bmp",
     ];
     const EXTS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp"];
-    let generic = matches!(att.mime.as_str(), "application/octet-stream" | "binary/octet-stream" | "");
+    let generic = matches!(
+        att.mime.as_str(),
+        "application/octet-stream" | "binary/octet-stream" | ""
+    );
     let by_ext = || {
         Path::new(&att.name)
             .extension()
@@ -540,7 +557,8 @@ pub const PREVIEW_MAX: (u32, u32) = (3840, 3840);
 /// Blocking: run it off the UI thread.
 pub fn preview(path: &Path, index: usize) -> Result<image::RgbaImage, String> {
     let (_, _, bytes) = load_attachment_bytes(path, index).map_err(|e| format!("{e:#}"))?;
-    decode_fitted(&bytes, PREVIEW_MAX).ok_or_else(|| "not an image this viewer can show".to_string())
+    decode_fitted(&bytes, PREVIEW_MAX)
+        .ok_or_else(|| "not an image this viewer can show".to_string())
 }
 
 /// `bytes` decoded, turned upright (EXIF orientation), shrunk to fit `max`
@@ -548,12 +566,16 @@ pub fn preview(path: &Path, index: usize) -> Result<image::RgbaImage, String> {
 /// panics on a broken file: the bytes come from mail, and a panic in a
 /// background task brings down the app when its result is awaited.
 fn decode_fitted(bytes: &[u8], max: (u32, u32)) -> Option<image::RgbaImage> {
-    std::panic::catch_unwind(|| decode_fitted_unguarded(bytes, max)).ok().flatten()
+    std::panic::catch_unwind(|| decode_fitted_unguarded(bytes, max))
+        .ok()
+        .flatten()
 }
 
 fn decode_fitted_unguarded(bytes: &[u8], max: (u32, u32)) -> Option<image::RgbaImage> {
     use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
-    let mut reader = ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
+    let mut reader = ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
     let mut limits = Limits::default();
     // A small file can still claim a huge canvas.
     limits.max_image_width = Some(20_000);
@@ -567,7 +589,11 @@ fn decode_fitted_unguarded(bytes: &[u8], max: (u32, u32)) -> Option<image::RgbaI
         img.apply_orientation(o);
     }
     let (w, h) = max;
-    let small = if img.width() > w || img.height() > h { img.thumbnail(w, h) } else { img };
+    let small = if img.width() > w || img.height() > h {
+        img.thumbnail(w, h)
+    } else {
+        img
+    };
     let mut out = small.into_rgba8();
     for px in out.pixels_mut() {
         px.0.swap(0, 2);
@@ -600,11 +626,17 @@ mod tests {
             size: 1000,
         };
         assert!(wants_thumbnail(&att("a.jpg", "image/jpeg")));
-        assert!(wants_thumbnail(&att("IMG_1.JPG", "application/octet-stream")));
+        assert!(wants_thumbnail(&att(
+            "IMG_1.JPG",
+            "application/octet-stream"
+        )));
         assert!(!wants_thumbnail(&att("a.svg", "image/svg+xml")));
         assert!(!wants_thumbnail(&att("a.heic", "image/heic")));
         assert!(!wants_thumbnail(&att("a.pdf", "application/pdf")));
-        assert!(!wants_thumbnail(&AttachmentMeta { size: 0, ..att("a.png", "image/png") }));
+        assert!(!wants_thumbnail(&AttachmentMeta {
+            size: 0,
+            ..att("a.png", "image/png")
+        }));
     }
 
     #[::core::prelude::v1::test]
@@ -642,17 +674,12 @@ mod tests {
             .is_some()
         );
         assert!(risk_reason("notes", "text/plain", b"Dear Bob, see <svg> tags").is_none());
-        assert!(
-            risk_reason("app", "", b"# generated\n\n[Desktop Entry]\nExec=sh -c x").is_some()
-        );
+        assert!(risk_reason("app", "", b"# generated\n\n[Desktop Entry]\nExec=sh -c x").is_some());
     }
 
     #[::core::prelude::v1::test]
     fn unique_writes_never_overwrite() {
-        let dir = std::env::temp_dir().join(format!(
-            "bolide-attach-test-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("bolide-attach-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
 
@@ -692,10 +719,16 @@ mod tests {
         assert_eq!(attachment_icon("clip.mp4", "video/mp4"), "film");
         assert_eq!(attachment_icon("song.mp3", "audio/mpeg"), "music");
         assert_eq!(attachment_kind("pic.png", "image/png"), "PNG image");
-        assert_eq!(attachment_kind("doc.docx", "application/octet-stream"), "DOCX file");
+        assert_eq!(
+            attachment_kind("doc.docx", "application/octet-stream"),
+            "DOCX file"
+        );
         assert_eq!(format_size(512), "512 B");
         assert_eq!(format_size(2048), "2.0 KB");
-        assert_eq!(split_name_ext("quarterly-report.pdf"), ("quarterly-report", ".pdf"));
+        assert_eq!(
+            split_name_ext("quarterly-report.pdf"),
+            ("quarterly-report", ".pdf")
+        );
         assert_eq!(split_name_ext("backup.tar.gz"), ("backup", ".tar.gz"));
         assert_eq!(split_name_ext("README"), ("README", ""));
         assert_eq!(split_name_ext(".hidden"), (".hidden", ""));

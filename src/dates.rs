@@ -100,12 +100,20 @@ pub fn format_exact(unix_secs: i64, tz: &jiff::tz::TimeZone, time_format: TimeFo
         return String::new();
     };
     let zdt = ts.to_zoned_datetime(tz.clone());
-    format!("{}, {}", zdt.strftime("%a, %b %-d %Y"), time_of_day(zdt.datetime(), time_format))
+    format!(
+        "{}, {}",
+        zdt.strftime("%a, %b %-d %Y"),
+        time_of_day(zdt.datetime(), time_format)
+    )
 }
 
 /// A time of day ("15:30" / "03:30 PM"), per `[display] time-format`.
 pub fn time_of_day(dt: DateTime, time_format: TimeFormat) -> String {
-    let fmt = if time_format.is_12h() { "%I:%M %p" } else { "%H:%M" };
+    let fmt = if time_format.is_12h() {
+        "%I:%M %p"
+    } else {
+        "%H:%M"
+    };
     dt.strftime(fmt).to_string()
 }
 
@@ -145,9 +153,18 @@ mod tests {
     #[test]
     fn exact_labels_always_have_the_date_and_time() {
         let tz = TimeZone::UTC;
-        assert_eq!(format_exact(NOW - 30, &tz, TimeFormat::H24), "Thu, Dec 11 2025, 09:59");
-        assert_eq!(format_exact(NOW + 5 * 3600, &tz, TimeFormat::H12), "Thu, Dec 11 2025, 03:00 PM");
-        assert_eq!(format_exact(NOW - 400 * 86400, &tz, TimeFormat::H24), "Wed, Nov 6 2024, 10:00");
+        assert_eq!(
+            format_exact(NOW - 30, &tz, TimeFormat::H24),
+            "Thu, Dec 11 2025, 09:59"
+        );
+        assert_eq!(
+            format_exact(NOW + 5 * 3600, &tz, TimeFormat::H12),
+            "Thu, Dec 11 2025, 03:00 PM"
+        );
+        assert_eq!(
+            format_exact(NOW - 400 * 86400, &tz, TimeFormat::H24),
+            "Wed, Nov 6 2024, 10:00"
+        );
     }
 
     #[test]
@@ -166,8 +183,14 @@ mod tests {
     #[test]
     fn relative_crosses_midnight_only_within_the_hour() {
         let now = at(NOW - 10 * 3600 + 20 * 60); // 00:20
-        assert_eq!(format_compact(NOW - 10 * 3600 - 30 * 60, &now, 12, TimeFormat::H24), "50m ago");
-        assert_eq!(format_compact(NOW - 12 * 3600, &now, 12, TimeFormat::H24), "Yesterday");
+        assert_eq!(
+            format_compact(NOW - 10 * 3600 - 30 * 60, &now, 12, TimeFormat::H24),
+            "50m ago"
+        );
+        assert_eq!(
+            format_compact(NOW - 12 * 3600, &now, 12, TimeFormat::H24),
+            "Yesterday"
+        );
     }
 
     #[test]

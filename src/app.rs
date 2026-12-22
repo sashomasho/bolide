@@ -696,10 +696,10 @@ impl AppView {
                     }
                 }
                 ThreadListEvent::QueryChanged { query } => {
-                    if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) {
-                        if let TabKind::Search { query: q, .. } = &mut tab.kind {
-                            *q = query.clone();
-                        }
+                    if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id)
+                        && let TabKind::Search { query: q, .. } = &mut tab.kind
+                    {
+                        *q = query.clone();
                     }
                     this.sync_sidebar_active_query(cx);
                     this.sidebar.update(cx, |s, cx| s.refresh_counts(cx));
@@ -808,17 +808,17 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !new_tab {
-            if let Some(existing_ix) = self.tabs.iter().position(|t| match &t.kind {
+        if !new_tab
+            && let Some(existing_ix) = self.tabs.iter().position(|t| match &t.kind {
                 TabKind::Search { query: q, .. } => q.trim() == query.trim(),
                 _ => false,
-            }) {
-                self.active_tab = existing_ix;
-                self.focus_active_tab(window, cx);
-                self.sync_sidebar_active_query(cx);
-                cx.notify();
-                return;
-            }
+            })
+        {
+            self.active_tab = existing_ix;
+            self.focus_active_tab(window, cx);
+            self.sync_sidebar_active_query(cx);
+            cx.notify();
+            return;
         }
         self.open_search_tab(query, false, window, cx);
     }
@@ -966,10 +966,10 @@ impl AppView {
             window,
             move |this, _, event: &ComposeEvent, window, cx| match event {
                 ComposeEvent::TitleChanged(title) => {
-                    if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) {
-                        if let TabKind::Compose { title: t, .. } = &mut tab.kind {
-                            *t = title.clone();
-                        }
+                    if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id)
+                        && let TabKind::Compose { title: t, .. } = &mut tab.kind
+                    {
+                        *t = title.clone();
                     }
                     cx.notify();
                 }
@@ -1177,10 +1177,10 @@ impl AppView {
         let mut seen = std::collections::BTreeSet::new();
         let mut out = Vec::new();
         for tab in &self.tabs {
-            if let TabKind::Search { query, .. } = &tab.kind {
-                if seen.insert(query.clone()) {
-                    out.push(query.clone());
-                }
+            if let TabKind::Search { query, .. } = &tab.kind
+                && seen.insert(query.clone())
+            {
+                out.push(query.clone());
             }
         }
         out
@@ -2047,7 +2047,7 @@ impl AppView {
                 TabKind::Search { view, .. } => Some(view.downgrade()),
                 _ => None,
             })
-            .unwrap_or_else(|| WeakEntity::new_invalid());
+            .unwrap_or_else(WeakEntity::new_invalid);
 
         let tab_id = self.alloc_tab_id();
         match self.build_thread_tab_kind(tab_id, thread_id, source_list, window, cx) {
@@ -2347,9 +2347,10 @@ impl AppView {
         let sub_group = cx.subscribe_in(
             &group_input,
             window,
-            |this, _, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { .. } => this.submit_search_editor(window, cx),
-                _ => {}
+            |this, _, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    this.submit_search_editor(window, cx)
+                }
             },
         );
         let sub_icon = cx.subscribe_in(
@@ -4352,29 +4353,31 @@ impl AppView {
                             .id("help-overlay-list")
                             .track_focus(&self.help_focus)
                             .key_context("HelpOverlay")
-                            .on_action(cx.listener(|this, _: &keymap::DismissOverlay, window, cx| {
-                                this.close_help(window, cx);
-                            }))
-                            .on_action(cx.listener(|this, _: &keymap::HelpFocusFilter, window, cx| {
-                                if let Some((input, _)) = &this.help_filter {
-                                    let focus = input.read(cx).focus_handle(cx);
-                                    window.focus(&focus, cx);
-                                }
-                            }))
+                            .on_action(cx.listener(
+                                |this, _: &keymap::DismissOverlay, window, cx| {
+                                    this.close_help(window, cx);
+                                },
+                            ))
+                            .on_action(cx.listener(
+                                |this, _: &keymap::HelpFocusFilter, window, cx| {
+                                    if let Some((input, _)) = &this.help_filter {
+                                        let focus = input.read(cx).focus_handle(cx);
+                                        window.focus(&focus, cx);
+                                    }
+                                },
+                            ))
                             .on_action(cx.listener(|this, _: &keymap::HelpScrollDown, _, cx| {
                                 this.scroll_help(60.0, cx)
                             }))
                             .on_action(cx.listener(|this, _: &keymap::HelpScrollUp, _, cx| {
                                 this.scroll_help(-60.0, cx)
                             }))
-                            .on_action(
-                                cx.listener(|this, _: &keymap::HelpPageDown, _, cx| {
-                                    this.page_help(1.0, cx)
-                                }),
-                            )
-                            .on_action(
-                                cx.listener(|this, _: &keymap::HelpPageUp, _, cx| this.page_help(-1.0, cx)),
-                            )
+                            .on_action(cx.listener(|this, _: &keymap::HelpPageDown, _, cx| {
+                                this.page_help(1.0, cx)
+                            }))
+                            .on_action(cx.listener(|this, _: &keymap::HelpPageUp, _, cx| {
+                                this.page_help(-1.0, cx)
+                            }))
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
@@ -5158,13 +5161,12 @@ impl AppView {
                         .when(enabled, |el| {
                             el.cursor_pointer()
                                 .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                                    if *hovered {
-                                        if let Some(m) = &mut this.context_menu {
-                                            if m.selected != ix {
-                                                m.selected = ix;
-                                                cx.notify();
-                                            }
-                                        }
+                                    if *hovered
+                                        && let Some(m) = &mut this.context_menu
+                                        && m.selected != ix
+                                    {
+                                        m.selected = ix;
+                                        cx.notify();
                                     }
                                 }))
                                 .on_mouse_down(
@@ -5616,35 +5618,37 @@ impl AppView {
             .occlude()
             .track_focus(&lb.focus_handle)
             .key_context("Lightbox")
-            .on_action(
-                cx.listener(|this, _: &keymap::LightboxNext, window, cx| this.step_lightbox(1, window, cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &keymap::LightboxPrev, window, cx| {
-                    this.step_lightbox(-1, window, cx)
-                }),
-            )
+            .on_action(cx.listener(|this, _: &keymap::LightboxNext, window, cx| {
+                this.step_lightbox(1, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &keymap::LightboxPrev, window, cx| {
+                this.step_lightbox(-1, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &keymap::LightboxOpen, window, cx| {
                 this.lightbox_op(AttachmentOp::Open, window, cx)
             }))
             .on_action(cx.listener(|this, _: &keymap::LightboxSave, window, cx| {
                 this.lightbox_op(AttachmentOp::Save, window, cx)
             }))
-            .on_action(
-                cx.listener(|this, _: &keymap::LightboxClose, window, cx| this.close_lightbox(window, cx)),
-            )
+            .on_action(cx.listener(|this, _: &keymap::LightboxClose, window, cx| {
+                this.close_lightbox(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &keymap::LightboxZoomIn, window, cx| {
                 this.zoom_lightbox(None, window, cx, |s, _| s * 1.25)
             }))
-            .on_action(cx.listener(|this, _: &keymap::LightboxZoomOut, window, cx| {
-                this.zoom_lightbox(None, window, cx, |s, _| s / 1.25)
-            }))
+            .on_action(
+                cx.listener(|this, _: &keymap::LightboxZoomOut, window, cx| {
+                    this.zoom_lightbox(None, window, cx, |s, _| s / 1.25)
+                }),
+            )
             .on_action(cx.listener(|this, _: &keymap::LightboxFit, window, cx| {
                 this.zoom_lightbox(None, window, cx, |_, fit| fit)
             }))
-            .on_action(cx.listener(|this, _: &keymap::LightboxActualSize, window, cx| {
-                this.zoom_lightbox(None, window, cx, |_, _| 1.0)
-            }))
+            .on_action(
+                cx.listener(|this, _: &keymap::LightboxActualSize, window, cx| {
+                    this.zoom_lightbox(None, window, cx, |_, _| 1.0)
+                }),
+            )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 let Some((from, pan)) = this.lightbox.as_ref().and_then(|lb| lb.drag) else {
                     return;

@@ -14,9 +14,13 @@ use crate::attachments;
 use crate::config::ComposeConfig;
 use crate::mail::{attachment_parts, part_mime};
 use crate::notmuch_db;
-use lettre::message::header::{ContentTransferEncoding, ContentType, Header, HeaderName, HeaderValue};
-use lettre::message::{Attachment, Body, Mailbox, Mailboxes, MessageBuilder, MultiPart, SinglePart};
 use lettre::Message;
+use lettre::message::header::{
+    ContentTransferEncoding, ContentType, Header, HeaderName, HeaderValue,
+};
+use lettre::message::{
+    Attachment, Body, Mailbox, Mailboxes, MessageBuilder, MultiPart, SinglePart,
+};
 use mail_parser::{AddressList, HeaderValue as MpHeaderValue, Message as MpMessage};
 use notmuch::ConfigKey;
 use serde::{Deserialize, Serialize};
@@ -139,7 +143,11 @@ pub fn identities() -> Result<Vec<String>, String> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     let mut addrs: Vec<String> = db.config(ConfigKey::PrimaryEmail).into_iter().collect();
-    addrs.extend(db.config_values(ConfigKey::OtherEmail).into_iter().flatten());
+    addrs.extend(
+        db.config_values(ConfigKey::OtherEmail)
+            .into_iter()
+            .flatten(),
+    );
 
     let mut out = Vec::new();
     for raw in addrs {
@@ -433,11 +441,7 @@ pub fn save_draft(d: &Draft, config: &ComposeConfig) -> Result<SaveResult, Strin
     if d.from.trim().is_empty() {
         return Err("choose a From address before saving a draft".to_string());
     }
-    let from: Mailbox = d
-        .from
-        .trim()
-        .parse()
-        .map_err(|e| format!("From: {e}"))?;
+    let from: Mailbox = d.from.trim().parse().map_err(|e| format!("From: {e}"))?;
     let folder = folder_for(
         &config.drafts_folders,
         config.drafts_folder.as_ref(),
@@ -477,11 +481,7 @@ pub fn send_draft(d: &Draft, config: &ComposeConfig) -> Result<SendResult, Strin
     if d.from.trim().is_empty() {
         return Err("choose a From address".to_string());
     }
-    let from: Mailbox = d
-        .from
-        .trim()
-        .parse()
-        .map_err(|e| format!("From: {e}"))?;
+    let from: Mailbox = d.from.trim().parse().map_err(|e| format!("From: {e}"))?;
     let id = message_id(from.email.domain());
     let date = SystemTime::now();
     let files = load_attachments(d)?;
@@ -502,8 +502,7 @@ pub fn send_draft(d: &Draft, config: &ComposeConfig) -> Result<SendResult, Strin
     let mut args: Vec<String> = words.map(str::to_string).collect();
     args.push("--".to_string());
     args.extend(recipients);
-    pipe(program, &args, &lf(&outgoing.formatted()))
-        .map_err(|e| format!("sending failed: {e}"))?;
+    pipe(program, &args, &lf(&outgoing.formatted())).map_err(|e| format!("sending failed: {e}"))?;
 
     let folder = folder_for(
         &config.sent_folders,
@@ -682,8 +681,8 @@ pub fn remove_draft(message_id: &str) -> Result<(), String> {
     else {
         return Ok(());
     };
-    let paths = notmuch_db::message_paths(&msg)
-        .ok_or("the draft's file name is not valid UTF-8")?;
+    let paths =
+        notmuch_db::message_paths(&msg).ok_or("the draft's file name is not valid UTF-8")?;
     for path in &paths {
         if path.as_os_str().is_empty() {
             continue;
@@ -746,7 +745,10 @@ fn strip_html_to_text(html: &str) -> String {
                 .unwrap_or("")
                 .trim_start_matches('/')
                 .to_ascii_lowercase();
-            if matches!(t.as_str(), "br" | "p" | "div" | "li" | "tr" | "h1" | "h2" | "h3") {
+            if matches!(
+                t.as_str(),
+                "br" | "p" | "div" | "li" | "tr" | "h1" | "h2" | "h3"
+            ) {
                 out.push('\n');
             }
         } else if in_tag {
@@ -987,8 +989,8 @@ fn load_carried(d: &Draft) -> Result<Vec<FilePart>, String> {
         .as_deref()
         .ok_or("attachments without a source message")?;
     let raw = read_message_file(from).map_err(|e| format!("attachments: {e}"))?;
-    let msg = crate::mail::parse_message(&raw)
-        .ok_or("attachments: could not parse original message")?;
+    let msg =
+        crate::mail::parse_message(&raw).ok_or("attachments: could not parse original message")?;
     let parts: Vec<_> = attachment_parts(&msg).collect();
     d.attachments
         .iter()
@@ -1202,12 +1204,13 @@ fn pipe(program: &str, args: &[String], input: &[u8]) -> Result<(), String> {
 /// Extract the lowercased bare email address from `"Name <addr>"` or `"addr"`.
 pub fn address_of(from: &str) -> String {
     let trimmed = from.trim();
-    if let (Some(lt), Some(gt)) = (trimmed.rfind('<'), trimmed.rfind('>')) {
-        if lt < gt && trimmed[gt + 1..].trim().is_empty() {
-            let inner = &trimmed[lt + 1..gt];
-            if !inner.contains('<') && !inner.contains('>') {
-                return inner.trim().to_ascii_lowercase();
-            }
+    if let (Some(lt), Some(gt)) = (trimmed.rfind('<'), trimmed.rfind('>'))
+        && lt < gt
+        && trimmed[gt + 1..].trim().is_empty()
+    {
+        let inner = &trimmed[lt + 1..gt];
+        if !inner.contains('<') && !inner.contains('>') {
+            return inner.trim().to_ascii_lowercase();
         }
     }
     trimmed.to_ascii_lowercase()
@@ -1259,7 +1262,8 @@ pub fn add_signature(body: &str, block: &str) -> String {
 /// else above a detected forwarded-message or quoted-reply block, else at the end.
 pub fn insert_signature(body: &str, block: &str, tail: &str) -> Option<String> {
     let anchor = if !tail.is_empty() {
-        body.rfind(tail).or_else(|| detect_quote_or_forward_start(body))
+        body.rfind(tail)
+            .or_else(|| detect_quote_or_forward_start(body))
     } else {
         detect_quote_or_forward_start(body)
     };
@@ -1277,10 +1281,10 @@ pub fn insert_signature(body: &str, block: &str, tail: &str) -> Option<String> {
 /// (used when `tail` wasn't recorded, e.g. recovered/draft messages, or was edited).
 fn detect_quote_or_forward_start(body: &str) -> Option<usize> {
     const FWD_MARKER: &str = "---------- Forwarded message ----------";
-    if let Some(at) = body.find(FWD_MARKER) {
-        if at == 0 || body.as_bytes()[at - 1] == b'\n' {
-            return Some(at);
-        }
+    if let Some(at) = body.find(FWD_MARKER)
+        && (at == 0 || body.as_bytes()[at - 1] == b'\n')
+    {
+        return Some(at);
     }
     // Look for an attribution line (`... wrote:`) immediately followed by a `>` quote line.
     let mut offset = 0usize;
@@ -1335,8 +1339,8 @@ pub fn recipient_list(d: &Draft) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use mail_parser::MessageParser;
     use super::*;
+    use mail_parser::MessageParser;
 
     fn sample_draft() -> Draft {
         Draft {
@@ -1429,9 +1433,16 @@ mod tests {
                 inner.as_bytes().to_vec(),
             ),
         ];
-        let raw = build(&d, &from, "<x@y>", SystemTime::now(), Variant::Draft, &files)
-            .unwrap()
-            .formatted();
+        let raw = build(
+            &d,
+            &from,
+            "<x@y>",
+            SystemTime::now(),
+            Variant::Draft,
+            &files,
+        )
+        .unwrap()
+        .formatted();
         let m = MessageParser::default().parse(&raw).unwrap();
         let parts: Vec<_> = attachment_parts(&m).collect();
         assert_eq!(parts.len(), 2);
@@ -1472,7 +1483,9 @@ mod tests {
         let with_fwd_sig = insert_signature(fwd_body, &block, "").unwrap();
         assert!(
             with_fwd_sig.find("-- \nBest,\nAlex").unwrap()
-                < with_fwd_sig.find("---------- Forwarded message ----------").unwrap(),
+                < with_fwd_sig
+                    .find("---------- Forwarded message ----------")
+                    .unwrap(),
             "signature should appear above forwarded block: {with_fwd_sig:?}"
         );
 
@@ -1492,7 +1505,10 @@ mod tests {
         map.insert("g@gmail.com".into(), String::new());
         map.insert("w@work.com".into(), "work/Sent".into());
         let def = Some("Sent".to_string());
-        assert_eq!(folder_for(&map, def.as_ref(), "a@x").as_deref(), Some("Sent"));
+        assert_eq!(
+            folder_for(&map, def.as_ref(), "a@x").as_deref(),
+            Some("Sent")
+        );
         assert_eq!(folder_for(&map, def.as_ref(), "G@gmail.com"), None);
         assert_eq!(
             folder_for(&map, def.as_ref(), "w@work.com").as_deref(),
@@ -1507,7 +1523,10 @@ mod tests {
         assert_eq!(e, "nope");
         pipe(
             "sh",
-            &["-c".into(), "head -c 300000 /dev/zero >&2; cat >/dev/null".into()],
+            &[
+                "-c".into(),
+                "head -c 300000 /dev/zero >&2; cat >/dev/null".into(),
+            ],
             &big,
         )
         .unwrap();

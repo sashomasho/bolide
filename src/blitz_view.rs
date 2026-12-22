@@ -5,8 +5,8 @@ use anyrender::ImageRenderer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use atomic_refcell::AtomicRefCell;
 use blitz_dom::{
-    Attribute, DocumentConfig, EventDriver, FontContext, NodeId, NoopEventHandler,
-    LocalName, Point as DomPoint, QualName, UserAgentStylesheet, local_name, ns,
+    Attribute, DocumentConfig, EventDriver, FontContext, LocalName, NodeId, NoopEventHandler,
+    Point as DomPoint, QualName, UserAgentStylesheet, local_name, ns,
 };
 use blitz_html::HtmlDocument;
 use blitz_traits::events::{
@@ -72,7 +72,12 @@ impl Global for BlitzGlobals {}
 impl BlitzGlobals {
     fn get_or_init(
         cx: &mut App,
-    ) -> (Arc<tokio::runtime::Runtime>, FontContext, NetResourceCache, SharedRenderer) {
+    ) -> (
+        Arc<tokio::runtime::Runtime>,
+        FontContext,
+        NetResourceCache,
+        SharedRenderer,
+    ) {
         if !cx.has_global::<Self>() {
             let rt = Arc::new(
                 tokio::runtime::Builder::new_multi_thread()
@@ -91,7 +96,12 @@ impl BlitzGlobals {
             });
         }
         let g = cx.global::<Self>();
-        (g.rt.clone(), g.font_ctx.clone(), g.net_cache.clone(), g.renderer.clone())
+        (
+            g.rt.clone(),
+            g.font_ctx.clone(),
+            g.net_cache.clone(),
+            g.renderer.clone(),
+        )
     }
 }
 
@@ -163,7 +173,11 @@ impl NetProvider for EmailNetProvider {
             self.inner.fetch(doc_id, request, handler);
         } else if self.allow_remote && (scheme == "http" || scheme == "https") {
             let key = request.url.to_string();
-            let cached = self.cache.lock().ok().and_then(|map| map.get(&key).cloned());
+            let cached = self
+                .cache
+                .lock()
+                .ok()
+                .and_then(|map| map.get(&key).cloned());
             if let Some((resolved_url, bytes)) = cached {
                 handler.bytes(resolved_url, bytes);
                 // Fetches can start mid-layout (a background image once the
@@ -242,7 +256,9 @@ impl TileGeometry {
         let count = self.count();
         let top = ((lo.max(0.0) * scale) as u32 / MAX_TILE_HEIGHT_PX).min(count);
         let bottom = if hi > lo {
-            ((hi * scale).ceil() as u32).div_ceil(MAX_TILE_HEIGHT_PX).min(count)
+            ((hi * scale).ceil() as u32)
+                .div_ceil(MAX_TILE_HEIGHT_PX)
+                .min(count)
         } else {
             top
         };
@@ -336,7 +352,10 @@ pub enum BlitzViewEvent {
     /// mail and phone links (http, https, mailto, tel) are reported.
     LinkHovered(Option<String>),
     /// Right-click on such a link, at `position` (window coordinates).
-    LinkMenu { href: String, position: Point<Pixels> },
+    LinkMenu {
+        href: String,
+        position: Point<Pixels>,
+    },
     /// Blitz panicked on this message: the view shows a notice instead (see
     /// `BlitzMailView::failed`), and a text view is the better choice.
     Failed,
@@ -600,7 +619,10 @@ impl BlitzMailView {
     }
 
     pub fn set_allow_remote_images(&mut self, allow: bool, cx: &mut Context<Self>) {
-        if self.guard(|this| this.set_allow_remote_images_unguarded(allow, cx)).is_none() {
+        if self
+            .guard(|this| this.set_allow_remote_images_unguarded(allow, cx))
+            .is_none()
+        {
             cx.notify();
         }
     }
@@ -832,7 +854,10 @@ impl BlitzMailView {
     }
 
     fn dispatch_pointer(&mut self, data: UiEventData, cx: &mut Context<Self>) {
-        if self.guard(|this| this.dispatch_pointer_unguarded(data, cx)).is_none() {
+        if self
+            .guard(|this| this.dispatch_pointer_unguarded(data, cx))
+            .is_none()
+        {
             cx.notify();
         }
     }
@@ -880,17 +905,15 @@ impl BlitzMailView {
 
         self.hovered_href = self.doc.get_hover_node_id().and_then(|mut id| {
             while let Some(node) = self.doc.get_node(id) {
-                if let Some(el) = node.element_data() {
-                    if (&*el.name.local).eq_ignore_ascii_case("a") {
-                        if let Some(href) = el
-                            .attrs()
-                            .iter()
-                            .find(|a| (&*a.name.local).eq_ignore_ascii_case("href"))
-                            .map(|a| a.value.clone())
-                        {
-                            return Some(href);
-                        }
-                    }
+                if let Some(el) = node.element_data()
+                    && (*el.name.local).eq_ignore_ascii_case("a")
+                    && let Some(href) = el
+                        .attrs()
+                        .iter()
+                        .find(|a| (*a.name.local).eq_ignore_ascii_case("href"))
+                        .map(|a| a.value.clone())
+                {
+                    return Some(href);
                 }
                 id = node.parent?;
             }
@@ -899,10 +922,10 @@ impl BlitzMailView {
     }
 
     fn copy_selection(&mut self, _: &CopySelection, _window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = self.guard(|this| this.doc.get_selected_text()).flatten() {
-            if !text.is_empty() {
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
-            }
+        if let Some(text) = self.guard(|this| this.doc.get_selected_text()).flatten()
+            && !text.is_empty()
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
 
@@ -935,7 +958,10 @@ impl BlitzMailView {
     /// visible ones first). The drawing commands are recorded here, culled to
     /// each tile; only their rasterization moves off the UI thread.
     fn schedule_tiles(&mut self, cx: &mut Context<Self>) {
-        if self.guard(|this| this.schedule_tiles_unguarded(cx)).is_none() {
+        if self
+            .guard(|this| this.schedule_tiles_unguarded(cx))
+            .is_none()
+        {
             cx.notify();
         }
     }
@@ -965,7 +991,11 @@ impl BlitzMailView {
             return;
         }
         let generation = self.generation;
-        let stale = |ix: &u32| self.tiles.get(ix).is_none_or(|t| t.generation != generation);
+        let stale = |ix: &u32| {
+            self.tiles
+                .get(ix)
+                .is_none_or(|t| t.generation != generation)
+        };
         let mut todo: Vec<u32> = geom.tiles_for(visible, scale, 0).filter(stale).collect();
         if todo.is_empty() {
             todo = wanted.filter(stale).collect();
@@ -986,15 +1016,7 @@ impl BlitzMailView {
                 });
                 let mut scene = anyrender::recording::Scene::new();
                 // The document's viewport carries the scale; 1.0 is no extra zoom.
-                blitz_paint::paint_scene(
-                    &mut scene,
-                    &mut self.doc,
-                    1.0,
-                    geom.phys_w,
-                    h,
-                    0,
-                    0,
-                );
+                blitz_paint::paint_scene(&mut scene, &mut self.doc, 1.0, geom.phys_w, h, 0, 0);
                 (ix, h, scene)
             })
             .collect();
@@ -1205,16 +1227,18 @@ impl BlitzMailView {
         let mut height_changed = false;
         match self.sizing {
             BlitzSizing::FillViewport => {
-                if let Some(tile) = self.render_viewport_tile(phys_w, viewport_phys_h) {
-                    if let Some(old) = self.tiles.insert(0, tile) {
-                        self.retired_images.push(old.image);
-                    }
+                if let Some(tile) = self.render_viewport_tile(phys_w, viewport_phys_h)
+                    && let Some(old) = self.tiles.insert(0, tile)
+                {
+                    self.retired_images.push(old.image);
                 }
             }
             BlitzSizing::AutoHeight => {
                 let prev_h = self.content_height_logical;
                 let content_h_css = measure_content_height_css(&self.doc);
-                let content_h_logical = (content_h_css * zoom).ceil().clamp(40.0, MAX_CONTENT_HEIGHT);
+                let content_h_logical = (content_h_css * zoom)
+                    .ceil()
+                    .clamp(40.0, MAX_CONTENT_HEIGHT);
                 self.content_height_logical = content_h_logical;
                 height_changed = (content_h_logical - prev_h).abs() > 0.5;
                 self.geometry = Some(TileGeometry {
@@ -1448,9 +1472,12 @@ fn rasterize(
     // without reset(), each repaint stacks on top of the previous frame and crushes AA edges.
     renderer.reset();
     let mut buf = Vec::with_capacity(w as usize * h as usize * 4);
-    renderer.render_to_vec(|painter| scene.replay(painter, Default::default()), &mut buf);
+    renderer.render_to_vec(
+        |painter| scene.replay(painter, Default::default()),
+        &mut buf,
+    );
     // Composite premultiplied RGBA over opaque white and convert to BGRA in place.
-    for px in buf.chunks_exact_mut(4) {
+    for px in buf.as_chunks_mut::<4>().0 {
         let [r, g, b, a] = [px[0], px[1], px[2], px[3]];
         let inv_a = 255 - a;
         px[0] = b.saturating_add(inv_a);
@@ -1541,18 +1568,17 @@ fn force_html5_parsing(html: &str) -> std::borrow::Cow<'_, str> {
     }
 
     let mut rest = trimmed;
-    if rest.starts_with("<?xml") {
-        if let Some(end) = rest.find("?>") {
-            rest = rest[end + 2..].trim_start();
-        }
+    if rest.starts_with("<?xml")
+        && let Some(end) = rest.find("?>")
+    {
+        rest = rest[end + 2..].trim_start();
     }
     if rest
         .get(..9)
         .is_some_and(|p| p.eq_ignore_ascii_case("<!doctype"))
+        && let Some(end) = rest.find('>')
     {
-        if let Some(end) = rest.find('>') {
-            rest = rest[end + 1..].trim_start();
-        }
+        rest = rest[end + 1..].trim_start();
     }
 
     // Putting `<!DOCTYPE html>\n` on its own first line bypasses all three of
@@ -1689,9 +1715,7 @@ fn rescue_blitz_table_layout(doc: &mut HtmlDocument) -> bool {
                                 let cl = child.final_layout();
                                 content_bottom = content_bottom.max(
                                     cl.location.y
-                                        + cl.size
-                                            .height
-                                            .max(cl.scrollable_overflow_rect.bottom()),
+                                        + cl.size.height.max(cl.scrollable_overflow_rect.bottom()),
                                 );
                             }
                         }
@@ -1860,9 +1884,8 @@ fn spacer_cell_fix(doc: &HtmlDocument, node_id: NodeId) -> Option<(NodeId, f32, 
     let node = doc.get_node(node_id)?;
     let el = node.element_data()?;
     let empty = node.children.iter().all(|&c| {
-        doc.get_node(c).is_some_and(|c| {
-            !c.is_element() && c.text_content().trim().is_empty()
-        })
+        doc.get_node(c)
+            .is_some_and(|c| !c.is_element() && c.text_content().trim().is_empty())
     });
     if !empty {
         return None;
@@ -1910,7 +1933,9 @@ fn spacer_cell_fix(doc: &HtmlDocument, node_id: NodeId) -> Option<(NodeId, f32, 
 
 impl Render for BlitzMailView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let height_changed = self.guard(|this| this.ensure_rendered(window, cx)).unwrap_or(false);
+        let height_changed = self
+            .guard(|this| this.ensure_rendered(window, cx))
+            .unwrap_or(false);
         if self.failed {
             return self.render_failed(window, cx).into_any_element();
         }
@@ -1940,22 +1965,23 @@ impl Render for BlitzMailView {
             .bg(rgb(0xffffff));
 
         root = match sizing {
-            BlitzSizing::FillViewport => root.h_full().on_scroll(cx.listener(
-                |this, event: &ScrollEvent, _window, cx| {
-                    let delta = event.delta.pixel_delta(px(36.0));
-                    let zoom = f64::from(this.zoom.max(0.1));
-                    let dx = f64::from(f32::from(delta.x)) / zoom;
-                    let dy = f64::from(f32::from(delta.y)) / zoom;
-                    let _guard = this.rt.enter();
-                    match this.guard(|this| this.doc.scroll_viewport_by_has_changed(dx, dy)) {
-                        Some(false) => {}
-                        Some(true) | None => {
-                            this.dirty = true;
-                            cx.notify();
+            BlitzSizing::FillViewport => {
+                root.h_full()
+                    .on_scroll(cx.listener(|this, event: &ScrollEvent, _window, cx| {
+                        let delta = event.delta.pixel_delta(px(36.0));
+                        let zoom = f64::from(this.zoom.max(0.1));
+                        let dx = f64::from(f32::from(delta.x)) / zoom;
+                        let dy = f64::from(f32::from(delta.y)) / zoom;
+                        let _guard = this.rt.enter();
+                        match this.guard(|this| this.doc.scroll_viewport_by_has_changed(dx, dy)) {
+                            Some(false) => {}
+                            Some(true) | None => {
+                                this.dirty = true;
+                                cx.notify();
+                            }
                         }
-                    }
-                },
-            )),
+                    }))
+            }
             BlitzSizing::AutoHeight => root.h(px(self.content_height_logical)),
         };
 
@@ -2002,7 +2028,10 @@ impl Render for BlitzMailView {
                 // On a link: its menu. Elsewhere the click goes on (message menu…).
                 if let Some(href) = shown_link(this.hovered_href.as_deref()) {
                     cx.stop_propagation();
-                    cx.emit(BlitzViewEvent::LinkMenu { href, position: event.position });
+                    cx.emit(BlitzViewEvent::LinkMenu {
+                        href,
+                        position: event.position,
+                    });
                 }
             }),
         )
@@ -2030,10 +2059,9 @@ impl Render for BlitzMailView {
                     origin_cell.set(bounds.origin);
 
                     let prev = view.read(cx);
-                    let width_changed = (f32::from(prev.pane_size.width)
-                        - f32::from(bounds.size.width))
-                    .abs()
-                        > 0.5;
+                    let width_changed =
+                        (f32::from(prev.pane_size.width) - f32::from(bounds.size.width)).abs()
+                            > 0.5;
                     let height_changed = sizing == BlitzSizing::FillViewport
                         && (f32::from(prev.pane_size.height) - f32::from(bounds.size.height)).abs()
                             > 0.5;
@@ -2042,7 +2070,8 @@ impl Render for BlitzMailView {
                         BlitzSizing::FillViewport => !prev.tiles.is_empty(),
                         BlitzSizing::AutoHeight => prev.geometry.is_some(),
                     };
-                    let needs_update = width_changed || height_changed || scale_changed || !laid_out;
+                    let needs_update =
+                        width_changed || height_changed || scale_changed || !laid_out;
 
                     // AutoHeight: the rows on screen (the list clips its items).
                     if let Some(geom) = geometry.filter(|_| sizing == BlitzSizing::AutoHeight) {
@@ -2083,23 +2112,26 @@ impl Render for BlitzMailView {
         )
         .child(tile_stack)
         // A thread shows the link in its status bar; a standalone view here.
-        .when_some(hovered_href.filter(|_| sizing == BlitzSizing::FillViewport), |el, href| {
-            el.child(
-                div()
-                    .absolute()
-                    .left_2()
-                    .bottom_2()
-                    .max_w(rems(32.5))
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .bg(rgba(0x111827dd))
-                    .text_color(rgb(0xf9fafb))
-                    .text_xs()
-                    .truncate()
-                    .child(href),
-            )
-        })
+        .when_some(
+            hovered_href.filter(|_| sizing == BlitzSizing::FillViewport),
+            |el, href| {
+                el.child(
+                    div()
+                        .absolute()
+                        .left_2()
+                        .bottom_2()
+                        .max_w(rems(32.5))
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .bg(rgba(0x111827dd))
+                        .text_color(rgb(0xf9fafb))
+                        .text_xs()
+                        .truncate()
+                        .child(href),
+                )
+            },
+        )
         .into_any_element()
     }
 }
@@ -2142,7 +2174,13 @@ mod tests {
     #[::core::prelude::v1::test]
     fn a_panic_in_guarded_code_is_none_and_keeps_what_was_done() {
         let mut n = 0;
-        assert_eq!(guarded(&mut n, |n| { *n += 1; *n }), Some(1));
+        assert_eq!(
+            guarded(&mut n, |n| {
+                *n += 1;
+                *n
+            }),
+            Some(1)
+        );
         assert_eq!(
             guarded(&mut n, |n| {
                 *n += 1;
@@ -2162,7 +2200,11 @@ mod tests {
         assert_eq!(fit_factor(400.0, Some(380.0)), 1.0, "fits: as is");
         assert_eq!(fit_factor(300.0, Some(600.0)), 0.5);
         assert!((fit_factor(400.0, Some(500.0)) - 0.8).abs() < 1e-6);
-        assert_eq!(fit_factor(100.0, Some(1000.0)), MIN_FIT, "never smaller than MIN_FIT");
+        assert_eq!(
+            fit_factor(100.0, Some(1000.0)),
+            MIN_FIT,
+            "never smaller than MIN_FIT"
+        );
     }
 
     #[::core::prelude::v1::test]
@@ -2179,16 +2221,19 @@ mod tests {
             )
         };
         let overflow_at = |html: &str, zoom: f32| {
-            let mut doc = HtmlDocument::from_html(html, DocumentConfig {
-                viewport: Some(Viewport {
-                    window_size: (900, 600),
-                    hidpi_scale: 1.0,
-                    color_scheme: ColorScheme::Light,
-                    zoom,
-                }),
-                ua_stylesheets: email_ua_stylesheets(),
-                ..Default::default()
-            });
+            let mut doc = HtmlDocument::from_html(
+                html,
+                DocumentConfig {
+                    viewport: Some(Viewport {
+                        window_size: (900, 600),
+                        hidpi_scale: 1.0,
+                        color_scheme: ColorScheme::Light,
+                        zoom,
+                    }),
+                    ua_stylesheets: email_ua_stylesheets(),
+                    ..Default::default()
+                },
+            );
             doc.resolve_frame(Timestamp::from_duration(Duration::ZERO));
             measure_content_width_css(&doc) - 900.0 / zoom
         };
@@ -2222,14 +2267,20 @@ mod tests {
             color_scheme: ColorScheme::Light,
             zoom,
         };
-        let mut doc = HtmlDocument::from_html(&html, DocumentConfig {
-            viewport: Some(viewport(1.0)),
-            ua_stylesheets: email_ua_stylesheets(),
-            ..Default::default()
-        });
+        let mut doc = HtmlDocument::from_html(
+            &html,
+            DocumentConfig {
+                viewport: Some(viewport(1.0)),
+                ua_stylesheets: email_ua_stylesheets(),
+                ..Default::default()
+            },
+        );
         doc.resolve_frame(Timestamp::from_duration(Duration::ZERO));
         let wide = measure_content_width_css(&doc);
-        assert!((wide - 450.0).abs() < 1.0, "overflows the 300px pane: {wide}");
+        assert!(
+            (wide - 450.0).abs() < 1.0,
+            "overflows the 300px pane: {wide}"
+        );
 
         let fit = fit_factor(300.0, Some(wide));
         assert!((fit - 300.0 / 450.0).abs() < 0.01, "{fit}");
@@ -2249,16 +2300,19 @@ mod tests {
 <td id="sp" style="width:0.01%;padding-bottom:70%;mso-padding-bottom-alt:0;"> </td>
 <td id="hero" style="padding:0;vertical-align:top"><div style="padding:24px">Logo</div></td>
 </tr></table></div></body></html>"#;
-        let mut doc = HtmlDocument::from_html(html, DocumentConfig {
-            viewport: Some(Viewport {
-                window_size: (900, 600),
-                hidpi_scale: 1.0,
-                color_scheme: ColorScheme::Light,
-                zoom: 1.0,
-            }),
-            ua_stylesheets: email_ua_stylesheets(),
-            ..Default::default()
-        });
+        let mut doc = HtmlDocument::from_html(
+            html,
+            DocumentConfig {
+                viewport: Some(Viewport {
+                    window_size: (900, 600),
+                    hidpi_scale: 1.0,
+                    color_scheme: ColorScheme::Light,
+                    zoom: 1.0,
+                }),
+                ua_stylesheets: email_ua_stylesheets(),
+                ..Default::default()
+            },
+        );
         // As `ensure_rendered` does.
         let layout = |doc: &mut HtmlDocument| {
             doc.resolve_frame(Timestamp::from_duration(Duration::ZERO));
@@ -2279,7 +2333,11 @@ mod tests {
 
         layout(&mut doc);
         assert_eq!(size(&doc, "#sp").0, 0.0, "the spacer takes no width");
-        assert_eq!(size(&doc, "#hero"), (600.0, 420.0), "70% of the table's 600px");
+        assert_eq!(
+            size(&doc, "#hero"),
+            (600.0, 420.0),
+            "70% of the table's 600px"
+        );
         assert!(!rescue_blitz_table_layout(&mut doc), "settled");
 
         // Narrower: the height follows the new width.
@@ -2304,21 +2362,38 @@ mod tests {
         }
         let url = "https://x.test/hero.png";
         let cache = NetResourceCache::default();
-        cache.lock().unwrap().insert(url.into(), (url.into(), Bytes::from_static(b"png")));
+        cache
+            .lock()
+            .unwrap()
+            .insert(url.into(), (url.into(), Bytes::from_static(b"png")));
         let version = Arc::new(AtomicU64::new(0));
         let got = Arc::new(AtomicU64::new(0));
         let _rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = _rt.enter();
         let net = EmailNetProvider::new(true, version.clone(), cache);
-        net.fetch(0, Request::get(url.parse().unwrap()), Box::new(Got(got.clone())));
+        net.fetch(
+            0,
+            Request::get(url.parse().unwrap()),
+            Box::new(Got(got.clone())),
+        );
         assert_eq!(got.load(Ordering::Relaxed), 1, "served from the cache");
-        assert_eq!(version.load(Ordering::Relaxed), 1, "and a repaint asked for");
+        assert_eq!(
+            version.load(Ordering::Relaxed),
+            1,
+            "and a repaint asked for"
+        );
     }
 
     #[::core::prelude::v1::test]
     fn only_web_mail_and_phone_links_are_shown() {
-        assert_eq!(shown_link(Some(" https://x.org/a ")).as_deref(), Some("https://x.org/a"));
-        assert_eq!(shown_link(Some("MAILTO:a@b.c")).as_deref(), Some("MAILTO:a@b.c"));
+        assert_eq!(
+            shown_link(Some(" https://x.org/a ")).as_deref(),
+            Some("https://x.org/a")
+        );
+        assert_eq!(
+            shown_link(Some("MAILTO:a@b.c")).as_deref(),
+            Some("MAILTO:a@b.c")
+        );
         assert_eq!(shown_link(Some("tel:+1555")).as_deref(), Some("tel:+1555"));
         assert_eq!(shown_link(Some("#top")), None);
         assert_eq!(shown_link(Some("javascript:void(0)")), None);
@@ -2668,7 +2743,12 @@ severity = critical<br>
         let mut differing = 0;
         for (d, r) in direct.chunks_exact(4).zip(replayed.chunks_exact(4)) {
             let inv = 255 - d[3];
-            let want = [d[2].saturating_add(inv), d[1].saturating_add(inv), d[0].saturating_add(inv), 255];
+            let want = [
+                d[2].saturating_add(inv),
+                d[1].saturating_add(inv),
+                d[0].saturating_add(inv),
+                255,
+            ];
             if want != [r[0], r[1], r[2], r[3]] {
                 differing += 1;
             }
@@ -2711,7 +2791,11 @@ severity = critical<br>
             doc.get_node(id).unwrap().final_layout().location.x
         };
         assert!((x("#wrap") - 130.0).abs() < 2.0, "wrap x = {}", x("#wrap"));
-        assert!((x("#inner") - 20.0).abs() < 2.0, "inner x = {} (in its cell)", x("#inner"));
+        assert!(
+            (x("#inner") - 20.0).abs() < 2.0,
+            "inner x = {} (in its cell)",
+            x("#inner")
+        );
     }
 
     #[::core::prelude::v1::test]

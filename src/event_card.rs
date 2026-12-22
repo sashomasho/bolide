@@ -14,9 +14,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use jiff::ZonedDateTime;
 use jiff::civil::{DateTime, Time};
 use jiff::tz::{Offset, TimeZone};
-use jiff::ZonedDateTime;
 
 /// An event and the state of its card.
 pub struct EventEntry {
@@ -44,7 +44,11 @@ pub fn kind(e: &CalendarEvent) -> String {
     if is_cancelled(e) {
         return "Cancelled".into();
     }
-    let one = if e.occurrence { " (one occurrence)" } else { "" };
+    let one = if e.occurrence {
+        " (one occurrence)"
+    } else {
+        ""
+    };
     let tentative = if e.status.as_deref() == Some("tentative") {
         " (tentative)"
     } else {
@@ -124,7 +128,11 @@ fn week_day(dt: DateTime) -> String {
 pub fn span(start: &EventTime, end: Option<&EventTime>, tz: &TimeZone, tf: TimeFormat) -> String {
     let s = to_local(start, tz);
     let e = end.map(|e| to_local(e, tz));
-    let zone = s.zone.as_ref().map(|z| format!(" ({z})")).unwrap_or_default();
+    let zone = s
+        .zone
+        .as_ref()
+        .map(|z| format!(" ({z})"))
+        .unwrap_or_default();
     if s.all_day {
         let last = match &e {
             Some(e) if e.dt.date() != s.dt.date() => format!(" – {}", week_day(e.dt)),
@@ -136,7 +144,11 @@ pub fn span(start: &EventTime, end: Option<&EventTime>, tz: &TimeZone, tf: TimeF
     match e {
         None => from + &zone,
         Some(e) if e.dt.date() == s.dt.date() => format!("{from}–{}{zone}", time_of_day(e.dt, tf)),
-        Some(e) => format!("{from} – {}, {}{zone}", week_day(e.dt), time_of_day(e.dt, tf)),
+        Some(e) => format!(
+            "{from} – {}, {}{zone}",
+            week_day(e.dt),
+            time_of_day(e.dt, tf)
+        ),
     }
 }
 
@@ -148,7 +160,11 @@ pub fn zone_note(
     tz: &TimeZone,
     tf: TimeFormat,
 ) -> Option<String> {
-    let EventTime::Instant { at, zone: Some(zone) } = start else {
+    let EventTime::Instant {
+        at,
+        zone: Some(zone),
+    } = start
+    else {
         return None;
     };
     let local = at.to_zoned_datetime(tz.clone());
@@ -218,9 +234,23 @@ pub fn relative(start: &EventTime, end: Option<&EventTime>, now: &ZonedDateTime)
         (1, None) => format!("in 1 {one}"),
         (n, _) => format!("in {n} {many}"),
     };
-    let hours = || unit((mins / 60.0).round() as i64, "hour", "hours", "this hour", None);
+    let hours = || {
+        unit(
+            (mins / 60.0).round() as i64,
+            "hour",
+            "hours",
+            "this hour",
+            None,
+        )
+    };
     if mins < 60.0 {
-        return Some(unit(mins.round() as i64, "minute", "minutes", "this minute", None));
+        return Some(unit(
+            mins.round() as i64,
+            "minute",
+            "minutes",
+            "this minute",
+            None,
+        ));
     }
     if mins < 24.0 * 60.0 {
         return Some(hours());
@@ -370,7 +400,11 @@ fn copy_button(id: ElementId, text: String, tip: &'static str, cx: &App) -> Stat
             cx.stop_propagation();
             cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
         })
-        .child(lucide_icon("copy").size_3().text_color(theme.muted_foreground))
+        .child(
+            lucide_icon("copy")
+                .size_3()
+                .text_color(theme.muted_foreground),
+        )
 }
 
 /// A person's name (the address as tooltip), or the address.
@@ -381,12 +415,9 @@ fn person_name(p: &Person, id: ElementId) -> Stateful<Div> {
         .or_else(|| p.email.clone())
         .unwrap_or_else(|| "(unknown)".into());
     let tip = p.name.as_ref().and(p.email.clone());
-    div()
-        .id(id)
-        .child(shown)
-        .when_some(tip, |el, tip| {
-            el.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        })
+    div().id(id).child(shown).when_some(tip, |el, tip| {
+        el.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+    })
 }
 
 /// One "Label   value" row of the card.
@@ -425,7 +456,11 @@ pub fn render(
         .flatten();
     let people: Vec<&Person> = e.attendees.iter().filter(|a| !a.room).collect();
     let rooms: Vec<&Person> = e.attendees.iter().filter(|a| a.room).collect();
-    let accent = if cancelled { theme.danger } else { theme.primary };
+    let accent = if cancelled {
+        theme.danger
+    } else {
+        theme.primary
+    };
     let muted = theme.muted_foreground;
     let icon = if cancelled {
         "calendar-x"
@@ -484,10 +519,19 @@ pub fn render(
                         cx.stop_propagation();
                         cx.open_url(&url);
                     })
-                    .child(lucide_icon("video").size_3p5().text_color(theme.primary_foreground))
+                    .child(
+                        lucide_icon("video")
+                            .size_3p5()
+                            .text_color(theme.primary_foreground),
+                    )
                     .child("Join"),
             )
-            .child(copy_button(eid(key, "copy-join"), copied, "Copy meeting link", cx))
+            .child(copy_button(
+                eid(key, "copy-join"),
+                copied,
+                "Copy meeting link",
+                cx,
+            ))
         });
 
     let mut rows = div().flex().flex_col().gap_1().text_sm();
@@ -518,9 +562,11 @@ pub fn render(
                 .flex_row()
                 .flex_wrap()
                 .child(span(start, e.end.as_ref(), tz, tf))
-                .children(notes.into_iter().map(|n| {
-                    div().text_color(muted).child(format!("\u{a0}· {n}"))
-                })),
+                .children(
+                    notes
+                        .into_iter()
+                        .map(|n| div().text_color(muted).child(format!("\u{a0}· {n}"))),
+                ),
             cx,
         ));
     }
@@ -557,7 +603,11 @@ pub fn render(
             person_name(r, eid(key, format!("room-{n}")))
                 .when(n + 1 < rooms.len(), |el| el.child(",\u{a0}"))
         });
-        rows = rows.child(row(label, div().flex().flex_row().flex_wrap().children(names), cx));
+        rows = rows.child(row(
+            label,
+            div().flex().flex_row().flex_wrap().children(names),
+            cx,
+        ));
     }
     if let Some(o) = &e.organizer {
         rows = rows.child(row(
@@ -568,7 +618,11 @@ pub fn render(
                 .flex_wrap()
                 .child(person_name(o, eid(key, "organizer")))
                 .when_some(o.sent_by.clone(), |el, by| {
-                    el.child(div().text_color(muted).child(format!("\u{a0}(sent by {by})")))
+                    el.child(
+                        div()
+                            .text_color(muted)
+                            .child(format!("\u{a0}(sent by {by})")),
+                    )
                 }),
             cx,
         ));
@@ -723,7 +777,9 @@ mod tests {
     use jiff::{Timestamp, ZonedDateTime};
 
     fn utc(s: &str) -> ZonedDateTime {
-        s.parse::<Timestamp>().unwrap().to_zoned_datetime(TimeZone::UTC)
+        s.parse::<Timestamp>()
+            .unwrap()
+            .to_zoned_datetime(TimeZone::UTC)
     }
     fn at(s: &str) -> EventTime {
         EventTime::Instant {
@@ -750,11 +806,21 @@ mod tests {
             "Wed, 9 Dec 2026, 15:30 – Thu, 10 Dec 2026, 09:00"
         );
         assert_eq!(
-            span(&day("2026-12-24"), Some(&day("2026-12-26")), &tz, TimeFormat::H24),
+            span(
+                &day("2026-12-24"),
+                Some(&day("2026-12-26")),
+                &tz,
+                TimeFormat::H24
+            ),
             "Thu, 24 Dec 2026 – Sat, 26 Dec 2026 (all day)"
         );
         assert_eq!(
-            span(&day("2026-12-24"), Some(&day("2026-12-24")), &tz, TimeFormat::H24),
+            span(
+                &day("2026-12-24"),
+                Some(&day("2026-12-24")),
+                &tz,
+                TimeFormat::H24
+            ),
             "Thu, 24 Dec 2026 (all day)"
         );
         let floating = EventTime::Floating {
@@ -779,7 +845,13 @@ mod tests {
         };
         let start = ny("2026-12-09T13:30:00Z");
         assert_eq!(
-            zone_note(&start, Some(&ny("2026-12-09T14:00:00Z")), &tz, TimeFormat::H24).as_deref(),
+            zone_note(
+                &start,
+                Some(&ny("2026-12-09T14:00:00Z")),
+                &tz,
+                TimeFormat::H24
+            )
+            .as_deref(),
             Some("08:30–09:00 New York")
         );
         // Another day there.
@@ -803,8 +875,14 @@ mod tests {
     fn relative_times() {
         let now = utc("2026-12-09T10:00:00Z");
         let rel = |s: EventTime, e: Option<EventTime>| relative(&s, e.as_ref(), &now).unwrap();
-        assert_eq!(rel(at("2026-12-09T09:00:00Z"), Some(at("2026-12-09T09:30:00Z"))), "past");
-        assert_eq!(rel(at("2026-12-09T09:00:00Z"), Some(at("2026-12-09T11:00:00Z"))), "now");
+        assert_eq!(
+            rel(at("2026-12-09T09:00:00Z"), Some(at("2026-12-09T09:30:00Z"))),
+            "past"
+        );
+        assert_eq!(
+            rel(at("2026-12-09T09:00:00Z"), Some(at("2026-12-09T11:00:00Z"))),
+            "now"
+        );
         assert_eq!(rel(at("2026-12-09T10:20:00Z"), None), "in 20 minutes");
         assert_eq!(rel(at("2026-12-09T13:00:00Z"), None), "in 3 hours");
         assert_eq!(rel(at("2026-12-10T08:00:00Z"), None), "in 22 hours");
@@ -833,7 +911,12 @@ mod tests {
             room: false,
             sent_by: None,
         };
-        let people = [p(Some("accepted")), p(Some("accepted")), p(Some("declined")), p(None)];
+        let people = [
+            p(Some("accepted")),
+            p(Some("accepted")),
+            p(Some("declined")),
+            p(None),
+        ];
         let refs: Vec<&Person> = people.iter().collect();
         assert_eq!(responses(&refs), "· 2 accepted, 1 declined");
         assert_eq!(responses(&[]), "");
@@ -864,7 +947,10 @@ mod tests {
             ]
         );
         assert_eq!(link_pieces("call +1 23", true), [Piece::Text("call +1 23")]);
-        assert_eq!(link_pieces("xhttps://no", false), [Piece::Text("xhttps://no")]);
+        assert_eq!(
+            link_pieces("xhttps://no", false),
+            [Piece::Text("xhttps://no")]
+        );
     }
 
     #[test]
@@ -873,9 +959,15 @@ mod tests {
             link_pieces("Зала 5 – https://x.org/ä, тел. +359 2 123 4567 ☎", true),
             [
                 Piece::Text("Зала 5 – "),
-                Piece::Link { url: "https://x.org/ä".into(), shown: "https://x.org/ä" },
+                Piece::Link {
+                    url: "https://x.org/ä".into(),
+                    shown: "https://x.org/ä"
+                },
                 Piece::Text(", тел. "),
-                Piece::Link { url: "tel:+35921234567".into(), shown: "+359 2 123 4567" },
+                Piece::Link {
+                    url: "tel:+35921234567".into(),
+                    shown: "+359 2 123 4567"
+                },
                 Piece::Text(" ☎"),
             ]
         );

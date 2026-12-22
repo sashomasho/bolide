@@ -672,10 +672,10 @@ pub fn parse_config_str(src: &str, path: PathBuf) -> AppConfig {
 }
 
 pub(crate) fn expand_tilde_path(raw: &str) -> PathBuf {
-    if let Some(rest) = raw.strip_prefix("~/") {
-        if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
-            return PathBuf::from(home).join(rest);
-        }
+    if let Some(rest) = raw.strip_prefix("~/")
+        && let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty())
+    {
+        return PathBuf::from(home).join(rest);
     }
     PathBuf::from(raw)
 }
@@ -767,9 +767,7 @@ fn parse_compose(val: &toml::Value, cfg: &mut AppConfig) {
                     .errors
                     .push("`[compose] editor` must be a command string".to_string()),
             },
-            other => cfg
-                .errors
-                .push(format!("Unknown key `[compose] {other}`")),
+            other => cfg.errors.push(format!("Unknown key `[compose] {other}`")),
         }
     }
 
@@ -815,7 +813,8 @@ fn parse_addr_map(
 
 fn parse_crypto(val: &toml::Value, cfg: &mut AppConfig) {
     let Some(t) = val.as_table() else {
-        cfg.errors.push("`[crypto]` must be a TOML table".to_string());
+        cfg.errors
+            .push("`[crypto]` must be a TOML table".to_string());
         return;
     };
     for (key, v) in t {
@@ -845,9 +844,7 @@ fn parse_database(val: &toml::Value, cfg: &mut AppConfig) {
                     "`[database] poll-seconds` must be 0 (off) or between 5 and 3600".to_string(),
                 ),
             },
-            other => cfg
-                .errors
-                .push(format!("Unknown key `[database] {other}`")),
+            other => cfg.errors.push(format!("Unknown key `[database] {other}`")),
         }
     }
 }
@@ -881,8 +878,7 @@ fn parse_searches(val: &toml::Value, cfg: &mut AppConfig) {
     };
     for (ix, item) in arr.iter().enumerate() {
         let Some(t) = item.as_table() else {
-            cfg.errors
-                .push(format!("`searches[{ix}]` must be a table"));
+            cfg.errors.push(format!("`searches[{ix}]` must be a table"));
             continue;
         };
         let query = t
@@ -1258,7 +1254,10 @@ fn parse_tag_colors(val: &toml::Value, cfg: &mut AppConfig) {
 fn warn_status_tags_without_icons(cfg: &mut AppConfig) {
     let mut missing: Vec<String> = Vec::new();
     for tag in cfg.status_icons.iter().flatten() {
-        if !cfg.tag_icons.contains_key(tag) && icons::default_tag_icon(tag).is_none() && !missing.contains(tag) {
+        if !cfg.tag_icons.contains_key(tag)
+            && icons::default_tag_icon(tag).is_none()
+            && !missing.contains(tag)
+        {
             missing.push(tag.clone());
         }
     }
@@ -1296,8 +1295,7 @@ fn parse_tag_icons(val: &toml::Value, cfg: &mut AppConfig) {
 
 fn parse_keys(val: &toml::Value, cfg: &mut AppConfig) {
     let Some(scopes) = val.as_table() else {
-        cfg.errors
-            .push("`[keys]` must be a TOML table".to_string());
+        cfg.errors.push("`[keys]` must be a TOML table".to_string());
         return;
     };
 
@@ -1481,10 +1479,7 @@ fn apply_reorder_searches(
     let mut ordered_tables: Vec<toml_edit::Table> = Vec::with_capacity(existing.len());
     for target in ordered_names {
         let Some(pos) = existing.iter().position(|t| {
-            t.get("name")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                == Some(target.as_str())
+            t.get("name").and_then(|v| v.as_str()).map(str::trim) == Some(target.as_str())
         }) else {
             return Err(anyhow!("No saved search named `{target}`"));
         };
@@ -1517,11 +1512,11 @@ fn edit_config_file(
         .parse()
         .with_context(|| format!("failed to parse {} for editing", path.display()))?;
     edit(&mut doc)?;
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("failed to create {}", parent.display()))?;
-        }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create {}", parent.display()))?;
     }
     std::fs::write(path, doc.to_string())
         .with_context(|| format!("failed to write {}", path.display()))?;
@@ -1539,9 +1534,9 @@ fn ensure_searches_array<'a>(
         }
         doc["searches"] = toml_edit::Item::ArrayOfTables(arr);
     }
-    doc["searches"]
-        .as_array_of_tables_mut()
-        .ok_or_else(|| anyhow!("`searches` in config.toml is not an array of `[[searches]]` tables"))
+    doc["searches"].as_array_of_tables_mut().ok_or_else(|| {
+        anyhow!("`searches` in config.toml is not an array of `[[searches]]` tables")
+    })
 }
 
 fn saved_search_to_table(s: &SavedSearch) -> toml_edit::Table {
@@ -1572,14 +1567,16 @@ fn apply_upsert_search(
         .iter()
         .position(|t| t.get("name").and_then(|v| v.as_str()) == Some(target_name));
 
-    if let Some(old) = old_name {
-        if entry.name != old
-            && arr
-                .iter()
-                .any(|t| t.get("name").and_then(|v| v.as_str()) == Some(entry.name.as_str()))
-        {
-            return Err(anyhow!("A saved search named `{}` already exists", entry.name));
-        }
+    if let Some(old) = old_name
+        && entry.name != old
+        && arr
+            .iter()
+            .any(|t| t.get("name").and_then(|v| v.as_str()) == Some(entry.name.as_str()))
+    {
+        return Err(anyhow!(
+            "A saved search named `{}` already exists",
+            entry.name
+        ));
     }
 
     match existing_ix.and_then(|i| arr.get_mut(i)) {
@@ -1741,7 +1738,10 @@ mod tests {
         assert!(cfg.is_tag_hidden("inbox"));
         assert!(cfg.is_tag_hidden("unread"));
         assert!(!cfg.is_tag_hidden("flagged"));
-        assert_eq!(cfg.tag_colors.get("attachment"), Some(&TagColor::Hue(140.0)));
+        assert_eq!(
+            cfg.tag_colors.get("attachment"),
+            Some(&TagColor::Hue(140.0))
+        );
         assert_eq!(
             cfg.tag_colors.get("urgent"),
             Some(&TagColor::Exact {
@@ -1858,12 +1858,8 @@ key = "g i"
         assert_eq!(reparsed.searches[1], added);
 
         // Reordering preserves comments and table contents.
-        apply_reorder_searches(
-            &mut doc,
-            &["Alerts".to_string(), "Inbox".to_string()],
-            &[],
-        )
-        .unwrap();
+        apply_reorder_searches(&mut doc, &["Alerts".to_string(), "Inbox".to_string()], &[])
+            .unwrap();
         let reordered_str = doc.to_string();
         assert!(reordered_str.contains("# top comment"));
         let reparsed2 = parse_config_str(&reordered_str, PathBuf::from("reordered.toml"));
@@ -1912,18 +1908,32 @@ query = "tag:flagged"
         apply_set_display_u32(&mut doc, "authors-width", 360).unwrap();
         apply_set_display_u32(&mut doc, "date-width", 110).unwrap();
         let with_widths = parse_config_str(&doc.to_string(), PathBuf::from("widths.toml"));
-        assert!(with_widths.errors.is_empty(), "errors: {:?}", with_widths.errors);
+        assert!(
+            with_widths.errors.is_empty(),
+            "errors: {:?}",
+            with_widths.errors
+        );
         assert_eq!(with_widths.authors_width_px, 360);
         assert_eq!(with_widths.date_width_px, 110);
     }
 
     #[::core::prelude::v1::test]
     fn theme_names_round_trip() {
-        for name in ["auto", "light", "dark"].into_iter().chain(crate::themes::names()) {
-            assert_eq!(ThemePref::from_name(name, &[]).as_ref().map(ThemePref::name), Some(name));
+        for name in ["auto", "light", "dark"]
+            .into_iter()
+            .chain(crate::themes::names())
+        {
+            assert_eq!(
+                ThemePref::from_name(name, &[])
+                    .as_ref()
+                    .map(ThemePref::name),
+                Some(name)
+            );
         }
         assert_eq!(
-            ThemePref::from_name("Catppuccin", &[]).as_ref().map(ThemePref::name),
+            ThemePref::from_name("Catppuccin", &[])
+                .as_ref()
+                .map(ThemePref::name),
             Some("catppuccin-mocha")
         );
         assert_eq!(ThemePref::from_name("solarized", &[]), None);
@@ -1937,12 +1947,18 @@ query = "tag:flagged"
         );
         assert!(cfg.errors.is_empty(), "{:?}", cfg.errors);
         match &cfg.theme {
-            ThemePref::Named(p) => assert_eq!((p.name.as_ref(), p.dark, p.accent), ("mine", false, 0x8839ef)),
+            ThemePref::Named(p) => assert_eq!(
+                (p.name.as_ref(), p.dark, p.accent),
+                ("mine", false, 0x8839ef)
+            ),
             other => panic!("{other:?}"),
         }
         assert_eq!(cfg.user_themes.len(), 1);
 
-        let bad = parse_config_str("[display]\ntheme = \"nope\"\n[themes.mine]\nbase = \"dark\"\n", PathBuf::from("t.toml"));
+        let bad = parse_config_str(
+            "[display]\ntheme = \"nope\"\n[themes.mine]\nbase = \"dark\"\n",
+            PathBuf::from("t.toml"),
+        );
         assert_eq!(bad.theme, ThemePref::Auto);
     }
 
@@ -1980,7 +1996,11 @@ query = "tag:flagged"
         );
         // inbox and flagged are built in, later is set; todo is reported once.
         assert_eq!(cfg.errors.len(), 1, "errors: {:?}", cfg.errors);
-        assert!(cfg.errors[0].contains("tag `todo` has no icon"), "{}", cfg.errors[0]);
+        assert!(
+            cfg.errors[0].contains("tag `todo` has no icon"),
+            "{}",
+            cfg.errors[0]
+        );
         assert_eq!(cfg.tag_icon("flagged"), "star");
     }
 
@@ -1999,11 +2019,19 @@ query = "tag:flagged"
         );
         assert!(cfg.errors.is_empty(), "errors: {:?}", cfg.errors);
         // A status slot shows them already.
-        assert!(cfg.is_tag_hidden("flagged") && cfg.is_tag_hidden("replied") && cfg.is_tag_hidden("inbox"));
+        assert!(
+            cfg.is_tag_hidden("flagged")
+                && cfg.is_tag_hidden("replied")
+                && cfg.is_tag_hidden("inbox")
+        );
         // No slot: an icon in the pill strip, or the pill.
         assert!(!cfg.is_tag_hidden("work"));
         assert_eq!(cfg.pill_icon("work"), Some("briefcase"));
-        assert_eq!(cfg.pill_icon("attachment"), None, "built-in icons don't replace pills");
+        assert_eq!(
+            cfg.pill_icon("attachment"),
+            None,
+            "built-in icons don't replace pills"
+        );
         assert_eq!(cfg.pill_icon("other"), None);
     }
 
@@ -2058,7 +2086,11 @@ query = "tag:flagged"
         );
         // Only the tag with no icon anywhere.
         assert_eq!(cfg.errors.len(), 1, "errors: {:?}", cfg.errors);
-        assert!(cfg.errors[0].contains("`unknown-tag` has no icon"), "{}", cfg.errors[0]);
+        assert!(
+            cfg.errors[0].contains("`unknown-tag` has no icon"),
+            "{}",
+            cfg.errors[0]
+        );
         assert!(!cfg.is_tag_hidden("inbox"));
         assert!(!cfg.is_tag_hidden("unread"));
         assert_eq!(cfg.icon_colors, IconColors::None);
@@ -2118,26 +2150,35 @@ query = "tag:flagged"
         assert!(cfg.compose.signature_on);
         assert_eq!(cfg.compose.editor.as_deref(), Some("kitty -- nvim %f"));
         assert_eq!(
-            cfg.compose.sent_folders.get("me@gmail.com").map(String::as_str),
+            cfg.compose
+                .sent_folders
+                .get("me@gmail.com")
+                .map(String::as_str),
             Some("")
         );
         assert_eq!(
-            cfg.compose.sent_folders.get("me@work.com").map(String::as_str),
+            cfg.compose
+                .sent_folders
+                .get("me@work.com")
+                .map(String::as_str),
             Some("work/Sent Items")
         );
         assert_eq!(
-            cfg.compose.drafts_folders.get("me@work.com").map(String::as_str),
+            cfg.compose
+                .drafts_folders
+                .get("me@work.com")
+                .map(String::as_str),
             Some("work/Drafts")
         );
         assert_eq!(
-            cfg.compose.signatures.get("me@work.com").map(String::as_str),
+            cfg.compose
+                .signatures
+                .get("me@work.com")
+                .map(String::as_str),
             Some("Alex\nWork")
         );
         assert_eq!(
-            cfg.keys
-                .get("compose")
-                .and_then(|m| m.get("send"))
-                .cloned(),
+            cfg.keys.get("compose").and_then(|m| m.get("send")).cloned(),
             Some(vec!["C-Enter".to_string()])
         );
     }

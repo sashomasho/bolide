@@ -2,8 +2,8 @@
 //! "auto": a few semantic colours per scheme (from its published palette),
 //! spread over the UI kit's theme colours by `apply`.
 
+use gpui_kit::Hsla;
 use gpui_kit::component::Theme;
-use gpui_kit::{Hsla, Rgba};
 use std::borrow::Cow;
 use std::sync::Arc;
 
@@ -106,24 +106,68 @@ const fn catppuccin(name: &'static str, dark: bool, c: &Catppuccin) -> Palette {
 }
 
 const MOCHA: Catppuccin = Catppuccin {
-    base: 0x1e1e2e, mantle: 0x181825, crust: 0x11111b, surface0: 0x313244, surface1: 0x45475a,
-    surface2: 0x585b70, overlay2: 0x9399b2, text: 0xcdd6f4,
-    blue: 0x89b4fa, mauve: 0xcba6f7, sapphire: 0x74c7ec, peach: 0xfab387, red: 0xf38ba8, green: 0xa6e3a1,
+    base: 0x1e1e2e,
+    mantle: 0x181825,
+    crust: 0x11111b,
+    surface0: 0x313244,
+    surface1: 0x45475a,
+    surface2: 0x585b70,
+    overlay2: 0x9399b2,
+    text: 0xcdd6f4,
+    blue: 0x89b4fa,
+    mauve: 0xcba6f7,
+    sapphire: 0x74c7ec,
+    peach: 0xfab387,
+    red: 0xf38ba8,
+    green: 0xa6e3a1,
 };
 const MACCHIATO: Catppuccin = Catppuccin {
-    base: 0x24273a, mantle: 0x1e2030, crust: 0x181926, surface0: 0x363a4f, surface1: 0x494d64,
-    surface2: 0x5b6078, overlay2: 0x939ab7, text: 0xcad3f5,
-    blue: 0x8aadf4, mauve: 0xc6a0f6, sapphire: 0x7dc4e4, peach: 0xf5a97f, red: 0xed8796, green: 0xa6da95,
+    base: 0x24273a,
+    mantle: 0x1e2030,
+    crust: 0x181926,
+    surface0: 0x363a4f,
+    surface1: 0x494d64,
+    surface2: 0x5b6078,
+    overlay2: 0x939ab7,
+    text: 0xcad3f5,
+    blue: 0x8aadf4,
+    mauve: 0xc6a0f6,
+    sapphire: 0x7dc4e4,
+    peach: 0xf5a97f,
+    red: 0xed8796,
+    green: 0xa6da95,
 };
 const FRAPPE: Catppuccin = Catppuccin {
-    base: 0x303446, mantle: 0x292c3c, crust: 0x232634, surface0: 0x414559, surface1: 0x51576d,
-    surface2: 0x626880, overlay2: 0x949cbb, text: 0xc6d0f5,
-    blue: 0x8caaee, mauve: 0xca9ee6, sapphire: 0x85c1dc, peach: 0xef9f76, red: 0xe78284, green: 0xa6d189,
+    base: 0x303446,
+    mantle: 0x292c3c,
+    crust: 0x232634,
+    surface0: 0x414559,
+    surface1: 0x51576d,
+    surface2: 0x626880,
+    overlay2: 0x949cbb,
+    text: 0xc6d0f5,
+    blue: 0x8caaee,
+    mauve: 0xca9ee6,
+    sapphire: 0x85c1dc,
+    peach: 0xef9f76,
+    red: 0xe78284,
+    green: 0xa6d189,
 };
 const LATTE: Catppuccin = Catppuccin {
-    base: 0xeff1f5, mantle: 0xe6e9ef, crust: 0xdce0e8, surface0: 0xccd0da, surface1: 0xbcc0cc,
-    surface2: 0xacb0be, overlay2: 0x7c7f93, text: 0x4c4f69,
-    blue: 0x1e66f5, mauve: 0x8839ef, sapphire: 0x209fb5, peach: 0xfe640b, red: 0xd20f39, green: 0x40a02b,
+    base: 0xeff1f5,
+    mantle: 0xe6e9ef,
+    crust: 0xdce0e8,
+    surface0: 0xccd0da,
+    surface1: 0xbcc0cc,
+    surface2: 0xacb0be,
+    overlay2: 0x7c7f93,
+    text: 0x4c4f69,
+    blue: 0x1e66f5,
+    mauve: 0x8839ef,
+    sapphire: 0x209fb5,
+    peach: 0xfe640b,
+    red: 0xd20f39,
+    green: 0x40a02b,
 };
 
 /// Tokyo Night (folke/tokyonight.nvim), from its named colours.
@@ -166,18 +210,43 @@ const fn tokyonight(name: &'static str, dark: bool, c: &TokyoNight) -> Palette {
 }
 
 const NIGHT: TokyoNight = TokyoNight {
-    bg: 0x1a1b26, bg_dark: 0x16161e, border: 0x292e42, visual: 0x283457,
-    popup: 0x24283b, popup_border: 0x3b4261, fg: 0xc0caf5, dark5: 0x737aa2,
-    blue: 0x7aa2f7, cyan: 0x7dcfff, orange: 0xff9e64, red: 0xf7768e, green: 0x9ece6a,
+    bg: 0x1a1b26,
+    bg_dark: 0x16161e,
+    border: 0x292e42,
+    visual: 0x283457,
+    popup: 0x24283b,
+    popup_border: 0x3b4261,
+    fg: 0xc0caf5,
+    dark5: 0x737aa2,
+    blue: 0x7aa2f7,
+    cyan: 0x7dcfff,
+    orange: 0xff9e64,
+    red: 0xf7768e,
+    green: 0x9ece6a,
 };
 const STORM: TokyoNight = TokyoNight {
-    bg: 0x24283b, bg_dark: 0x1f2335, border: 0x2f344d, visual: 0x2e3c64,
-    popup: 0x2f3549, popup_border: 0x414868, ..NIGHT
+    bg: 0x24283b,
+    bg_dark: 0x1f2335,
+    border: 0x2f344d,
+    visual: 0x2e3c64,
+    popup: 0x2f3549,
+    popup_border: 0x414868,
+    ..NIGHT
 };
 const DAY: TokyoNight = TokyoNight {
-    bg: 0xe1e2e7, bg_dark: 0xd0d5e3, border: 0xc4c8da, visual: 0xb7c1e3,
-    popup: 0xeceef3, popup_border: 0xa8aecb, fg: 0x3760bf, dark5: 0x68709a,
-    blue: 0x2e7de9, cyan: 0x007197, orange: 0xb15c00, red: 0xf52a65, green: 0x587539,
+    bg: 0xe1e2e7,
+    bg_dark: 0xd0d5e3,
+    border: 0xc4c8da,
+    visual: 0xb7c1e3,
+    popup: 0xeceef3,
+    popup_border: 0xa8aecb,
+    fg: 0x3760bf,
+    dark5: 0x68709a,
+    blue: 0x2e7de9,
+    cyan: 0x007197,
+    orange: 0xb15c00,
+    red: 0xf52a65,
+    green: 0x587539,
 };
 
 /// `pct`% of `a` over `b`, like CSS `color-mix(in srgb, a pct%, b)`.
@@ -191,7 +260,7 @@ pub const fn mix(a: u32, pct: u32, b: u32) -> u32 {
 }
 
 fn hsla(rgb: u32) -> Hsla {
-    Rgba::from(gpui_kit::rgb(rgb)).into()
+    gpui_kit::rgb(rgb).into()
 }
 
 fn hsla_alpha(rgb: u32, alpha: u8) -> Hsla {
@@ -282,10 +351,34 @@ pub fn apply(theme: &mut Theme, p: &Palette) {
     // Status colours, with the text on them.
     let on = if p.dark { p.bg } else { 0xffffff };
     for (base, hover, active, fg, color) in [
-        (&mut c.danger, &mut c.danger_hover, &mut c.danger_active, &mut c.danger_foreground, p.red),
-        (&mut c.warning, &mut c.warning_hover, &mut c.warning_active, &mut c.warning_foreground, p.orange),
-        (&mut c.success, &mut c.success_hover, &mut c.success_active, &mut c.success_foreground, p.green),
-        (&mut c.info, &mut c.info_hover, &mut c.info_active, &mut c.info_foreground, p.cyan),
+        (
+            &mut c.danger,
+            &mut c.danger_hover,
+            &mut c.danger_active,
+            &mut c.danger_foreground,
+            p.red,
+        ),
+        (
+            &mut c.warning,
+            &mut c.warning_hover,
+            &mut c.warning_active,
+            &mut c.warning_foreground,
+            p.orange,
+        ),
+        (
+            &mut c.success,
+            &mut c.success_hover,
+            &mut c.success_active,
+            &mut c.success_foreground,
+            p.green,
+        ),
+        (
+            &mut c.info,
+            &mut c.info_hover,
+            &mut c.info_active,
+            &mut c.info_foreground,
+            p.cyan,
+        ),
     ] {
         *base = hsla(color);
         *hover = hsla(mix(p.fg, 15, color));
@@ -301,8 +394,21 @@ pub fn apply(theme: &mut Theme, p: &Palette) {
 /// The colours a `[themes.<name>]` table may set. `bg`, `fg` and `accent`
 /// are needed (or a base); the others are derived when left out.
 const USER_KEYS: &[&str] = &[
-    "bg", "fg", "accent", "muted", "border", "selection", "on-accent", "bar-bg",
-    "overlay-bg", "overlay-border", "link", "red", "orange", "green", "cyan",
+    "bg",
+    "fg",
+    "accent",
+    "muted",
+    "border",
+    "selection",
+    "on-accent",
+    "bar-bg",
+    "overlay-bg",
+    "overlay-border",
+    "link",
+    "red",
+    "orange",
+    "green",
+    "cyan",
 ];
 
 /// Whether text on `rgb` reads better dark (a light background).
@@ -333,7 +439,9 @@ pub fn parse_user_themes(
         let name = raw_name.trim().to_lowercase();
         let at = format!("`[themes.{raw_name}]`");
         if matches!(name.as_str(), "auto" | "light" | "dark") || find(&name).is_some() {
-            errors.push(format!("{at}: \"{name}\" is a built-in theme; pick another name"));
+            errors.push(format!(
+                "{at}: \"{name}\" is a built-in theme; pick another name"
+            ));
             continue;
         }
         if name.is_empty() || out.iter().any(|p| p.name == name) {
@@ -370,7 +478,11 @@ fn base16_scheme(
             return Err(());
         };
         let path = crate::config::expand_tilde_path(raw.trim());
-        let path = if path.is_relative() { dir.join(path) } else { path };
+        let path = if path.is_relative() {
+            dir.join(path)
+        } else {
+            path
+        };
         let read = std::fs::read_to_string(&path)
             .map_err(|e| e.to_string())
             .and_then(|src| crate::base16::parse_scheme(&src));
@@ -419,7 +531,9 @@ fn parse_user_theme(
     let scheme = base16_scheme(at, t, dir, errors).ok()?;
     let base: Option<Palette> = match (t.get("base"), &scheme) {
         (Some(_), Some(_)) => {
-            errors.push(format!("{at}: base and a base16 scheme don't go together; pick one"));
+            errors.push(format!(
+                "{at}: base and a base16 scheme don't go together; pick one"
+            ));
             return None;
         }
         (Some(v), None) => match v.as_str().and_then(find) {
@@ -469,12 +583,20 @@ fn parse_user_theme(
         pick("fg", base.map(|b| b.fg)),
         pick("accent", base.map(|b| b.accent)),
     ) else {
-        errors.push(format!("{at} needs bg, fg and accent (or a base theme or base16 scheme)"));
+        errors.push(format!(
+            "{at} needs bg, fg and accent (or a base theme or base16 scheme)"
+        ));
         return None;
     };
-    let dark = dark.unwrap_or_else(|| base.map_or(!is_light(bg), |b| {
-        if set.contains_key("bg") { !is_light(bg) } else { b.dark }
-    }));
+    let dark = dark.unwrap_or_else(|| {
+        base.map_or(!is_light(bg), |b| {
+            if set.contains_key("bg") {
+                !is_light(bg)
+            } else {
+                b.dark
+            }
+        })
+    });
     // A base's own shades fit only while the colours they are made of are
     // kept: surfaces from bg and fg, the selection and text on the accent
     // from bg and the accent. A base16 scheme's selection is a surface
@@ -483,7 +605,10 @@ fn parse_user_theme(
     let accents = base.filter(|b| b.bg == bg && b.accent == accent);
     let selection = if scheme.is_some() { surfaces } else { accents };
     let color = |key: &str, kept: Option<&Palette>, of_base: fn(&Palette) -> u32, derived: u32| {
-        set.get(key).copied().or(kept.map(of_base)).unwrap_or(derived)
+        set.get(key)
+            .copied()
+            .or(kept.map(of_base))
+            .unwrap_or(derived)
     };
     // Status colours don't depend on bg, fg or accent: a base's are kept.
     let status = |key: &str, of_base: fn(&Palette) -> u32, light: u32, dark_c: u32| {
@@ -500,19 +625,42 @@ fn parse_user_theme(
         accent,
         muted: color("muted", surfaces, |b| b.muted, mix(fg, 55, bg)),
         border: color("border", surfaces, |b| b.border, mix(fg, 15, bg)),
-        sel_bg: color("selection", selection, |b| b.sel_bg, mix(accent, if dark { 20 } else { 16 }, bg)),
+        sel_bg: color(
+            "selection",
+            selection,
+            |b| b.sel_bg,
+            mix(accent, if dark { 20 } else { 16 }, bg),
+        ),
         on_accent: color("on-accent", accents, |b| b.on_accent, on_color(accent, bg)),
-        bar_bg: color("bar-bg", surfaces, |b| b.bar_bg, mix(0x000000, if dark { 15 } else { 5 }, bg)),
+        bar_bg: color(
+            "bar-bg",
+            surfaces,
+            |b| b.bar_bg,
+            mix(0x000000, if dark { 15 } else { 5 }, bg),
+        ),
         overlay_bg: color(
             "overlay-bg",
             surfaces,
             |b| b.overlay_bg,
-            if dark { mix(fg, 8, bg) } else { mix(0xffffff, 50, bg) },
+            if dark {
+                mix(fg, 8, bg)
+            } else {
+                mix(0xffffff, 50, bg)
+            },
         ),
-        overlay_border: color("overlay-border", surfaces, |b| b.overlay_border, mix(fg, 25, bg)),
+        overlay_border: color(
+            "overlay-border",
+            surfaces,
+            |b| b.overlay_border,
+            mix(fg, 25, bg),
+        ),
         // A base's link colour stays (Catppuccin's blue beside a mauve
         // accent); without a base, links take the accent.
-        link: set.get("link").copied().or(base.map(|b| b.link)).unwrap_or(accent),
+        link: set
+            .get("link")
+            .copied()
+            .or(base.map(|b| b.link))
+            .unwrap_or(accent),
         red: status("red", |b| b.red, 0xd20f39, 0xf7768e),
         orange: status("orange", |b| b.orange, 0xb15c00, 0xff9e64),
         green: status("green", |b| b.green, 0x40a02b, 0x9ece6a),
@@ -522,7 +670,11 @@ fn parse_user_theme(
 
 /// Text on `color`: near-black (a shade of `bg`) on a light colour, else white.
 pub(crate) fn on_color(color: u32, bg: u32) -> u32 {
-    if is_light(color) { mix(0x000000, 70, bg) } else { 0xffffff }
+    if is_light(color) {
+        mix(0x000000, 70, bg)
+    } else {
+        0xffffff
+    }
 }
 
 /// How a theme is listed in the status bar's menu: "Catppuccin Mocha".
@@ -535,7 +687,8 @@ pub fn label(name: &str) -> String {
             "frappe" => "Frappé".to_string(),
             w => {
                 let mut c = w.chars();
-                c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
+                c.next()
+                    .map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
             }
         })
         .collect::<Vec<_>>()
@@ -545,7 +698,10 @@ pub fn label(name: &str) -> String {
 /// The status bar's theme menu: the system's light or dark, light, dark, the
 /// built-in schemes, then the user's own, with a check by the one in use. Choosing one switches to it
 /// and saves it (`SetTheme`).
-pub fn menu(position: gpui_kit::Point<gpui_kit::Pixels>, cx: &gpui_kit::App) -> crate::menu::MenuRequest {
+pub fn menu(
+    position: gpui_kit::Point<gpui_kit::Pixels>,
+    cx: &gpui_kit::App,
+) -> crate::menu::MenuRequest {
     use crate::menu::{MenuItem, MenuRun};
     let cfg = crate::config::AppConfig::global(cx);
     let current = cfg.theme.name();
@@ -557,7 +713,8 @@ pub fn menu(position: gpui_kit::Point<gpui_kit::Pixels>, cx: &gpui_kit::App) -> 
             shortcut: None,
             enabled: true,
             run: MenuRun::new(move |window, cx| {
-                window.dispatch_action(Box::new(crate::keymap::SetTheme { name: name.clone() }), cx);
+                window
+                    .dispatch_action(Box::new(crate::keymap::SetTheme { name: name.clone() }), cx);
             }),
         }
     };
@@ -570,7 +727,11 @@ pub fn menu(position: gpui_kit::Point<gpui_kit::Pixels>, cx: &gpui_kit::App) -> 
     items.extend(PALETTES.iter().map(|p| item(&p.name, label(&p.name))));
     if !cfg.user_themes.is_empty() {
         items.push(MenuItem::Separator);
-        items.extend(cfg.user_themes.iter().map(|p| item(&p.name, label(&p.name))));
+        items.extend(
+            cfg.user_themes
+                .iter()
+                .map(|p| item(&p.name, label(&p.name))),
+        );
     }
     crate::menu::MenuRequest {
         position,
@@ -614,7 +775,11 @@ mod tests {
     fn user(src: &str) -> (Vec<Arc<Palette>>, Vec<String>) {
         let val: toml::Value = toml::from_str(src).unwrap();
         let mut errors = Vec::new();
-        let themes = parse_user_themes(val.get("themes").unwrap(), std::path::Path::new("."), &mut errors);
+        let themes = parse_user_themes(
+            val.get("themes").unwrap(),
+            std::path::Path::new("."),
+            &mut errors,
+        );
         (themes, errors)
     }
 
@@ -633,13 +798,17 @@ mod tests {
         let p = &themes[0];
         assert_eq!(p.name, "gruvbox");
         assert!(p.dark, "a dark bg makes a dark theme");
-        assert_eq!((p.bg, p.fg, p.accent, p.red), (0x282828, 0xebdbb2, 0xd79921, 0xfb4934));
+        assert_eq!(
+            (p.bg, p.fg, p.accent, p.red),
+            (0x282828, 0xebdbb2, 0xd79921, 0xfb4934)
+        );
         assert_eq!(p.border, mix(0xebdbb2, 15, 0x282828));
         assert_eq!(p.sel_bg, mix(0xd79921, 20, 0x282828));
         assert_eq!(p.link, 0xd79921, "links take the accent");
         assert_eq!(p.green, 0x9ece6a, "dark status colours by default");
 
-        let (themes, _) = user("[themes.paper]\nbg = \"#fafafa\"\nfg = \"#333\"\naccent = \"#0a6\"\n");
+        let (themes, _) =
+            user("[themes.paper]\nbg = \"#fafafa\"\nfg = \"#333\"\naccent = \"#0a6\"\n");
         assert!(!themes[0].dark);
         assert_eq!(themes[0].fg, 0x333333);
     }
@@ -649,12 +818,22 @@ mod tests {
         let mocha = find("catppuccin-mocha").unwrap();
         let (themes, errors) = user("[themes.mine]\nbase = \"catppuccin\"\n");
         assert!(errors.is_empty(), "{errors:?}");
-        assert_eq!(*themes[0], Palette { name: "mine".into(), ..mocha.clone() });
+        assert_eq!(
+            *themes[0],
+            Palette {
+                name: "mine".into(),
+                ..mocha.clone()
+            }
+        );
 
         // A new accent: the surfaces stay Mocha's, the selection follows the accent.
-        let (themes, _) = user("[themes.mine]\nbase = \"catppuccin-mocha\"\naccent = \"#a6e3a1\"\n");
+        let (themes, _) =
+            user("[themes.mine]\nbase = \"catppuccin-mocha\"\naccent = \"#a6e3a1\"\n");
         let p = &themes[0];
-        assert_eq!((p.border, p.bar_bg, p.muted), (mocha.border, mocha.bar_bg, mocha.muted));
+        assert_eq!(
+            (p.border, p.bar_bg, p.muted),
+            (mocha.border, mocha.bar_bg, mocha.muted)
+        );
         assert_eq!(p.sel_bg, mix(0xa6e3a1, 20, mocha.bg));
         assert_eq!((p.link, p.red), (mocha.link, mocha.red));
 
@@ -682,7 +861,10 @@ mod tests {
             backgroud = "#000000"
             "##,
         );
-        assert_eq!(themes.iter().map(|p| p.name.as_ref()).collect::<Vec<_>>(), ["typo"]);
+        assert_eq!(
+            themes.iter().map(|p| p.name.as_ref()).collect::<Vec<_>>(),
+            ["typo"]
+        );
         let all = errors.join("\n");
         for needle in [
             "\"dark\" is a built-in theme",
@@ -705,7 +887,11 @@ mod tests {
         let slots: String = (0..16)
             .map(|i| format!("  base0{i:X}: \"#{:06x}\"\n", 0x101010 * i as u32))
             .collect();
-        std::fs::write(dir.join("grey.yaml"), format!("system: base16\nvariant: light\npalette:\n{slots}")).unwrap();
+        std::fs::write(
+            dir.join("grey.yaml"),
+            format!("system: base16\nvariant: light\npalette:\n{slots}"),
+        )
+        .unwrap();
         let parse = |src: &str| {
             let val: toml::Value = toml::from_str(src).unwrap();
             let mut errors = Vec::new();
@@ -719,7 +905,10 @@ mod tests {
         assert!(errors.is_empty(), "{errors:?}");
         let p = &themes[0];
         assert!(!p.dark, "the file says light");
-        assert_eq!((p.bg, p.fg, p.accent, p.sel_bg), (0x000000, 0x505050, 0xd0d0d0, 0x202020));
+        assert_eq!(
+            (p.bg, p.fg, p.accent, p.sel_bg),
+            (0x000000, 0x505050, 0xd0d0d0, 0x202020)
+        );
 
         // Inline slots win over the file's; the accent can name a slot, and
         // the selection stays base02.
@@ -731,7 +920,9 @@ mod tests {
         assert_eq!((p.accent, p.link, p.sel_bg), (0xe0e0e0, 0x0000ff, 0x303030));
 
         // Only inline slots, all 16.
-        let inline: String = (0..16).map(|i| format!("base0{i:X} = \"#{:06x}\"\n", 0x111111 * i as u32)).collect();
+        let inline: String = (0..16)
+            .map(|i| format!("base0{i:X} = \"#{:06x}\"\n", 0x111111 * i as u32))
+            .collect();
         let (themes, errors) = parse(&format!("[themes.mine]\n{inline}"));
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!((themes[0].bg, themes[0].accent), (0x000000, 0xdddddd));
@@ -752,7 +943,10 @@ mod tests {
         ] {
             assert!(all.contains(needle), "missing {needle:?} in:\n{all}");
         }
-        assert_eq!(themes.iter().map(|p| p.name.as_ref()).collect::<Vec<_>>(), ["d"]);
+        assert_eq!(
+            themes.iter().map(|p| p.name.as_ref()).collect::<Vec<_>>(),
+            ["d"]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -775,8 +969,14 @@ mod tests {
     #[::core::prelude::v1::test]
     fn schemes_are_found_by_name_or_short_name() {
         assert_eq!(find("catppuccin-latte").map(|p| p.dark), Some(false));
-        assert_eq!(find("tokyonight").map(|p| p.name.as_ref()), Some("tokyonight-night"));
-        assert_eq!(find("catppuccin-frappé").map(|p| p.name.as_ref()), Some("catppuccin-frappe"));
+        assert_eq!(
+            find("tokyonight").map(|p| p.name.as_ref()),
+            Some("tokyonight-night")
+        );
+        assert_eq!(
+            find("catppuccin-frappé").map(|p| p.name.as_ref()),
+            Some("catppuccin-frappe")
+        );
         assert!(find("solarized").is_none());
         // Storm only changes the surfaces.
         let storm = find("tokyonight-storm").unwrap();

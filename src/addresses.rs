@@ -176,7 +176,10 @@ fn build() -> Result<Vec<Entry>, String> {
         }
     };
     if !from_me.is_empty() {
-        add(notmuch_address(&["--output=recipients"], &from_me)?, WROTE_TO);
+        add(
+            notmuch_address(&["--output=recipients"], &from_me)?,
+            WROTE_TO,
+        );
     }
     add(notmuch_address(&["--output=sender"], "*")?, 1);
     let me = my_name();
@@ -239,7 +242,11 @@ fn my_name() -> String {
 pub(crate) fn my_addresses() -> Result<Vec<String>, String> {
     let db = notmuch_db::open_ro().map_err(|e| e.to_string())?;
     let mut v: Vec<String> = db.config(ConfigKey::PrimaryEmail).into_iter().collect();
-    v.extend(db.config_values(ConfigKey::OtherEmail).into_iter().flatten());
+    v.extend(
+        db.config_values(ConfigKey::OtherEmail)
+            .into_iter()
+            .flatten(),
+    );
     Ok(v.into_iter()
         .map(|a| a.trim().to_lowercase())
         .filter(|a| !a.is_empty())
@@ -249,7 +256,10 @@ pub(crate) fn my_addresses() -> Result<Vec<String>, String> {
 /// Automated sender addresses nobody writes to.
 fn automated(addr: &str) -> bool {
     let local = addr.split('@').next().unwrap_or("");
-    let local: String = local.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    let local: String = local
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
     [
         "noreply",
         "donotreply",

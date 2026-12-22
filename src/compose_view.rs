@@ -36,7 +36,7 @@ pub enum ComposeInit {
     Fresh(ComposeStart),
     Recovered {
         key: String,
-        draft: Draft,
+        draft: Box<Draft>,
         from: ComposeStart,
     },
 }
@@ -75,7 +75,7 @@ struct AddressSugg {
 #[derive(Clone, Debug)]
 enum PendingConfirm {
     Send {
-        draft: Draft,
+        draft: Box<Draft>,
         from_addr: String,
         recipients_summary: String,
         subject_summary: String,
@@ -104,7 +104,7 @@ pub struct ComposeView {
     show_identity_picker: bool,
     unaddressed: bool,
 
-    draft: Draft,
+    draft: Box<Draft>,
     loaded: bool,
     load_error: Option<String>,
     /// Snapshot of `draft` at load / last save / send, for dirty detection.
@@ -150,16 +150,14 @@ impl ComposeView {
         let focus_handle = cx.focus_handle();
         let confirm_focus = cx.focus_handle();
 
-        let from_input = cx.new(|cx| InputState::new(window, cx).placeholder("choose a From address"));
-        let to_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Name <address>, address, …")
-        });
-        let cc_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Name <address>, address, …")
-        });
-        let bcc_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Name <address>, address, …")
-        });
+        let from_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("choose a From address"));
+        let to_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Name <address>, address, …"));
+        let cc_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Name <address>, address, …"));
+        let bcc_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Name <address>, address, …"));
         let subject_input = cx.new(|cx| InputState::new(window, cx).placeholder("Subject"));
         let body_input = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -254,7 +252,7 @@ impl ComposeView {
             identities: Vec::new(),
             show_identity_picker: false,
             unaddressed: false,
-            draft: Draft::default(),
+            draft: Box::new(Draft::default()),
             loaded: false,
             load_error: None,
             initial_snapshot: String::new(),
@@ -300,6 +298,7 @@ impl ComposeView {
                                 compose::open_draft(message_id)
                             }
                         }
+                        .map(Box::new)
                     };
                     (ids, draft)
                 })
@@ -328,7 +327,10 @@ impl ComposeView {
             window.focus(&self.focus_handle, cx);
         } else if self.unaddressed && self.draft.from.trim().is_empty() {
             self.from_input.update(cx, |s, cx| s.focus(window, cx));
-        } else if matches!(self.start, ComposeStart::Reply { .. } | ComposeStart::Draft { .. }) {
+        } else if matches!(
+            self.start,
+            ComposeStart::Reply { .. } | ComposeStart::Draft { .. }
+        ) {
             self.body_input.update(cx, |s, cx| s.focus(window, cx));
         } else {
             self.to_input.update(cx, |s, cx| s.focus(window, cx));
@@ -404,9 +406,7 @@ impl ComposeView {
         let bg = cx.background_executor().clone();
         self._autosave_task = Some(cx.spawn(async move |this, cx| {
             bg.timer(Duration::from_millis(1500)).await;
-            let res = bg
-                .spawn(async move { autosave::write(&key, &rec) })
-                .await;
+            let res = bg.spawn(async move { autosave::write(&key, &rec) }).await;
             let _ = this.update(cx, |this, cx| match res {
                 Ok(()) => {
                     this.autosave_written = true;
@@ -448,13 +448,19 @@ impl ComposeView {
         }
     }
 
-    fn apply_loaded_draft(&mut self, mut draft: Draft, window: &mut Window, cx: &mut Context<Self>) {
+    fn apply_loaded_draft(
+        &mut self,
+        mut draft: Box<Draft>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let compose_cfg = AppConfig::global(cx).compose.clone();
         if !self.recovered && !matches!(self.start, ComposeStart::Draft { .. }) {
             self.tail = compose::quoted_part(&draft.body);
             self.signs = true;
             if compose_cfg.signature_on {
-                let block = compose::signature_block(&compose::signature_for(&draft.from, &compose_cfg));
+                let block =
+                    compose::signature_block(&compose::signature_for(&draft.from, &compose_cfg));
                 if !block.is_empty() {
                     draft.body = compose::add_signature(&draft.body, &block);
                     self.sig = block;
@@ -470,7 +476,11 @@ impl ComposeView {
         ) && draft.from.trim().is_empty();
         if self.unaddressed {
             self.from_input.update(cx, |s, cx| {
-                s.set_placeholder("choose an address (not addressed to you directly)", window, cx);
+                s.set_placeholder(
+                    "choose an address (not addressed to you directly)",
+                    window,
+                    cx,
+                );
             });
             if self.identities.len() > 1 {
                 self.show_identity_picker = true;
@@ -855,7 +865,7 @@ impl ComposeView {
         cx.notify();
     }
 
-    fn execute_send(&mut self, draft: Draft, window: &mut Window, cx: &mut Context<Self>) {
+    fn execute_send(&mut self, draft: Box<Draft>, window: &mut Window, cx: &mut Context<Self>) {
         let compose_cfg = AppConfig::global(cx).compose.clone();
         self.sending = true;
         self.error = None;
@@ -962,9 +972,7 @@ impl ComposeView {
             let Some(paths) = paths else {
                 return;
             };
-            let res = bg
-                .spawn(async move { compose::local_files(&paths) })
-                .await;
+            let res = bg.spawn(async move { compose::local_files(&paths) }).await;
             let _ = this.update_in(cx, |this, _w, cx| {
                 match res {
                     Ok(files) => {
@@ -992,7 +1000,9 @@ impl ComposeView {
         let bg = cx.background_executor().clone();
         self._editor_task = Some(cx.spawn_in(window, async move |this, cx| {
             let res = bg
-                .spawn(async move { editor::edit_externally(&current, configured_editor.as_deref()) })
+                .spawn(
+                    async move { editor::edit_externally(&current, configured_editor.as_deref()) },
+                )
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.external_editing = false;
@@ -1050,12 +1060,7 @@ impl ComposeView {
         cx.notify();
     }
 
-    fn render_header_row(
-        &self,
-        label: &str,
-        content: AnyElement,
-        theme: &Theme,
-    ) -> Div {
+    fn render_header_row(&self, label: &str, content: AnyElement, theme: &Theme) -> Div {
         div()
             .flex()
             .flex_row()
@@ -1102,19 +1107,19 @@ impl ComposeView {
                 }
             }))
             .on_action(cx.listener(move |this, _: &CompleteNext, _window, cx| {
-                if let Some(s) = this.sugg.as_mut().filter(|s| s.field == field) {
-                    if !s.items.is_empty() {
-                        s.selected = (s.selected + 1) % s.items.len();
-                        cx.notify();
-                    }
+                if let Some(s) = this.sugg.as_mut().filter(|s| s.field == field)
+                    && !s.items.is_empty()
+                {
+                    s.selected = (s.selected + 1) % s.items.len();
+                    cx.notify();
                 }
             }))
             .on_action(cx.listener(move |this, _: &CompletePrev, _window, cx| {
-                if let Some(s) = this.sugg.as_mut().filter(|s| s.field == field) {
-                    if !s.items.is_empty() {
-                        s.selected = (s.selected + s.items.len() - 1) % s.items.len();
-                        cx.notify();
-                    }
+                if let Some(s) = this.sugg.as_mut().filter(|s| s.field == field)
+                    && !s.items.is_empty()
+                {
+                    s.selected = (s.selected + s.items.len() - 1) % s.items.len();
+                    cx.notify();
                 }
             }))
             .on_action(cx.listener(|this, _: &ComposePrevField, window, cx| {
@@ -1514,8 +1519,7 @@ fn draft_snapshot(d: &Draft) -> String {
 impl Render for ComposeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let root_focused =
-            self.focus_handle.is_focused(window) && self.pending_confirm.is_none();
+        let root_focused = self.focus_handle.is_focused(window) && self.pending_confirm.is_none();
         let sig_active = self.loaded && self.sig_shown(cx);
         let from_missing = self.loaded && self.draft.from.trim().is_empty();
 
@@ -1553,7 +1557,8 @@ impl Render for ComposeView {
                 "{prefix}Ctrl+Enter send · Ctrl+S save draft · Esc leaves field (a attach, S sig, E editor, q close)"
             )
         };
-        let is_error = self.error.is_some() && !self.sending && !self.saving && !self.external_editing;
+        let is_error =
+            self.error.is_some() && !self.sending && !self.saving && !self.external_editing;
 
         let from_content = div()
             .key_context("ComposeHeaderField")
@@ -1616,43 +1621,37 @@ impl Render for ComposeView {
                 self.show_identity_picker && !self.identities.is_empty(),
                 |el| {
                     let cur = self.draft.from.trim().to_string();
-                    el.child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .flex_wrap()
-                            .gap_1()
-                            .pb_1()
-                            .children(self.identities.iter().cloned().enumerate().map(|(ix, id)| {
-                                let selected = cur.eq_ignore_ascii_case(&id);
-                                let id_click = id.clone();
-                                div()
-                                    .id(("compose-id-pill", ix))
-                                    .px_2()
-                                    .py_0p5()
-                                    .rounded_md()
-                                    .text_xs()
-                                    .cursor_pointer()
-                                    .when(selected, |d| {
-                                        d.bg(theme.primary).text_color(theme.primary_foreground)
-                                    })
-                                    .when(!selected, |d| {
-                                        d.bg(theme.background)
-                                            .border_1()
-                                            .border_color(theme.border)
-                                            .text_color(theme.foreground)
-                                            .hover(|s| s.bg(theme.list_hover))
-                                    })
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _, window, cx| {
-                                            cx.stop_propagation();
-                                            this.select_identity(id_click.clone(), window, cx);
-                                        }),
-                                    )
-                                    .child(id)
-                            })),
-                    )
+                    el.child(div().flex().flex_row().flex_wrap().gap_1().pb_1().children(
+                        self.identities.iter().cloned().enumerate().map(|(ix, id)| {
+                            let selected = cur.eq_ignore_ascii_case(&id);
+                            let id_click = id.clone();
+                            div()
+                                .id(("compose-id-pill", ix))
+                                .px_2()
+                                .py_0p5()
+                                .rounded_md()
+                                .text_xs()
+                                .cursor_pointer()
+                                .when(selected, |d| {
+                                    d.bg(theme.primary).text_color(theme.primary_foreground)
+                                })
+                                .when(!selected, |d| {
+                                    d.bg(theme.background)
+                                        .border_1()
+                                        .border_color(theme.border)
+                                        .text_color(theme.foreground)
+                                        .hover(|s| s.bg(theme.list_hover))
+                                })
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.select_identity(id_click.clone(), window, cx);
+                                    }),
+                                )
+                                .child(id)
+                        }),
+                    ))
                 },
             );
 

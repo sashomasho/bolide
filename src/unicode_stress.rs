@@ -5,10 +5,58 @@
 //! pieces go through what showing a message runs.
 
 const NASTY: &[&str] = &[
-    "Среща", "İstanbul", "ǅemal", "ß", "ﬃ", "K", "Ω", "e\u{301}", "👨‍👩‍👧", "🇧🇬", "\u{200b}", "日本語",
-    "Re:", "AW:", "Отг:", "回复：", "<", ">", "&", "&#x1F600;", "&amp;", ";", "\"", "'", "=", "=C3=A4",
-    "http://", "https://ä.bg/ж", "mailto:", "+359 2 123 4567", "tag:", "from:", "-", "+", ",", " ", "\n",
-    "\r\n", ".", "*", "?", "[2]", "(", ")", "@", "x@y.z", "Ä <ä@ö.de>", "\t", "<b>", "</b>", "<!--", "-->",
+    "Среща",
+    "İstanbul",
+    "ǅemal",
+    "ß",
+    "ﬃ",
+    "K",
+    "Ω",
+    "e\u{301}",
+    "👨‍👩‍👧",
+    "🇧🇬",
+    "\u{200b}",
+    "日本語",
+    "Re:",
+    "AW:",
+    "Отг:",
+    "回复：",
+    "<",
+    ">",
+    "&",
+    "&#x1F600;",
+    "&amp;",
+    ";",
+    "\"",
+    "'",
+    "=",
+    "=C3=A4",
+    "http://",
+    "https://ä.bg/ж",
+    "mailto:",
+    "+359 2 123 4567",
+    "tag:",
+    "from:",
+    "-",
+    "+",
+    ",",
+    " ",
+    "\n",
+    "\r\n",
+    ".",
+    "*",
+    "?",
+    "[2]",
+    "(",
+    ")",
+    "@",
+    "x@y.z",
+    "Ä <ä@ö.de>",
+    "\t",
+    "<b>",
+    "</b>",
+    "<!--",
+    "-->",
 ];
 
 /// Each piece alone, and each pair joined and spaced.
@@ -29,12 +77,16 @@ fn boundaries(s: &str) -> Vec<usize> {
 
 #[::core::prelude::v1::test]
 fn text_functions_survive_unicode() {
-    let tags: Vec<String> = ["inbox", "ärger", "日本", "İ"].iter().map(|s| s.to_string()).collect();
+    let tags: Vec<String> = ["inbox", "ärger", "日本", "İ"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
     for s in &strings() {
         for q in NASTY {
             let _ = crate::find::find_matches_in_text(s, q);
             let _ = crate::find::highlight_html_matches(s, q, Some(0));
-            let _ = crate::find::highlight_html_matches(&format!("<p title=\"{q}\">{s}</p>"), q, None);
+            let _ =
+                crate::find::highlight_html_matches(&format!("<p title=\"{q}\">{s}</p>"), q, None);
         }
         let _ = crate::subject::base_subject(s);
         let _ = crate::subject::subject_changed(s, "Re: x");

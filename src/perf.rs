@@ -80,7 +80,10 @@ pub fn meter_element(cx: &App) -> Option<AnyElement> {
     if !shown(cx) {
         return None;
     }
-    let s = cx.try_global::<FrameMeter>().map(|m| m.stats).unwrap_or_default();
+    let s = cx
+        .try_global::<FrameMeter>()
+        .map(|m| m.stats)
+        .unwrap_or_default();
     let theme = cx.theme();
     Some(
         div()

@@ -141,7 +141,11 @@ fn icon_button(
         .items_center()
         .justify_center()
         .flex_shrink_0()
-        .bg(if active { c.active_bg } else { transparent_black() })
+        .bg(if active {
+            c.active_bg
+        } else {
+            transparent_black()
+        })
         .when(!enabled, |el| el.opacity(0.35))
         .when(enabled, |el| {
             el.cursor_pointer()
@@ -166,17 +170,22 @@ pub fn render(
     colors: ToolbarColors,
     open_menu: Rc<dyn Fn(MenuRequest, &mut Window, &mut App)>,
 ) -> Div {
-    let mut row = div().flex().flex_row().items_center().gap_0p5().flex_shrink_0();
+    let mut row = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_0p5()
+        .flex_shrink_0();
     for tool in shown {
         row = match tool {
             Tool::Sep => row.child(separator(colors)),
             Tool::Button(b) => {
                 let run = b.run.clone();
                 row.child(
-                    icon_button(b.id, b.icon, b.label, b.active, b.enabled, colors).when(
-                        b.enabled,
-                        move |el| el.on_click(move |_, window, cx| (run.0)(window, cx)),
-                    ),
+                    icon_button(b.id, b.icon, b.label, b.active, b.enabled, colors)
+                        .when(b.enabled, move |el| {
+                            el.on_click(move |_, window, cx| (run.0)(window, cx))
+                        }),
                 )
             }
         };
@@ -199,19 +208,26 @@ pub fn render(
         .collect();
     let items = Rc::new(items);
     row.child(
-        icon_button("toolbar-overflow", "ellipsis", "More actions".to_string(), false, true, colors)
-            .on_mouse_down(MouseButton::Left, move |event, window, cx| {
-                cx.stop_propagation();
-                open_menu(
-                    MenuRequest {
-                        position: event.position,
-                        header: None,
-                        items: crate::menu::tidy((*items).clone()),
-                    },
-                    window,
-                    cx,
-                );
-            }),
+        icon_button(
+            "toolbar-overflow",
+            "ellipsis",
+            "More actions".to_string(),
+            false,
+            true,
+            colors,
+        )
+        .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+            cx.stop_propagation();
+            open_menu(
+                MenuRequest {
+                    position: event.position,
+                    header: None,
+                    items: crate::menu::tidy((*items).clone()),
+                },
+                window,
+                cx,
+            );
+        }),
     )
 }
 
@@ -263,7 +279,10 @@ mod tests {
     }
 
     fn count(tools: &[Tool]) -> (usize, usize) {
-        let b = tools.iter().filter(|t| matches!(t, Tool::Button(_))).count();
+        let b = tools
+            .iter()
+            .filter(|t| matches!(t, Tool::Button(_)))
+            .count();
         (b, tools.len() - b)
     }
 
@@ -293,7 +312,11 @@ mod tests {
         // Room for the 2 buttons, the separator, and "⋯" (not a third button).
         let avail = 3.0 * BUTTON_REM + SEP_REM + 3.0 * GAP_REM + 0.1;
         let (shown, rest) = split(tools, Some(avail));
-        assert_eq!(count(&shown), (2, 0), "the separator before the cut is dropped");
+        assert_eq!(
+            count(&shown),
+            (2, 0),
+            "the separator before the cut is dropped"
+        );
         assert_eq!(count(&rest), (3, 0), "and none leads the menu");
     }
 }

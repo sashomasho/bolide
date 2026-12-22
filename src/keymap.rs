@@ -193,14 +193,25 @@ actions!(
 
 actions!(
     help,
-    [HelpFocusFilter, HelpFilterEscape, HelpFilterDone, HelpScrollDown, HelpScrollUp, HelpPageDown, HelpPageUp]
+    [
+        HelpFocusFilter,
+        HelpFilterEscape,
+        HelpFilterDone,
+        HelpScrollDown,
+        HelpScrollUp,
+        HelpPageDown,
+        HelpPageUp
+    ]
 );
 
 /// Whether a help row matches the filter: every word of it appears in the
 /// row's keys, description or section title (any case), as in notmuch-tauri.
 pub fn help_entry_matches(filter: &str, section: &str, keys: &str, description: &str) -> bool {
     let hay = format!("{keys} {description} {section}").to_lowercase();
-    filter.to_lowercase().split_whitespace().all(|w| hay.contains(w))
+    filter
+        .to_lowercase()
+        .split_whitespace()
+        .all(|w| hay.contains(w))
 }
 
 /// Opens the saved search `query` (bound to the search's `key`).
@@ -235,7 +246,9 @@ pub fn saved_search_keys(
     config: &AppConfig,
     taken: &[(String, String)],
 ) -> (Vec<SearchKey>, Vec<String>) {
-    let clash = |a: &str, b: &str| a == b || b.starts_with(&format!("{a} ")) || a.starts_with(&format!("{b} "));
+    let clash = |a: &str, b: &str| {
+        a == b || b.starts_with(&format!("{a} ")) || a.starts_with(&format!("{b} "))
+    };
     let mut keys: Vec<SearchKey> = Vec::new();
     let mut errors = Vec::new();
     for s in &config.searches {
@@ -260,7 +273,11 @@ pub fn saved_search_keys(
                 s.name
             ));
         } else {
-            keys.push(SearchKey { key, name: s.name.clone(), query: s.query.clone() });
+            keys.push(SearchKey {
+                key,
+                name: s.name.clone(),
+                query: s.query.clone(),
+            });
         }
     }
     (keys, errors)
@@ -280,105 +297,342 @@ pub const HELP_SECTIONS: &[HelpSection] = &[
     HelpSection {
         title: "Thread List",
         entries: &[
-            HelpEntry { keys: "j / k / ↑ / ↓", description: "Move selection down / up" },
-            HelpEntry { keys: "g g / G", description: "Jump to top / bottom (or Home / End)" },
-            HelpEntry { keys: "Ctrl+d / Ctrl+u", description: "Half-page down / up" },
-            HelpEntry { keys: "Ctrl+f / Ctrl+b", description: "Page down / up (or PgDn / PgUp)" },
-            HelpEntry { keys: "Tab / Shift+Tab", description: "Next / previous unread thread (wraps)" },
-            HelpEntry { keys: "Enter", description: "Open selected thread (with the preview pane: move into the preview)" },
-            HelpEntry { keys: "Shift+Enter", description: "Open selected thread in its own tab" },
-            HelpEntry { keys: "Ctrl+\\", description: "Toggle the preview pane beside the list" },
-            HelpEntry { keys: "/  or  Ctrl+l", description: "Focus query bar (tag:, is:, from:, to: complete: ↑/↓ or Ctrl+n/p walk, Tab accepts, Esc returns)" },
-            HelpEntry { keys: "↑ / ↓  in query bar", description: "Past queries starting with what you typed (when no suggestions show)" },
-            HelpEntry { keys: "$  or  r", description: "Refresh current query" },
-            HelpEntry { keys: "a", description: "Archive / unarchive thread (-/+inbox)" },
-            HelpEntry { keys: "S", description: "Mark spam / not spam (+spam -inbox)" },
-            HelpEntry { keys: "D", description: "Mark deleted / undelete (+deleted -inbox)" },
-            HelpEntry { keys: "N", description: "Toggle unread on thread" },
-            HelpEntry { keys: "*", description: "Toggle flagged on thread" },
-            HelpEntry { keys: "l", description: "Edit tags (+add -remove · ↑/↓ or Ctrl+n/p walk, Tab accepts, Esc returns)" },
-            HelpEntry { keys: "F", description: "More from this sender (new search tab)" },
-            HelpEntry { keys: "t / T / v", description: "Mark thread / mark all / visual range (Esc clears)" },
-            HelpEntry { keys: "u", description: "Undo last tag change" },
+            HelpEntry {
+                keys: "j / k / ↑ / ↓",
+                description: "Move selection down / up",
+            },
+            HelpEntry {
+                keys: "g g / G",
+                description: "Jump to top / bottom (or Home / End)",
+            },
+            HelpEntry {
+                keys: "Ctrl+d / Ctrl+u",
+                description: "Half-page down / up",
+            },
+            HelpEntry {
+                keys: "Ctrl+f / Ctrl+b",
+                description: "Page down / up (or PgDn / PgUp)",
+            },
+            HelpEntry {
+                keys: "Tab / Shift+Tab",
+                description: "Next / previous unread thread (wraps)",
+            },
+            HelpEntry {
+                keys: "Enter",
+                description: "Open selected thread (with the preview pane: move into the preview)",
+            },
+            HelpEntry {
+                keys: "Shift+Enter",
+                description: "Open selected thread in its own tab",
+            },
+            HelpEntry {
+                keys: "Ctrl+\\",
+                description: "Toggle the preview pane beside the list",
+            },
+            HelpEntry {
+                keys: "/  or  Ctrl+l",
+                description: "Focus query bar (tag:, is:, from:, to: complete: ↑/↓ or Ctrl+n/p walk, Tab accepts, Esc returns)",
+            },
+            HelpEntry {
+                keys: "↑ / ↓  in query bar",
+                description: "Past queries starting with what you typed (when no suggestions show)",
+            },
+            HelpEntry {
+                keys: "$  or  r",
+                description: "Refresh current query",
+            },
+            HelpEntry {
+                keys: "a",
+                description: "Archive / unarchive thread (-/+inbox)",
+            },
+            HelpEntry {
+                keys: "S",
+                description: "Mark spam / not spam (+spam -inbox)",
+            },
+            HelpEntry {
+                keys: "D",
+                description: "Mark deleted / undelete (+deleted -inbox)",
+            },
+            HelpEntry {
+                keys: "N",
+                description: "Toggle unread on thread",
+            },
+            HelpEntry {
+                keys: "*",
+                description: "Toggle flagged on thread",
+            },
+            HelpEntry {
+                keys: "l",
+                description: "Edit tags (+add -remove · ↑/↓ or Ctrl+n/p walk, Tab accepts, Esc returns)",
+            },
+            HelpEntry {
+                keys: "F",
+                description: "More from this sender (new search tab)",
+            },
+            HelpEntry {
+                keys: "t / T / v",
+                description: "Mark thread / mark all / visual range (Esc clears)",
+            },
+            HelpEntry {
+                keys: "u",
+                description: "Undo last tag change",
+            },
         ],
     },
     HelpSection {
         title: "Thread View",
         entries: &[
-            HelpEntry { keys: "j / k / ↑ / ↓", description: "Scroll thread down / up" },
-            HelpEntry { keys: "Space / Shift+Space", description: "Page down / up (or PgDn / PgUp)" },
-            HelpEntry { keys: "Ctrl+d / Ctrl+u", description: "Half-page down / up" },
-            HelpEntry { keys: "g g / G", description: "Scroll to top / bottom" },
-            HelpEntry { keys: "n / p", description: "Next / previous message" },
-            HelpEntry { keys: "Tab / Shift+Tab", description: "Next / previous unread message" },
-            HelpEntry { keys: "Enter / o", description: "Expand / collapse focused message" },
-            HelpEntry { keys: "O", description: "Expand / collapse all messages" },
-            HelpEntry { keys: "i", description: "Toggle remote images" },
-            HelpEntry { keys: "d", description: "Decrypt the message (GnuPG may ask for the passphrase)" },
-            HelpEntry { keys: "H", description: "Toggle HTML / plain text" },
-            HelpEntry { keys: ".", description: "Show / hide all header fields of focused message" },
-            HelpEntry { keys: ",", description: "Expand / collapse full recipients (To / Cc) of focused message" },
-            HelpEntry { keys: "a", description: "Archive / unarchive thread (-/+inbox)" },
-            HelpEntry { keys: "S", description: "Mark thread spam / not spam (+spam -inbox)" },
-            HelpEntry { keys: "D", description: "Mark thread deleted / undelete (+deleted -inbox)" },
-            HelpEntry { keys: "N", description: "Toggle unread on focused message" },
-            HelpEntry { keys: "*", description: "Toggle flagged on focused message" },
-            HelpEntry { keys: "l", description: "Edit tags on focused message (+add -remove)" },
-            HelpEntry { keys: "F", description: "More from focused sender (new search tab)" },
-            HelpEntry { keys: "/  or  Ctrl+f", description: "Find in thread (n/p step matches, Esc clears)" },
-            HelpEntry { keys: "A", description: "Attachments bar (j/k/1-9 choose, v preview, Enter open, s save, a save as, S save all)" },
-            HelpEntry { keys: "click a thumbnail", description: "Image preview (←/→ or h/l step, +/- or wheel zoom, 0 fit, 1 actual size, drag to pan, double-click fit/actual, Enter open, s save, Esc close)" },
-            HelpEntry { keys: "r / R", description: "Reply to sender / reply to all" },
-            HelpEntry { keys: "f / Alt+f", description: "Forward inline / forward as .eml attachment" },
-            HelpEntry { keys: "e", description: "Edit focused message (when tagged draft)" },
-            HelpEntry { keys: "t / T / v", description: "Mark message / mark all / visual range (Esc clears)" },
-            HelpEntry { keys: "u", description: "Undo last tag change" },
-            HelpEntry { keys: "J / K", description: "Open next / previous thread in list" },
-            HelpEntry { keys: "q / Esc", description: "Close thread and return to list (preview pane: back to the list)" },
+            HelpEntry {
+                keys: "j / k / ↑ / ↓",
+                description: "Scroll thread down / up",
+            },
+            HelpEntry {
+                keys: "Space / Shift+Space",
+                description: "Page down / up (or PgDn / PgUp)",
+            },
+            HelpEntry {
+                keys: "Ctrl+d / Ctrl+u",
+                description: "Half-page down / up",
+            },
+            HelpEntry {
+                keys: "g g / G",
+                description: "Scroll to top / bottom",
+            },
+            HelpEntry {
+                keys: "n / p",
+                description: "Next / previous message",
+            },
+            HelpEntry {
+                keys: "Tab / Shift+Tab",
+                description: "Next / previous unread message",
+            },
+            HelpEntry {
+                keys: "Enter / o",
+                description: "Expand / collapse focused message",
+            },
+            HelpEntry {
+                keys: "O",
+                description: "Expand / collapse all messages",
+            },
+            HelpEntry {
+                keys: "i",
+                description: "Toggle remote images",
+            },
+            HelpEntry {
+                keys: "d",
+                description: "Decrypt the message (GnuPG may ask for the passphrase)",
+            },
+            HelpEntry {
+                keys: "H",
+                description: "Toggle HTML / plain text",
+            },
+            HelpEntry {
+                keys: ".",
+                description: "Show / hide all header fields of focused message",
+            },
+            HelpEntry {
+                keys: ",",
+                description: "Expand / collapse full recipients (To / Cc) of focused message",
+            },
+            HelpEntry {
+                keys: "a",
+                description: "Archive / unarchive thread (-/+inbox)",
+            },
+            HelpEntry {
+                keys: "S",
+                description: "Mark thread spam / not spam (+spam -inbox)",
+            },
+            HelpEntry {
+                keys: "D",
+                description: "Mark thread deleted / undelete (+deleted -inbox)",
+            },
+            HelpEntry {
+                keys: "N",
+                description: "Toggle unread on focused message",
+            },
+            HelpEntry {
+                keys: "*",
+                description: "Toggle flagged on focused message",
+            },
+            HelpEntry {
+                keys: "l",
+                description: "Edit tags on focused message (+add -remove)",
+            },
+            HelpEntry {
+                keys: "F",
+                description: "More from focused sender (new search tab)",
+            },
+            HelpEntry {
+                keys: "/  or  Ctrl+f",
+                description: "Find in thread (n/p step matches, Esc clears)",
+            },
+            HelpEntry {
+                keys: "A",
+                description: "Attachments bar (j/k/1-9 choose, v preview, Enter open, s save, a save as, S save all)",
+            },
+            HelpEntry {
+                keys: "click a thumbnail",
+                description: "Image preview (←/→ or h/l step, +/- or wheel zoom, 0 fit, 1 actual size, drag to pan, double-click fit/actual, Enter open, s save, Esc close)",
+            },
+            HelpEntry {
+                keys: "r / R",
+                description: "Reply to sender / reply to all",
+            },
+            HelpEntry {
+                keys: "f / Alt+f",
+                description: "Forward inline / forward as .eml attachment",
+            },
+            HelpEntry {
+                keys: "e",
+                description: "Edit focused message (when tagged draft)",
+            },
+            HelpEntry {
+                keys: "t / T / v",
+                description: "Mark message / mark all / visual range (Esc clears)",
+            },
+            HelpEntry {
+                keys: "u",
+                description: "Undo last tag change",
+            },
+            HelpEntry {
+                keys: "J / K",
+                description: "Open next / previous thread in list",
+            },
+            HelpEntry {
+                keys: "q / Esc",
+                description: "Close thread and return to list (preview pane: back to the list)",
+            },
         ],
     },
     HelpSection {
         title: "Saved Searches Sidebar",
         entries: &[
-            HelpEntry { keys: "s", description: "Focus saved-searches sidebar" },
-            HelpEntry { keys: "B", description: "Toggle full sidebar / narrow icon rail" },
-            HelpEntry { keys: "P", description: "Show / hide performance stats in the status bar" },
-            HelpEntry { keys: "W", description: "Save current search query to sidebar" },
-            HelpEntry { keys: "j / k / ↑ / ↓", description: "Move cursor in sidebar" },
-            HelpEntry { keys: "Enter / Space", description: "Open search or toggle group" },
-            HelpEntry { keys: "o", description: "Open search in a new tab" },
-            HelpEntry { keys: "a / e / D", description: "Add / edit / delete saved search" },
-            HelpEntry { keys: "J / K", description: "Move search or group down / up" },
-            HelpEntry { keys: "Right-click", description: "Open search context menu" },
-            HelpEntry { keys: "Esc / q", description: "Return focus from sidebar" },
+            HelpEntry {
+                keys: "s",
+                description: "Focus saved-searches sidebar",
+            },
+            HelpEntry {
+                keys: "B",
+                description: "Toggle full sidebar / narrow icon rail",
+            },
+            HelpEntry {
+                keys: "P",
+                description: "Show / hide performance stats in the status bar",
+            },
+            HelpEntry {
+                keys: "W",
+                description: "Save current search query to sidebar",
+            },
+            HelpEntry {
+                keys: "j / k / ↑ / ↓",
+                description: "Move cursor in sidebar",
+            },
+            HelpEntry {
+                keys: "Enter / Space",
+                description: "Open search or toggle group",
+            },
+            HelpEntry {
+                keys: "o",
+                description: "Open search in a new tab",
+            },
+            HelpEntry {
+                keys: "a / e / D",
+                description: "Add / edit / delete saved search",
+            },
+            HelpEntry {
+                keys: "J / K",
+                description: "Move search or group down / up",
+            },
+            HelpEntry {
+                keys: "Right-click",
+                description: "Open search context menu",
+            },
+            HelpEntry {
+                keys: "Esc / q",
+                description: "Return focus from sidebar",
+            },
         ],
     },
     HelpSection {
         title: "Compose",
         entries: &[
-            HelpEntry { keys: "m", description: "Compose a new message (new tab)" },
-            HelpEntry { keys: "Ctrl+Enter", description: "Send message (asks confirmation first)" },
-            HelpEntry { keys: "Ctrl+s", description: "Save draft to Drafts folder" },
-            HelpEntry { keys: "Tab / Shift+Tab", description: "Complete address or move between header fields" },
-            HelpEntry { keys: "Esc", description: "Leave text field for single-key compose commands" },
-            HelpEntry { keys: "i / Enter", description: "Return focus to message body (outside fields)" },
-            HelpEntry { keys: "a", description: "Attach files (outside fields)" },
-            HelpEntry { keys: "S", description: "Toggle signature on / off (outside fields)" },
-            HelpEntry { keys: "E", description: "Edit body in external $EDITOR (outside fields)" },
-            HelpEntry { keys: "q", description: "Close compose tab (asks if unsaved, outside fields)" },
+            HelpEntry {
+                keys: "m",
+                description: "Compose a new message (new tab)",
+            },
+            HelpEntry {
+                keys: "Ctrl+Enter",
+                description: "Send message (asks confirmation first)",
+            },
+            HelpEntry {
+                keys: "Ctrl+s",
+                description: "Save draft to Drafts folder",
+            },
+            HelpEntry {
+                keys: "Tab / Shift+Tab",
+                description: "Complete address or move between header fields",
+            },
+            HelpEntry {
+                keys: "Esc",
+                description: "Leave text field for single-key compose commands",
+            },
+            HelpEntry {
+                keys: "i / Enter",
+                description: "Return focus to message body (outside fields)",
+            },
+            HelpEntry {
+                keys: "a",
+                description: "Attach files (outside fields)",
+            },
+            HelpEntry {
+                keys: "S",
+                description: "Toggle signature on / off (outside fields)",
+            },
+            HelpEntry {
+                keys: "E",
+                description: "Edit body in external $EDITOR (outside fields)",
+            },
+            HelpEntry {
+                keys: "q",
+                description: "Close compose tab (asks if unsaved, outside fields)",
+            },
         ],
     },
     HelpSection {
         title: "Tabs & Global",
         entries: &[
-            HelpEntry { keys: "Ctrl+t", description: "Open new search tab" },
-            HelpEntry { keys: "Ctrl+w  or  q", description: "Close current tab (keeps last tab open)" },
-            HelpEntry { keys: "g t / g T  or  Ctrl+Tab", description: "Next / previous tab" },
-            HelpEntry { keys: "Alt+1 .. Alt+9", description: "Switch directly to tab 1–9" },
-            HelpEntry { keys: "Ctrl++ / Ctrl+- / Ctrl+0", description: "Zoom in / zoom out / reset (100%)" },
-            HelpEntry { keys: "Ctrl+c", description: "Copy selected text" },
-            HelpEntry { keys: "?", description: "Toggle this keyboard shortcuts overlay" },
-            HelpEntry { keys: "Ctrl+q", description: "Quit" },
+            HelpEntry {
+                keys: "Ctrl+t",
+                description: "Open new search tab",
+            },
+            HelpEntry {
+                keys: "Ctrl+w  or  q",
+                description: "Close current tab (keeps last tab open)",
+            },
+            HelpEntry {
+                keys: "g t / g T  or  Ctrl+Tab",
+                description: "Next / previous tab",
+            },
+            HelpEntry {
+                keys: "Alt+1 .. Alt+9",
+                description: "Switch directly to tab 1–9",
+            },
+            HelpEntry {
+                keys: "Ctrl++ / Ctrl+- / Ctrl+0",
+                description: "Zoom in / zoom out / reset (100%)",
+            },
+            HelpEntry {
+                keys: "Ctrl+c",
+                description: "Copy selected text",
+            },
+            HelpEntry {
+                keys: "?",
+                description: "Toggle this keyboard shortcuts overlay",
+            },
+            HelpEntry {
+                keys: "Ctrl+q",
+                description: "Quit",
+            },
         ],
     },
 ];
@@ -517,11 +771,41 @@ fn configurable_specs() -> Vec<BindSpec> {
     vec![
         // Global (`[keys.global]`)
         spec!("global", "quit", GLOBAL, &["ctrl-q", "cmd-q"], Quit),
-        spec!("global", "zoom-in", GLOBAL, &["ctrl-=", "ctrl-+", "ctrl-shift-=", "cmd-=", "cmd-+"], ZoomIn),
-        spec!("global", "zoom-out", GLOBAL, &["ctrl--", "ctrl-_", "cmd--"], ZoomOut),
-        spec!("global", "zoom-reset", GLOBAL, &["ctrl-0", "cmd-0"], ZoomReset),
-        spec!("global", "new-search", GLOBAL, &["ctrl-t", "cmd-t"], NewSearchTab),
-        spec!("global", "close-tab", GLOBAL, &["ctrl-w", "cmd-w"], CloseTab),
+        spec!(
+            "global",
+            "zoom-in",
+            GLOBAL,
+            &["ctrl-=", "ctrl-+", "ctrl-shift-=", "cmd-=", "cmd-+"],
+            ZoomIn
+        ),
+        spec!(
+            "global",
+            "zoom-out",
+            GLOBAL,
+            &["ctrl--", "ctrl-_", "cmd--"],
+            ZoomOut
+        ),
+        spec!(
+            "global",
+            "zoom-reset",
+            GLOBAL,
+            &["ctrl-0", "cmd-0"],
+            ZoomReset
+        ),
+        spec!(
+            "global",
+            "new-search",
+            GLOBAL,
+            &["ctrl-t", "cmd-t"],
+            NewSearchTab
+        ),
+        spec!(
+            "global",
+            "close-tab",
+            GLOBAL,
+            &["ctrl-w", "cmd-w"],
+            CloseTab
+        ),
         spec!("global", "next-tab", GLOBAL, &["ctrl-tab"], NextTab),
         spec!("global", "prev-tab", GLOBAL, &["ctrl-shift-tab"], PrevTab),
         spec!("global", "tab-1", GLOBAL, &["alt-1"], SelectTab1),
@@ -535,29 +819,83 @@ fn configurable_specs() -> Vec<BindSpec> {
         spec!("global", "tab-9", GLOBAL, &["alt-9"], SelectTab9),
         spec!("global", "help", ALL_PANES, &["?"], ToggleHelp),
         spec!("global", "undo", LIST_AND_THREAD, &["u"], UndoTag),
-        spec!("global", "focus-sidebar", LIST_AND_THREAD, &["s"], FocusSidebar),
-        spec!("global", "toggle-sidebar", ALL_PANES, &["shift-b"], ToggleSidebar),
-        spec!("global", "toggle-preview", ALL_PANES, &["ctrl-\\"], TogglePreview),
+        spec!(
+            "global",
+            "focus-sidebar",
+            LIST_AND_THREAD,
+            &["s"],
+            FocusSidebar
+        ),
+        spec!(
+            "global",
+            "toggle-sidebar",
+            ALL_PANES,
+            &["shift-b"],
+            ToggleSidebar
+        ),
+        spec!(
+            "global",
+            "toggle-preview",
+            ALL_PANES,
+            &["ctrl-\\"],
+            TogglePreview
+        ),
         spec!("global", "toggle-perf", ALL_PANES, &["shift-p"], TogglePerf),
-        spec!("global", "save-search", LIST, &["shift-w"], SaveCurrentSearch),
+        spec!(
+            "global",
+            "save-search",
+            LIST,
+            &["shift-w"],
+            SaveCurrentSearch
+        ),
         spec!("global", "compose", ALL_PANES, &["m"], ComposeNew),
         // Sidebar (`[keys.sidebar]`)
         spec!("sidebar", "down", SIDEBAR, &["j", "down"], SidebarDown),
         spec!("sidebar", "up", SIDEBAR, &["k", "up"], SidebarUp),
         spec!("sidebar", "open", SIDEBAR, &["enter", "space"], SidebarOpen),
-        spec!("sidebar", "open-new-tab", SIDEBAR, &["o"], SidebarOpenNewTab),
+        spec!(
+            "sidebar",
+            "open-new-tab",
+            SIDEBAR,
+            &["o"],
+            SidebarOpenNewTab
+        ),
         spec!("sidebar", "new", SIDEBAR, &["a", "n"], SidebarNew),
         spec!("sidebar", "edit", SIDEBAR, &["e", "shift-e"], SidebarEdit),
         spec!("sidebar", "delete", SIDEBAR, &["shift-d"], SidebarDelete),
         spec!("sidebar", "move-up", SIDEBAR, &["shift-k"], SidebarMoveUp),
-        spec!("sidebar", "move-down", SIDEBAR, &["shift-j"], SidebarMoveDown),
-        spec!("sidebar", "escape", SIDEBAR, &["escape", "q"], SidebarEscape),
+        spec!(
+            "sidebar",
+            "move-down",
+            SIDEBAR,
+            &["shift-j"],
+            SidebarMoveDown
+        ),
+        spec!(
+            "sidebar",
+            "escape",
+            SIDEBAR,
+            &["escape", "q"],
+            SidebarEscape
+        ),
         // Thread list (`[keys.list]`)
         spec!("list", "down", LIST, &["j", "down"], ListDown),
         spec!("list", "up", LIST, &["k", "up"], ListUp),
-        spec!("list", "half-page-down", LIST, &["ctrl-d"], ListHalfPageDown),
+        spec!(
+            "list",
+            "half-page-down",
+            LIST,
+            &["ctrl-d"],
+            ListHalfPageDown
+        ),
         spec!("list", "half-page-up", LIST, &["ctrl-u"], ListHalfPageUp),
-        spec!("list", "page-down", LIST, &["ctrl-f", "pagedown"], ListPageDown),
+        spec!(
+            "list",
+            "page-down",
+            LIST,
+            &["ctrl-f", "pagedown"],
+            ListPageDown
+        ),
         spec!("list", "page-up", LIST, &["ctrl-b", "pageup"], ListPageUp),
         spec!("list", "top", LIST, &["g g", "home"], ListTop),
         spec!("list", "bottom", LIST, &["shift-g", "end"], ListBottom),
@@ -565,7 +903,13 @@ fn configurable_specs() -> Vec<BindSpec> {
         spec!("list", "prev-unread", LIST, &["shift-tab"], ListPrevUnread),
         spec!("list", "open", LIST, &["enter"], ListOpen),
         spec!("list", "open-tab", LIST, &["shift-enter"], ListOpenTab),
-        spec!("list", "search", LIST, &["/", "ctrl-l", "cmd-l"], ListSearch),
+        spec!(
+            "list",
+            "search",
+            LIST,
+            &["/", "ctrl-l", "cmd-l"],
+            ListSearch
+        ),
         spec!("list", "refresh", LIST, &["$", "r"], ListRefresh),
         spec!("list", "archive", LIST, &["a"], ListArchive),
         spec!("list", "spam", LIST, &["shift-s"], ListSpam),
@@ -580,25 +924,103 @@ fn configurable_specs() -> Vec<BindSpec> {
         spec!("list", "clear-marks", LIST, &["escape"], ListClearMarks),
         spec!("list", "close-tab", LIST, &["q"], CloseTab),
         // Thread view (`[keys.thread]`)
-        spec!("thread", "scroll-down", THREAD, &["j", "down"], ThreadScrollDown),
+        spec!(
+            "thread",
+            "scroll-down",
+            THREAD,
+            &["j", "down"],
+            ThreadScrollDown
+        ),
         spec!("thread", "scroll-up", THREAD, &["k", "up"], ThreadScrollUp),
-        spec!("thread", "half-page-down", THREAD, &["ctrl-d"], ThreadHalfPageDown),
-        spec!("thread", "half-page-up", THREAD, &["ctrl-u"], ThreadHalfPageUp),
-        spec!("thread", "page-down", THREAD, &["space", "pagedown"], ThreadPageDown),
-        spec!("thread", "page-up", THREAD, &["shift-space", "pageup"], ThreadPageUp),
+        spec!(
+            "thread",
+            "half-page-down",
+            THREAD,
+            &["ctrl-d"],
+            ThreadHalfPageDown
+        ),
+        spec!(
+            "thread",
+            "half-page-up",
+            THREAD,
+            &["ctrl-u"],
+            ThreadHalfPageUp
+        ),
+        spec!(
+            "thread",
+            "page-down",
+            THREAD,
+            &["space", "pagedown"],
+            ThreadPageDown
+        ),
+        spec!(
+            "thread",
+            "page-up",
+            THREAD,
+            &["shift-space", "pageup"],
+            ThreadPageUp
+        ),
         spec!("thread", "top", THREAD, &["g g", "home"], ThreadTop),
-        spec!("thread", "bottom", THREAD, &["shift-g", "end"], ThreadBottom),
+        spec!(
+            "thread",
+            "bottom",
+            THREAD,
+            &["shift-g", "end"],
+            ThreadBottom
+        ),
         spec!("thread", "next-message", THREAD, &["n"], ThreadNextMessage),
         spec!("thread", "prev-message", THREAD, &["p"], ThreadPrevMessage),
         spec!("thread", "next-unread", THREAD, &["tab"], ThreadNextUnread),
-        spec!("thread", "prev-unread", THREAD, &["shift-tab"], ThreadPrevUnread),
-        spec!("thread", "toggle-message", THREAD, &["enter", "o"], ThreadToggleMessage),
-        spec!("thread", "toggle-all", THREAD, &["shift-o"], ThreadToggleAll),
-        spec!("thread", "remote-images", THREAD, &["i"], ThreadRemoteImages),
+        spec!(
+            "thread",
+            "prev-unread",
+            THREAD,
+            &["shift-tab"],
+            ThreadPrevUnread
+        ),
+        spec!(
+            "thread",
+            "toggle-message",
+            THREAD,
+            &["enter", "o"],
+            ThreadToggleMessage
+        ),
+        spec!(
+            "thread",
+            "toggle-all",
+            THREAD,
+            &["shift-o"],
+            ThreadToggleAll
+        ),
+        spec!(
+            "thread",
+            "remote-images",
+            THREAD,
+            &["i"],
+            ThreadRemoteImages
+        ),
         spec!("thread", "decrypt", THREAD, &["d"], ThreadDecrypt),
-        spec!("thread", "toggle-html", THREAD, &["shift-h"], ThreadToggleHtml),
-        spec!("thread", "toggle-headers", THREAD, &["."], ThreadToggleHeaders),
-        spec!("thread", "toggle-recipients", THREAD, &[","], ThreadToggleRecipients),
+        spec!(
+            "thread",
+            "toggle-html",
+            THREAD,
+            &["shift-h"],
+            ThreadToggleHtml
+        ),
+        spec!(
+            "thread",
+            "toggle-headers",
+            THREAD,
+            &["."],
+            ThreadToggleHeaders
+        ),
+        spec!(
+            "thread",
+            "toggle-recipients",
+            THREAD,
+            &[","],
+            ThreadToggleRecipients
+        ),
         spec!("thread", "archive", THREAD, &["a"], ThreadArchive),
         spec!("thread", "spam", THREAD, &["shift-s"], ThreadSpam),
         spec!("thread", "delete", THREAD, &["shift-d"], ThreadDelete),
@@ -609,23 +1031,83 @@ fn configurable_specs() -> Vec<BindSpec> {
         spec!("thread", "toggle-mark", THREAD, &["t"], ThreadToggleMark),
         spec!("thread", "mark-all", THREAD, &["shift-t"], ThreadMarkAll),
         spec!("thread", "visual", THREAD, &["v"], ThreadVisual),
-        spec!("thread", "attachments", THREAD, &["shift-a"], ThreadAttachments),
-        spec!("thread", "find", THREAD, &["/", "ctrl-f", "cmd-f"], ThreadFind),
+        spec!(
+            "thread",
+            "attachments",
+            THREAD,
+            &["shift-a"],
+            ThreadAttachments
+        ),
+        spec!(
+            "thread",
+            "find",
+            THREAD,
+            &["/", "ctrl-f", "cmd-f"],
+            ThreadFind
+        ),
         spec!("thread", "reply", THREAD, &["r"], ThreadReply),
         spec!("thread", "reply-all", THREAD, &["shift-r"], ThreadReplyAll),
         spec!("thread", "forward", THREAD, &["f"], ThreadForward),
-        spec!("thread", "forward-attached", THREAD, &["alt-f"], ThreadForwardAttached),
+        spec!(
+            "thread",
+            "forward-attached",
+            THREAD,
+            &["alt-f"],
+            ThreadForwardAttached
+        ),
         spec!("thread", "edit-draft", THREAD, &["e"], ThreadEditDraft),
-        spec!("thread", "next-thread", THREAD, &["shift-j"], ThreadNextThread),
-        spec!("thread", "prev-thread", THREAD, &["shift-k"], ThreadPrevThread),
+        spec!(
+            "thread",
+            "next-thread",
+            THREAD,
+            &["shift-j"],
+            ThreadNextThread
+        ),
+        spec!(
+            "thread",
+            "prev-thread",
+            THREAD,
+            &["shift-k"],
+            ThreadPrevThread
+        ),
         spec!("thread", "close", THREAD, &["q", "escape"], ThreadClose),
         // Compose view (`[keys.compose]`)
-        spec!("compose", "send", COMPOSE_ANY, &["ctrl-enter", "cmd-enter"], ComposeSend),
-        spec!("compose", "save", COMPOSE_ANY, &["ctrl-s", "cmd-s"], ComposeSaveDraft),
+        spec!(
+            "compose",
+            "send",
+            COMPOSE_ANY,
+            &["ctrl-enter", "cmd-enter"],
+            ComposeSend
+        ),
+        spec!(
+            "compose",
+            "save",
+            COMPOSE_ANY,
+            &["ctrl-s", "cmd-s"],
+            ComposeSaveDraft
+        ),
         spec!("compose", "attach", COMPOSE_NORMAL, &["a"], ComposeAttach),
-        spec!("compose", "edit", COMPOSE_NORMAL, &["i", "enter"], ComposeEditBody),
-        spec!("compose", "signature", COMPOSE_NORMAL, &["shift-s"], ComposeToggleSignature),
-        spec!("compose", "external-editor", COMPOSE_NORMAL, &["shift-e"], ComposeExternalEditor),
+        spec!(
+            "compose",
+            "edit",
+            COMPOSE_NORMAL,
+            &["i", "enter"],
+            ComposeEditBody
+        ),
+        spec!(
+            "compose",
+            "signature",
+            COMPOSE_NORMAL,
+            &["shift-s"],
+            ComposeToggleSignature
+        ),
+        spec!(
+            "compose",
+            "external-editor",
+            COMPOSE_NORMAL,
+            &["shift-e"],
+            ComposeExternalEditor
+        ),
         spec!("compose", "close-tab", COMPOSE_NORMAL, &["q"], CloseTab),
     ]
 }
@@ -650,10 +1132,7 @@ pub fn bind_keys_with_config(cx: &mut App, config: &AppConfig) -> Vec<String> {
     }
 
     for spec in &specs {
-        let override_keys = config
-            .keys
-            .get(spec.scope)
-            .and_then(|m| m.get(spec.name));
+        let override_keys = config.keys.get(spec.scope).and_then(|m| m.get(spec.name));
 
         let keys: Vec<String> = match override_keys {
             Some(user_keys) => {
@@ -661,10 +1140,9 @@ pub fn bind_keys_with_config(cx: &mut App, config: &AppConfig) -> Vec<String> {
                 for raw in user_keys {
                     match normalize_key_sequence(raw) {
                         Ok(norm) => parsed.push(norm),
-                        Err(e) => errors.push(format!(
-                            "`[keys.{}] {}`: {e}",
-                            spec.scope, spec.name
-                        )),
+                        Err(e) => {
+                            errors.push(format!("`[keys.{}] {}`: {e}", spec.scope, spec.name))
+                        }
                     }
                 }
                 parsed
@@ -696,12 +1174,22 @@ pub fn bind_keys_with_config(cx: &mut App, config: &AppConfig) -> Vec<String> {
     }
 
     // Vim-style `g t` / `g T` tab switching when `next-tab`/`prev-tab` aren't overridden.
-    if config.keys.get("global").and_then(|m| m.get("next-tab")).is_none() {
+    if config
+        .keys
+        .get("global")
+        .and_then(|m| m.get("next-tab"))
+        .is_none()
+    {
         bindings.push(KeyBinding::new("g t", NextTab, Some("ThreadList")));
         bindings.push(KeyBinding::new("g t", NextTab, Some("ThreadView")));
         bindings.push(KeyBinding::new("g t", NextTab, Some("ComposeNormal")));
     }
-    if config.keys.get("global").and_then(|m| m.get("prev-tab")).is_none() {
+    if config
+        .keys
+        .get("global")
+        .and_then(|m| m.get("prev-tab"))
+        .is_none()
+    {
         bindings.push(KeyBinding::new("g shift-t", PrevTab, Some("ThreadList")));
         bindings.push(KeyBinding::new("g shift-t", PrevTab, Some("ThreadView")));
         bindings.push(KeyBinding::new("g shift-t", PrevTab, Some("ComposeNormal")));
@@ -716,7 +1204,9 @@ pub fn bind_keys_with_config(cx: &mut App, config: &AppConfig) -> Vec<String> {
     for sk in search_keys {
         for ctx in ["ThreadList", "ThreadView", "Sidebar", "ComposeNormal"] {
             let predicate = KeyBindingContextPredicate::parse(ctx).map(Rc::new).ok();
-            let action = Box::new(OpenSavedSearch { query: sk.query.clone() });
+            let action = Box::new(OpenSavedSearch {
+                query: sk.query.clone(),
+            });
             match KeyBinding::load(&sk.key, action, predicate, false, None, cx) {
                 Ok(binding) => bindings.push(binding),
                 Err(err) => {
@@ -846,9 +1336,17 @@ pub fn bind_keys_with_config(cx: &mut App, config: &AppConfig) -> Vec<String> {
         // Compose input/field navigation, address completion, and confirm modals.
         KeyBinding::new("escape", ComposeEscape, Some("ComposeView > Input")),
         KeyBinding::new("tab", ComposeNextField, Some("ComposeHeaderField > Input")),
-        KeyBinding::new("shift-tab", ComposePrevField, Some("ComposeHeaderField > Input")),
+        KeyBinding::new(
+            "shift-tab",
+            ComposePrevField,
+            Some("ComposeHeaderField > Input"),
+        ),
         KeyBinding::new("tab", CompleteAccept, Some("ComposeAddressField > Input")),
-        KeyBinding::new("shift-tab", ComposePrevField, Some("ComposeAddressField > Input")),
+        KeyBinding::new(
+            "shift-tab",
+            ComposePrevField,
+            Some("ComposeAddressField > Input"),
+        ),
         KeyBinding::new("down", CompleteNext, Some("ComposeAddressField > Input")),
         KeyBinding::new("ctrl-n", CompleteNext, Some("ComposeAddressField > Input")),
         KeyBinding::new("up", CompletePrev, Some("ComposeAddressField > Input")),
@@ -896,7 +1394,10 @@ mod tests {
         assert_eq!(normalize_key_sequence("PageDown").unwrap(), "pagedown");
         assert_eq!(normalize_key_sequence("*").unwrap(), "*");
         assert_eq!(normalize_key_sequence("$").unwrap(), "$");
-        assert_eq!(normalize_key_sequence("ctrl-shift-=").unwrap(), "ctrl-shift-=");
+        assert_eq!(
+            normalize_key_sequence("ctrl-shift-=").unwrap(),
+            "ctrl-shift-="
+        );
     }
 
     #[::core::prelude::v1::test]
@@ -920,9 +1421,14 @@ mod tests {
         ];
         let taken = vec![("g g".to_string(), "[keys.list] top".to_string())];
         let (keys, errors) = saved_search_keys(&config, &taken);
-        let bound: Vec<(&str, &str)> =
-            keys.iter().map(|k| (k.key.as_str(), k.name.as_str())).collect();
-        assert_eq!(bound, vec![("g i", "inbox"), ("g w", "work"), ("shift-g s", "sent")]);
+        let bound: Vec<(&str, &str)> = keys
+            .iter()
+            .map(|k| (k.key.as_str(), k.name.as_str()))
+            .collect();
+        assert_eq!(
+            bound,
+            vec![("g i", "inbox"), ("g w", "work"), ("shift-g s", "sent")]
+        );
         assert_eq!(errors.len(), 3, "{errors:?}");
         assert!(errors[0].contains("\"todo\"") && errors[0].contains("\"inbox\""));
         assert!(errors[1].contains("\"top\""));
@@ -931,7 +1437,10 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn help_filter_needs_every_word_somewhere_in_the_row() {
-        let e = HelpEntry { keys: "S", description: "Mark spam / not spam (+spam -inbox)" };
+        let e = HelpEntry {
+            keys: "S",
+            description: "Mark spam / not spam (+spam -inbox)",
+        };
         let m = |f: &str| help_entry_matches(f, "Thread List", e.keys, e.description);
         assert!(m(""));
         assert!(m("SPAM"));

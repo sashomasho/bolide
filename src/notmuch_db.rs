@@ -280,13 +280,13 @@ pub fn spawn_search(
 
     std::thread::spawn(move || {
         let is_stale = || active_generation.load(Ordering::Acquire) != generation;
-        if let Err(err) = run_search(&query, generation, &is_stale, &tx) {
-            if !is_stale() {
-                let _ = tx.send(SearchEvent::Error {
-                    generation,
-                    message: format!("{err:#}"),
-                });
-            }
+        if let Err(err) = run_search(&query, generation, &is_stale, &tx)
+            && !is_stale()
+        {
+            let _ = tx.send(SearchEvent::Error {
+                generation,
+                message: format!("{err:#}"),
+            });
         }
     });
 
@@ -322,7 +322,7 @@ fn run_search(
         batch.push(thread_row(&thread));
         count += 1;
 
-        if count % CANCEL_CHECK_EVERY == 0 && is_stale() {
+        if count.is_multiple_of(CANCEL_CHECK_EVERY) && is_stale() {
             return Ok(());
         }
 
@@ -500,11 +500,7 @@ pub fn first_sender_query(thread_id: &str) -> Result<Option<String>> {
     Ok(from_sender_query(&from))
 }
 
-fn collect_message_tree(
-    msg: &notmuch::Message,
-    depth: usize,
-    out: &mut Vec<ThreadMessageMeta>,
-) {
+fn collect_message_tree(msg: &notmuch::Message, depth: usize, out: &mut Vec<ThreadMessageMeta>) {
     let tags: Vec<String> = msg.tags().collect();
     let unread = tags.iter().any(|t| t == "unread");
     let header = |name: &str| {
@@ -759,8 +755,7 @@ fn apply_tag_ops(db: &Database, ops: &[TagOp<'_>]) -> Result<Vec<TagChange>> {
         let mut changes = Vec::new();
         for TagOp { msg, add, remove } in ops {
             let before: BTreeSet<String> = msg.tags().collect();
-            if add.iter().all(|t| before.contains(t))
-                && !remove.iter().any(|t| before.contains(t))
+            if add.iter().all(|t| before.contains(t)) && !remove.iter().any(|t| before.contains(t))
             {
                 continue;
             }
@@ -870,7 +865,9 @@ mod tests {
     #[test]
     fn nul_bytes_are_errors_not_panics() {
         assert!(check_tags(&["inbox".to_string(), "ärger".to_string()]).is_ok());
-        let err = check_tags(&["in\0box".to_string()]).unwrap_err().to_string();
+        let err = check_tags(&["in\0box".to_string()])
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("NUL"), "{err}");
         assert!(no_nul("the query", "tag:inbox and from:ä").is_ok());
         assert!(no_nul("the query", "tag:in\0box").is_err());

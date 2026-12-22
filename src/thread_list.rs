@@ -9,33 +9,33 @@
 //!   virtualized scrolling over tens of thousands of threads
 //! - `EventEmitter<OpenThreadEvent>` to decouple the list from the message viewer
 
-use crate::dates;
-use crate::perf;
-use crate::wheel;
-use crate::menu::{self, MenuItem, MenuRequest, MenuRun};
-use crate::toolbar::{self, Tool, ToolbarColors};
+use crate::addresses;
 use crate::config::{
     AppConfig, DEFAULT_AUTHORS_WIDTH_PX, DEFAULT_DATE_WIDTH_PX, DatePosition, RowSpacing,
     StatusIconsPosition,
 };
+use crate::dates;
 use crate::icons::{lucide_icon, tag_icon_tooltip};
 use crate::keymap::{
     CompleteAccept, CompleteNext, CompletePrev, ListArchive, ListBottom, ListClearMarks,
     ListDelete, ListDown, ListEditTags, ListHalfPageDown, ListHalfPageUp, ListMarkAll,
-    ListNextUnread, ListOpen, ListOpenTab, ListPageDown, ListPageUp, ListPrevUnread, ListRefresh, ListSearch,
-    ListSender, ListSpam, ListToggleFlag, ListToggleMark, ListToggleUnread, ListTop, ListUp,
-    ListVisual, QueryEscape, SaveCurrentSearch, UndoTag, ZoomReset,
+    ListNextUnread, ListOpen, ListOpenTab, ListPageDown, ListPageUp, ListPrevUnread, ListRefresh,
+    ListSearch, ListSender, ListSpam, ListToggleFlag, ListToggleMark, ListToggleUnread, ListTop,
+    ListUp, ListVisual, QueryEscape, SaveCurrentSearch, UndoTag, ZoomReset,
 };
+use crate::menu::{self, MenuItem, MenuRequest, MenuRun};
 use crate::notmuch_db::{
     DbRevision, SearchChanges, SearchEvent, TagUpdate, ThreadRow, all_tags as load_all_tags,
     changes_since, spawn_search,
 };
-use crate::addresses;
+use crate::perf;
 use crate::query_history;
 use crate::tag_complete::{
     QueryTagTerm, QueryTermKind, accept_query_tag, bare_address, complete_query_tags,
     preview_query_tag, query_tag_term,
 };
+use crate::toolbar::{self, Tool, ToolbarColors};
+use crate::wheel;
 use crate::zoom::AppZoom;
 use gpui_kit::component::{
     ActiveTheme, Sizable,
@@ -148,8 +148,15 @@ struct ColumnDrag {
 #[derive(Clone, Debug)]
 enum SearchStatus {
     /// `first_ms`: when the first batch arrived (for the perf stats).
-    Searching { first_ms: Option<f32> },
-    Done { count: usize, elapsed_ms: f64, first_ms: Option<f32>, total_ms: f32 },
+    Searching {
+        first_ms: Option<f32>,
+    },
+    Done {
+        count: usize,
+        elapsed_ms: f64,
+        first_ms: Option<f32>,
+        total_ms: f32,
+    },
     Error(String),
 }
 
@@ -393,7 +400,9 @@ impl ThreadListView {
                             } if g == current => {
                                 this.threads.extend(threads);
                                 let first_ms = match this.status {
-                                    SearchStatus::Searching { first_ms: Some(ms), .. } => ms,
+                                    SearchStatus::Searching {
+                                        first_ms: Some(ms), ..
+                                    } => ms,
                                     _ => perf::ms_since(t0),
                                 };
                                 this.status = SearchStatus::Searching {
@@ -426,14 +435,13 @@ impl ThreadListView {
                                             this.threads.iter().map(|r| r.id.as_str()).collect();
                                         this.marked.retain(|id| present.contains(id.as_str()));
                                     }
-                                    if let Some(ref target_id) = restore_id {
-                                        if let Some(pos) =
+                                    if let Some(ref target_id) = restore_id
+                                        && let Some(pos) =
                                             this.threads.iter().position(|r| &r.id == target_id)
-                                        {
-                                            this.selected_index = pos;
-                                            this.scroll_handle
-                                                .scroll_to_item(pos, ScrollStrategy::Nearest);
-                                        }
+                                    {
+                                        this.selected_index = pos;
+                                        this.scroll_handle
+                                            .scroll_to_item(pos, ScrollStrategy::Nearest);
                                     }
                                 }
                                 if !this.threads.is_empty()
@@ -580,10 +588,10 @@ impl ThreadListView {
                 .collect();
         }
 
-        if let Some(ref target_id) = sel_id {
-            if let Some(&ix) = index_by_id.get(target_id) {
-                self.selected_index = ix;
-            }
+        if let Some(ref target_id) = sel_id
+            && let Some(&ix) = index_by_id.get(target_id)
+        {
+            self.selected_index = ix;
         }
         if !self.threads.is_empty() && self.selected_index >= self.threads.len() {
             self.selected_index = self.threads.len() - 1;
@@ -726,7 +734,11 @@ impl ThreadListView {
     /// any are marked, otherwise the currently focused thread.
     fn target_rows(&self) -> Vec<&ThreadRow> {
         if let Some(ids) = &self.menu_targets {
-            return self.threads.iter().filter(|r| ids.contains(&r.id)).collect();
+            return self
+                .threads
+                .iter()
+                .filter(|r| ids.contains(&r.id))
+                .collect();
         }
         if !self.marked.is_empty() {
             let rows: Vec<&ThreadRow> = self
@@ -821,7 +833,10 @@ impl ThreadListView {
             MenuRun::new(move |_, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                 let _ = weak.update(cx, |_, cx| {
-                    cx.emit(ThreadListEvent::Toast(format!("Copied {what}: {text}"), false))
+                    cx.emit(ThreadListEvent::Toast(
+                        format!("Copied {what}: {text}"),
+                        false,
+                    ))
                 });
             })
         };
@@ -834,8 +849,18 @@ impl ThreadListView {
         };
 
         let mut items = vec![
-            item("external-link", "Open".into(), key(&ListOpen), on_row(|this, ix, cx| this.open_thread_at(ix, false, cx))),
-            item("app-window", "Open in tab".into(), key(&ListOpenTab), on_row(|this, ix, cx| this.open_thread_at(ix, true, cx))),
+            item(
+                "external-link",
+                "Open".into(),
+                key(&ListOpen),
+                on_row(|this, ix, cx| this.open_thread_at(ix, false, cx)),
+            ),
+            item(
+                "app-window",
+                "Open in tab".into(),
+                key(&ListOpenTab),
+                on_row(|this, ix, cx| this.open_thread_at(ix, true, cx)),
+            ),
             item(
                 "user-search",
                 "More from sender".into(),
@@ -851,7 +876,14 @@ impl ThreadListView {
             MenuItem::Separator,
             item(
                 if has("inbox") { "archive" } else { "inbox" },
-                format!("{}{n}", if has("inbox") { "Archive" } else { "Back to inbox" }),
+                format!(
+                    "{}{n}",
+                    if has("inbox") {
+                        "Archive"
+                    } else {
+                        "Back to inbox"
+                    }
+                ),
                 key(&ListArchive),
                 run(Self::archive),
             ),
@@ -870,7 +902,14 @@ impl ThreadListView {
             MenuItem::Separator,
             item(
                 if has("unread") { "mail-open" } else { "mail" },
-                format!("{}{n}", if has("unread") { "Mark read" } else { "Mark unread" }),
+                format!(
+                    "{}{n}",
+                    if has("unread") {
+                        "Mark read"
+                    } else {
+                        "Mark unread"
+                    }
+                ),
                 key(&ListToggleUnread),
                 run(Self::toggle_unread),
             ),
@@ -880,7 +919,12 @@ impl ThreadListView {
                 key(&ListToggleFlag),
                 run(Self::toggle_flag),
             ),
-            item("tag", format!("Edit tags…{n}"), key(&ListEditTags), run(Self::edit_tags_on_targets)),
+            item(
+                "tag",
+                format!("Edit tags…{n}"),
+                key(&ListEditTags),
+                run(Self::edit_tags_on_targets),
+            ),
             MenuItem::Separator,
             item(
                 if on_marked { "square-check" } else { "square" },
@@ -890,11 +934,21 @@ impl ThreadListView {
             ),
         ];
         if !self.marked.is_empty() {
-            items.push(item("x", "Clear marks".into(), key(&ListClearMarks), run(Self::clear_marks)));
+            items.push(item(
+                "x",
+                "Clear marks".into(),
+                key(&ListClearMarks),
+                run(Self::clear_marks),
+            ));
         }
         items.extend([
             MenuItem::Separator,
-            item("copy", "Copy subject".into(), None, copy("subject", row.subject.clone())),
+            item(
+                "copy",
+                "Copy subject".into(),
+                None,
+                copy("subject", row.subject.clone()),
+            ),
             item(
                 "fingerprint-pattern",
                 "Copy thread query".into(),
@@ -1006,8 +1060,8 @@ impl ThreadListView {
         } else {
             base_label.to_string()
         };
-        let confirm = (n >= BULK_CONFIRM_THRESHOLD)
-            .then(|| (format!("{base_label} {n} threads?"), false));
+        let confirm =
+            (n >= BULK_CONFIRM_THRESHOLD).then(|| (format!("{base_label} {n} threads?"), false));
         let ended_visual = self.visual.take().is_some();
         cx.emit(ThreadListEvent::MutateThreadsTags {
             thread_ids,
@@ -1109,7 +1163,10 @@ impl ThreadListView {
 
     /// Whether the query bar has focus.
     pub fn query_focused(&self, window: &Window, cx: &App) -> bool {
-        self.query_input.read(cx).focus_handle(cx).contains_focused(window, cx)
+        self.query_input
+            .read(cx)
+            .focus_handle(cx)
+            .contains_focused(window, cx)
     }
 
     pub fn focus_query_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1161,7 +1218,11 @@ impl ThreadListView {
         }
         // While walking, the list stays the one for what was typed.
         if let Some(walk) = &self.query_walk {
-            return Some((walk.typed.clone(), walk.term.clone(), walk.candidates.clone()));
+            return Some((
+                walk.typed.clone(),
+                walk.term.clone(),
+                walk.candidates.clone(),
+            ));
         }
         let state = self.query_input.read(cx);
         let raw = state.value().to_string();
@@ -1184,14 +1245,25 @@ impl ThreadListView {
     /// Walk the suggestions: put the next (`delta` 1) or previous (-1) one in
     /// the query, and past either end what was typed.
     /// False when there are no suggestions to walk.
-    fn step_query_suggestion(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn step_query_suggestion(
+        &mut self,
+        delta: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.query_walk.is_none() {
             let Some((typed, term, mut candidates)) = self.query_completion(cx) else {
                 return false;
             };
             candidates.truncate(QUERY_SUGGESTIONS);
             let caret = self.query_input.read(cx).cursor();
-            self.query_walk = Some(QueryWalk { typed, caret, term, candidates, sel: None });
+            self.query_walk = Some(QueryWalk {
+                typed,
+                caret,
+                term,
+                candidates,
+                sel: None,
+            });
         }
         let Some(walk) = self.query_walk.as_mut() else {
             return false;
@@ -1229,7 +1301,11 @@ impl ThreadListView {
                 HistoryWalk {
                     pos: entries.len(),
                     entries,
-                    prefix: if self.query_edited { shown.clone() } else { String::new() },
+                    prefix: if self.query_edited {
+                        shown.clone()
+                    } else {
+                        String::new()
+                    },
                     typed: shown.clone(),
                     caret: state.cursor(),
                 }
@@ -1336,16 +1412,21 @@ impl ThreadListView {
         };
         let in_inbox = targets.iter().any(|r| r.tags.iter().any(|t| t == "inbox"));
         let is_spam = has_sel && targets.iter().all(|r| r.tags.iter().any(|t| t == "spam"));
-        let is_deleted = has_sel && targets.iter().all(|r| r.tags.iter().any(|t| t == "deleted"));
+        let is_deleted = has_sel
+            && targets
+                .iter()
+                .all(|r| r.tags.iter().any(|t| t == "deleted"));
         let is_unread = targets.iter().any(|r| r.unread);
-        let is_flagged = targets.iter().any(|r| r.tags.iter().any(|t| t == "flagged"));
+        let is_flagged = targets
+            .iter()
+            .any(|r| r.tags.iter().any(|t| t == "flagged"));
 
         let weak = cx.weak_entity();
         // Runs `f` on this list (from a button, or the overflow menu).
         let on = |f: fn(&mut Self, &mut Context<Self>)| {
             let weak = weak.clone();
             MenuRun::new(move |_, cx| {
-                let _ = weak.update(cx, |this, cx| f(this, cx));
+                let _ = weak.update(cx, f);
             })
         };
 
@@ -1382,18 +1463,28 @@ impl ThreadListView {
                 if in_inbox { "archive" } else { "inbox" },
                 format!(
                     "{}{target_suffix}",
-                    if in_inbox { "Archive (a)" } else { "Move to inbox (a)" }
+                    if in_inbox {
+                        "Archive (a)"
+                    } else {
+                        "Move to inbox (a)"
+                    }
                 ),
                 false,
                 has_sel,
-                on(|this, cx| this.toggle_tag_on_targets("inbox", "Moved to inbox", "Archived", true, cx)),
+                on(|this, cx| {
+                    this.toggle_tag_on_targets("inbox", "Moved to inbox", "Archived", true, cx)
+                }),
             ),
             Tool::button(
                 "tb-spam",
                 "octagon-alert",
                 format!(
                     "{}{target_suffix}",
-                    if is_spam { "Not spam (S)" } else { "Mark spam (S)" }
+                    if is_spam {
+                        "Not spam (S)"
+                    } else {
+                        "Mark spam (S)"
+                    }
                 ),
                 is_spam,
                 has_sel,
@@ -1406,7 +1497,11 @@ impl ThreadListView {
                 "trash",
                 format!(
                     "{}{target_suffix}",
-                    if is_deleted { "Undelete (D)" } else { "Delete (D)" }
+                    if is_deleted {
+                        "Undelete (D)"
+                    } else {
+                        "Delete (D)"
+                    }
                 ),
                 is_deleted,
                 has_sel,
@@ -1420,7 +1515,11 @@ impl ThreadListView {
                 if is_unread { "mail-open" } else { "mail" },
                 format!(
                     "{}{target_suffix}",
-                    if is_unread { "Mark read (N)" } else { "Mark unread (N)" }
+                    if is_unread {
+                        "Mark read (N)"
+                    } else {
+                        "Mark unread (N)"
+                    }
                 ),
                 is_unread,
                 has_sel,
@@ -1437,7 +1536,9 @@ impl ThreadListView {
                 ),
                 is_flagged,
                 has_sel,
-                on(|this, cx| this.toggle_tag_on_targets("flagged", "Flagged", "Unflagged", false, cx)),
+                on(|this, cx| {
+                    this.toggle_tag_on_targets("flagged", "Flagged", "Unflagged", false, cx)
+                }),
             ),
             Tool::button(
                 "tb-tags",
@@ -1448,7 +1549,14 @@ impl ThreadListView {
                 on(|this, cx| this.edit_tags_on_targets(cx)),
             ),
             Tool::Sep,
-            Tool::button("tb-refresh", "refresh-cw", "Refresh ($ / r)", false, true, on(|this, cx| this.refresh(cx))),
+            Tool::button(
+                "tb-refresh",
+                "refresh-cw",
+                "Refresh ($ / r)",
+                false,
+                true,
+                on(|this, cx| this.refresh(cx)),
+            ),
             Tool::button(
                 "tb-undo",
                 "undo-2",
@@ -1467,12 +1575,17 @@ impl ThreadListView {
             ),
         ];
 
-        let input_focused = self.query_input.read(cx).focus_handle(cx).is_focused(window);
+        let input_focused = self
+            .query_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
         // Room in the row besides the query: padding, search icon, marks
         // pill, and the gaps between.
         let row_rem = toolbar::to_rems(self.toolbar_width.get(), window);
         let fixed_rem = 1.5 + 1.0 + 0.5 + 0.5 + if mark_count > 0 { 3.0 + 0.5 } else { 0.0 };
-        let cramped = row_rem.is_some_and(|w| w - fixed_rem - toolbar::row_rem(&tools) < QUERY_ROOMY_REM);
+        let cramped =
+            row_rem.is_some_and(|w| w - fixed_rem - toolbar::row_rem(&tools) < QUERY_ROOMY_REM);
         let suggest_strip = if input_focused {
             self.query_completion(cx).map(|(_, term, candidates)| {
                 const MAX_SHOWN: usize = QUERY_SUGGESTIONS;
@@ -1609,7 +1722,10 @@ impl ThreadListView {
                     .px_3()
                     .flex_shrink_0()
                     .h(rems(1.75 + 2.0 * 0.375))
-                    .child(toolbar::width_probe(self.toolbar_width.clone(), cx.entity_id()))
+                    .child(toolbar::width_probe(
+                        self.toolbar_width.clone(),
+                        cx.entity_id(),
+                    ))
                     .child(
                         lucide_icon("search")
                             .size_4()
@@ -1628,14 +1744,17 @@ impl ThreadListView {
                         let weak = cx.weak_entity();
                         let open_menu: Rc<dyn Fn(MenuRequest, &mut Window, &mut App)> =
                             Rc::new(move |req, _, cx| {
-                                let _ = weak.update(cx, |_, cx| cx.emit(ThreadListEvent::OpenContextMenu(req)));
+                                let _ = weak.update(cx, |_, cx| {
+                                    cx.emit(ThreadListEvent::OpenContextMenu(req))
+                                });
                             });
-                        el.when_some(mark_pill, |el, pill| el.child(pill)).child(toolbar::render(
-                            shown,
-                            overflow,
-                            ToolbarColors::from_theme(cx),
-                            open_menu,
-                        ))
+                        el.when_some(mark_pill, |el, pill| el.child(pill))
+                            .child(toolbar::render(
+                                shown,
+                                overflow,
+                                ToolbarColors::from_theme(cx),
+                                open_menu,
+                            ))
                     }),
             )
             .when_some(suggest_strip, |el, strip| el.child(strip))
@@ -1767,7 +1886,11 @@ impl ThreadListView {
                 } else {
                     slots.iter().filter(|s| s.is_some()).count()
                 };
-                let icons_rem = if icons == 0 { 0.0 } else { icons as f32 * 1.25 + 0.125 };
+                let icons_rem = if icons == 0 {
+                    0.0
+                } else {
+                    icons as f32 * 1.25 + 0.125
+                };
                 let mark_rem = if any_marked { 1.5 } else { 0.0 };
                 // Row padding, the scrollbar's gutter and a margin for the estimate.
                 let room = width - 1.5 - 1.0 - mark_rem - icons_rem;
@@ -1787,7 +1910,14 @@ impl ThreadListView {
                 .gap_1()
                 .flex_shrink_0();
             for tag in &all_tags[..shown] {
-                strip = strip.child(render_tag_chip("row-tag", ix, tag, cfg, theme.is_dark(), theme.muted_foreground));
+                strip = strip.child(render_tag_chip(
+                    "row-tag",
+                    ix,
+                    tag,
+                    cfg,
+                    theme.is_dark(),
+                    theme.muted_foreground,
+                ));
             }
             if !hidden_tags.is_empty() {
                 strip = strip.child(render_more_tags("row-tag-more", ix, &hidden_tags, cx));
@@ -1910,7 +2040,10 @@ impl ThreadListView {
                 .flex_row()
                 .items_center()
                 .gap_2()
-                .child(strike(div().flex_1().min_w_0().truncate().text_color(fg)).child(row.authors.clone()))
+                .child(
+                    strike(div().flex_1().min_w_0().truncate().text_color(fg))
+                        .child(row.authors.clone()),
+                )
                 .when_some(count_badge, |el, badge| el.child(badge.flex_shrink_0()))
                 .child(
                     div()
@@ -1920,8 +2053,14 @@ impl ThreadListView {
                         .text_color(theme.muted_foreground)
                         .child(date_label),
                 );
-            let subject = strike(div().flex_1().min_w_0().truncate().text_color(theme.foreground))
-                .child(row.subject.clone());
+            let subject = strike(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(theme.foreground),
+            )
+            .child(row.subject.clone());
             let meta = div()
                 .flex()
                 .flex_row()
@@ -1949,7 +2088,15 @@ impl ThreadListView {
                     .flex_1()
                     .min_w_0()
                     .child(authors_line)
-                    .child(div().flex().flex_row().items_center().gap_2().child(subject).child(meta))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(subject)
+                            .child(meta),
+                    )
             };
             div()
                 .flex_1()
@@ -1959,64 +2106,68 @@ impl ThreadListView {
                 .items_center()
                 .gap_2()
                 .font_weight(weight)
-                .when(stale || gone, |el| el.opacity(if gone { 0.45 } else { 0.4 }))
+                .when(stale || gone, |el| {
+                    el.opacity(if gone { 0.45 } else { 0.4 })
+                })
                 .when_some(mark_box, |el, box_el| el.child(box_el))
                 .child(column)
         } else {
             div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_3()
-            .font_weight(weight)
-            .when(stale || gone, |el| el.opacity(if gone { 0.45 } else { 0.4 }))
-            .when_some(mark_box, |el, box_el| el.child(box_el))
-            .when_some(date_first, |el, date| el.child(date))
-            .child(
-                div()
-                    .w(authors_w)
-                    .flex_shrink_0()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(fg)
-                            .when(gone, |mut el| {
-                                el.text_style().strikethrough = Some(StrikethroughStyle {
-                                    thickness: strike_thickness,
-                                    ..Default::default()
-                                });
-                                el
-                            })
-                            .child(row.authors.clone()),
-                    )
-                    .when_some(count_badge, |el, badge| el.child(badge.flex_shrink_0())),
-            )
-            .when_some(meta_strip, |el, meta| el.child(meta))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(theme.foreground)
-                    .when(gone, |mut el| {
-                        el.text_style().strikethrough = Some(StrikethroughStyle {
-                            thickness: strike_thickness,
-                            ..Default::default()
-                        });
-                        el
-                    })
-                    .child(row.subject.clone()),
-            )
-            .when_some(trailing_icons, |el, icons| el.child(icons))
-            .when_some(date_last, |el, date| el.child(date))
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .font_weight(weight)
+                .when(stale || gone, |el| {
+                    el.opacity(if gone { 0.45 } else { 0.4 })
+                })
+                .when_some(mark_box, |el, box_el| el.child(box_el))
+                .when_some(date_first, |el, date| el.child(date))
+                .child(
+                    div()
+                        .w(authors_w)
+                        .flex_shrink_0()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(fg)
+                                .when(gone, |mut el| {
+                                    el.text_style().strikethrough = Some(StrikethroughStyle {
+                                        thickness: strike_thickness,
+                                        ..Default::default()
+                                    });
+                                    el
+                                })
+                                .child(row.authors.clone()),
+                        )
+                        .when_some(count_badge, |el, badge| el.child(badge.flex_shrink_0())),
+                )
+                .when_some(meta_strip, |el, meta| el.child(meta))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme.foreground)
+                        .when(gone, |mut el| {
+                            el.text_style().strikethrough = Some(StrikethroughStyle {
+                                thickness: strike_thickness,
+                                ..Default::default()
+                            });
+                            el
+                        })
+                        .child(row.subject.clone()),
+                )
+                .when_some(trailing_icons, |el, icons| el.child(icons))
+                .when_some(date_last, |el, date| el.child(date))
         };
 
         div()
@@ -2121,7 +2272,8 @@ impl ThreadListView {
             .clamp(drag.start_width_px as i32 + (dx_screen * scale).round() as i32);
         let cur_w = drag.column.read_width(AppConfig::global(cx));
         if next_w != cur_w {
-            drag.column.write_width(cx.global_mut::<AppConfig>(), next_w);
+            drag.column
+                .write_width(cx.global_mut::<AppConfig>(), next_w);
             cx.notify();
         }
     }
@@ -2139,6 +2291,7 @@ impl ThreadListView {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_resize_handle(
         &self,
         id: &'static str,
@@ -2150,9 +2303,7 @@ impl ThreadListView {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let accent = cx.theme().list_active_border;
-        let dragging = self
-            .active_drag
-            .is_some_and(|drag| drag.column == column);
+        let dragging = self.active_drag.is_some_and(|drag| drag.column == column);
         let rem_px: f32 = window.rem_size().into();
         let edge_px = px(center_rem * rem_px - 4.0);
 
@@ -2162,7 +2313,13 @@ impl ThreadListView {
             .absolute()
             .top_0()
             .bottom_0()
-            .map(|el| if from_right { el.right(edge_px) } else { el.left(edge_px) })
+            .map(|el| {
+                if from_right {
+                    el.right(edge_px)
+                } else {
+                    el.left(edge_px)
+                }
+            })
             .w(px(8.0))
             .cursor_col_resize()
             .flex()
@@ -2184,7 +2341,11 @@ impl ThreadListView {
                         transparent_black()
                     })
                     .group_hover(group, move |s| {
-                        s.bg(if dragging { accent } else { accent.opacity(0.6) })
+                        s.bg(if dragging {
+                            accent
+                        } else {
+                            accent.opacity(0.6)
+                        })
                     }),
             )
     }
@@ -2218,7 +2379,12 @@ impl ThreadListView {
             SearchStatus::Searching { first_ms, .. } => {
                 (format!("searching…{}", first_page(first_ms)), false)
             }
-            SearchStatus::Done { count, elapsed_ms, first_ms, total_ms } => {
+            SearchStatus::Done {
+                count,
+                elapsed_ms,
+                first_ms,
+                total_ms,
+            } => {
                 let active_count = count.saturating_sub(stale_count);
                 let stale_suffix = if stale_count > 0 {
                     format!(" · {stale_count} no longer match ($ to drop)")
@@ -2246,9 +2412,7 @@ impl ThreadListView {
 
         let mark_count = self.marked.len();
         let mark_badge = if self.visual.is_some() {
-            Some(format!(
-                "-- VISUAL -- {mark_count} marked (Esc ends range)"
-            ))
+            Some(format!("-- VISUAL -- {mark_count} marked (Esc ends range)"))
         } else if mark_count > 0 {
             Some(format!("{mark_count} marked (Esc clears)"))
         } else {
@@ -2283,23 +2447,33 @@ impl ThreadListView {
                             .child(format!("{position}{}", if searching { " ⋯" } else { "" })),
                     )
                     .when_some(unread, |el, n| {
-                        el.child(div().flex_shrink_0().text_color(theme.muted_foreground).child("·"))
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .text_color(theme.muted_foreground)
-                                    .child(format!("{n} unread")),
-                            )
+                        el.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(theme.muted_foreground)
+                                .child("·"),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(theme.muted_foreground)
+                                .child(format!("{n} unread")),
+                        )
                     })
                     .when_some(mark_badge, |el, badge| {
-                        el.child(div().flex_shrink_0().text_color(theme.muted_foreground).child("·"))
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.primary)
-                                    .child(badge),
-                            )
+                        el.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(theme.muted_foreground)
+                                .child("·"),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.primary)
+                                .child(badge),
+                        )
                     })
                     .child(
                         div()
@@ -2322,7 +2496,9 @@ impl ThreadListView {
                     .items_center()
                     .gap_3()
                     .flex_shrink_0()
-                    .when(self.window_status, |el| el.children(perf::meter_element(cx)))
+                    .when(self.window_status, |el| {
+                        el.children(perf::meter_element(cx))
+                    })
                     .when(self.window_status && zoom_pct != 100, |el| {
                         el.child(
                             div()
@@ -2359,7 +2535,10 @@ impl Render for ThreadListView {
         // from the right.
         let date_at_end = cfg.date_position == DatePosition::End;
         let (date_handle_rem, authors_handle_rem) = if date_at_end {
-            (0.75 + date_rem + 0.375, 0.75 + mark_offset_rem + authors_rem + 0.375)
+            (
+                0.75 + date_rem + 0.375,
+                0.75 + mark_offset_rem + authors_rem + 0.375,
+            )
         } else {
             (
                 0.75 + mark_offset_rem + date_rem + 0.375,
@@ -2402,7 +2581,17 @@ impl Render for ThreadListView {
                             this.threads.get(ix).cloned().map(|row| {
                                 let marked = this.marked.contains(&row.id);
                                 let stale = this.stale_threads.contains(&row.id);
-                                Self::render_row(&row, ix, ix == selected, focused, marked, any_marked, stale, list_rem, cx)
+                                Self::render_row(
+                                    &row,
+                                    ix,
+                                    ix == selected,
+                                    focused,
+                                    marked,
+                                    any_marked,
+                                    stale,
+                                    list_rem,
+                                    cx,
+                                )
                             })
                         })
                         .collect()
@@ -2485,7 +2674,9 @@ impl Render for ThreadListView {
                     .key_context("ThreadList")
                     .on_action(cx.listener(|this, _: &ListDown, _, cx| this.move_by(1, cx)))
                     .on_action(cx.listener(|this, _: &ListUp, _, cx| this.move_by(-1, cx)))
-                    .on_action(cx.listener(|this, _: &ListHalfPageDown, _, cx| this.move_by(12, cx)))
+                    .on_action(
+                        cx.listener(|this, _: &ListHalfPageDown, _, cx| this.move_by(12, cx)),
+                    )
                     .on_action(cx.listener(|this, _: &ListHalfPageUp, _, cx| this.move_by(-12, cx)))
                     .on_action(cx.listener(|this, _: &ListPageDown, _, cx| this.move_by(24, cx)))
                     .on_action(cx.listener(|this, _: &ListPageUp, _, cx| this.move_by(-24, cx)))
@@ -2521,9 +2712,9 @@ impl Render for ThreadListView {
                     .on_action(cx.listener(|this, _: &ListArchive, _, cx| this.archive(cx)))
                     .on_action(cx.listener(|this, _: &ListSpam, _, cx| this.spam(cx)))
                     .on_action(cx.listener(|this, _: &ListDelete, _, cx| this.delete(cx)))
-                    .on_action(cx.listener(|this, _: &ListToggleUnread, _, cx| {
-                        this.toggle_unread(cx)
-                    }))
+                    .on_action(
+                        cx.listener(|this, _: &ListToggleUnread, _, cx| this.toggle_unread(cx)),
+                    )
                     .on_action(cx.listener(|this, _: &ListToggleFlag, _, cx| this.toggle_flag(cx)))
                     .on_action(cx.listener(|this, _: &ListEditTags, _, cx| {
                         this.edit_tags_on_targets(cx);
@@ -2579,7 +2770,11 @@ pub(crate) fn render_tag_chip(
             .justify_center()
             .flex_shrink_0()
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            .child(lucide_icon(icon_name).size_3p5().text_color(cfg.tag_icon_color(tag, muted_fg)))
+            .child(
+                lucide_icon(icon_name)
+                    .size_3p5()
+                    .text_color(cfg.tag_icon_color(tag, muted_fg)),
+            )
             .into_any_element();
     }
     let (pill_bg, pill_fg) = tag_colors(tag, dark, cfg);
@@ -2607,7 +2802,12 @@ pub(crate) enum TagBudget {
 }
 
 /// The "+N" badge for tags left out of a strip; its tooltip names them.
-pub(crate) fn render_more_tags(id: &'static str, ix: usize, hidden: &[String], cx: &App) -> AnyElement {
+pub(crate) fn render_more_tags(
+    id: &'static str,
+    ix: usize,
+    hidden: &[String],
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
     let tip = hidden.join(", ");
     div()
@@ -2633,8 +2833,7 @@ pub(crate) fn tag_pill_rem(tag: &str) -> f32 {
 
 /// Estimated width of `text` in ems of the UI font.
 pub(crate) fn text_em(text: &str) -> f32 {
-    text
-        .chars()
+    text.chars()
         .map(|c| match c {
             'i' | 'l' | 'j' | 't' | 'f' | 'r' | '.' | ',' | ':' | '\'' | '|' => 0.32,
             'm' | 'w' | 'M' | 'W' => 0.88,
@@ -2648,7 +2847,11 @@ pub(crate) fn text_em(text: &str) -> f32 {
 
 /// How many of `tags` (in order) fit in `budget`, keeping room for the
 /// "+N" badge when some are left out. `is_icon` tags take an icon's width.
-pub(crate) fn fit_tags(tags: &[&String], budget: TagBudget, is_icon: impl Fn(&str) -> bool) -> usize {
+pub(crate) fn fit_tags(
+    tags: &[&String],
+    budget: TagBudget,
+    is_icon: impl Fn(&str) -> bool,
+) -> usize {
     let room = match budget {
         TagBudget::Count(n) => return tags.len().min(n),
         TagBudget::Width(room) => room,
@@ -2767,7 +2970,9 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn tags_fill_the_room_and_leave_space_for_the_badge() {
-        let owned = tags(&["archive", "boza", "deleted", "draft", "work", "later", "todo"]);
+        let owned = tags(&[
+            "archive", "boza", "deleted", "draft", "work", "later", "todo",
+        ]);
         let all: Vec<&String> = owned.iter().collect();
         let no_icons = |_: &str| false;
         // A fixed count stops there.

@@ -20,9 +20,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{
-    Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
-};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
 use mail_parser::{Message, PartKind};
@@ -98,13 +96,15 @@ pub fn parse(v: &toml::Value, errors: &mut Vec<String>) -> Vec<PartFilter> {
             };
             items
                 .into_iter()
-                .filter_map(|v| match v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                    Some(s) => Some(s.to_lowercase()),
-                    None => {
-                        errors.push(format!("`part-filter[{i}].{k}` must be text, got {v}"));
-                        None
-                    }
-                })
+                .filter_map(
+                    |v| match v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        Some(s) => Some(s.to_lowercase()),
+                        None => {
+                            errors.push(format!("`part-filter[{i}].{k}` must be text, got {v}"));
+                            None
+                        }
+                    },
+                )
                 .collect()
         };
         let mime = list("mime", errors);
@@ -125,7 +125,9 @@ pub fn parse(v: &toml::Value, errors: &mut Vec<String>) -> Vec<PartFilter> {
             continue;
         };
         if mime.is_empty() && name.is_empty() {
-            errors.push(format!("`part-filter[{i}]` needs a `mime` or a `name` to match"));
+            errors.push(format!(
+                "`part-filter[{i}]` needs a `mime` or a `name` to match"
+            ));
             continue;
         }
         for k in t.keys() {
@@ -133,7 +135,11 @@ pub fn parse(v: &toml::Value, errors: &mut Vec<String>) -> Vec<PartFilter> {
                 errors.push(format!("Unknown key `part-filter[{i}].{k}`"));
             }
         }
-        out.push(PartFilter { mime, name, command: command.to_string() });
+        out.push(PartFilter {
+            mime,
+            name,
+            command: command.to_string(),
+        });
     }
     out
 }
@@ -206,18 +212,31 @@ fn matching<'f>(msg: &Message, filters: &'f [PartFilter]) -> Vec<Matched<'f>> {
             continue;
         };
         let content = match p.kind() {
-            PartKind::Text | PartKind::Html => {
-                p.text().map(|t| t.into_owned().into_bytes()).unwrap_or_default()
-            }
+            PartKind::Text | PartKind::Html => p
+                .text()
+                .map(|t| t.into_owned().into_bytes())
+                .unwrap_or_default(),
             _ => p.decoded().into_owned(),
         };
         // The same event as alternative and attachment: line ends aside.
         let mut key: Vec<u8> = content.iter().copied().filter(|&b| b != b'\r').collect();
-        key.truncate(key.len() - key.iter().rev().take_while(|b| b.is_ascii_whitespace()).count());
+        key.truncate(
+            key.len()
+                - key
+                    .iter()
+                    .rev()
+                    .take_while(|b| b.is_ascii_whitespace())
+                    .count(),
+        );
         if content.iter().all(u8::is_ascii_whitespace) || !seen.insert(key) {
             continue;
         }
-        out.push(Matched { filter, name, mime, content });
+        out.push(Matched {
+            filter,
+            name,
+            mime,
+            content,
+        });
     }
     out
 }
@@ -258,8 +277,20 @@ fn run(command: &str, input: &[u8], mime: &str, name: Option<&str>) -> Result<St
         });
         rx
     };
-    let stdout = read_capped(child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>), MAX_OUTPUT);
-    let stderr = read_capped(child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>), 8 * 1024);
+    let stdout = read_capped(
+        child
+            .stdout
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Read + Send>),
+        MAX_OUTPUT,
+    );
+    let stderr = read_capped(
+        child
+            .stderr
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Read + Send>),
+        8 * 1024,
+    );
     let start = Instant::now();
     let status = loop {
         match child.try_wait() {
@@ -274,12 +305,20 @@ fn run(command: &str, input: &[u8], mime: &str, name: Option<&str>) -> Result<St
         }
     };
     // A grandchild may still hold the pipes open: don't wait for it forever.
-    let out = stdout.recv_timeout(Duration::from_secs(1)).unwrap_or_default();
-    let err = stderr.recv_timeout(Duration::from_millis(200)).unwrap_or_default();
+    let out = stdout
+        .recv_timeout(Duration::from_secs(1))
+        .unwrap_or_default();
+    let err = stderr
+        .recv_timeout(Duration::from_millis(200))
+        .unwrap_or_default();
     if !status.success() {
         let err = String::from_utf8_lossy(&err);
         let err = err.trim();
-        return Err(if err.is_empty() { status.to_string() } else { format!("{status}: {err}") });
+        return Err(if err.is_empty() {
+            status.to_string()
+        } else {
+            format!("{status}: {err}")
+        });
     }
     Ok(String::from_utf8_lossy(&out).trim_end().to_string())
 }
@@ -330,19 +369,26 @@ fn filter_parsed(msg: &Message, filters: &[PartFilter]) -> Vec<FilteredPart> {
     matching(msg, filters)
         .into_iter()
         .map(|m| {
-            let (text, error) = match run(&m.filter.command, &m.content, &m.mime, m.name.as_deref()) {
+            let (text, error) = match run(&m.filter.command, &m.content, &m.mime, m.name.as_deref())
+            {
                 Ok(t) => (t, None),
                 Err(e) => (String::new(), Some(e)),
             };
-            FilteredPart { name: m.name, mime: m.mime, command: m.filter.command.clone(), text, error }
+            FilteredPart {
+                name: m.name,
+                mime: m.mime,
+                command: m.filter.command.clone(),
+                text,
+                error,
+            }
         })
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use mail_parser::MessageParser;
     use super::*;
+    use mail_parser::MessageParser;
 
     fn filters(toml: &str) -> (Vec<PartFilter>, Vec<String>) {
         let doc: toml::Table = toml::from_str(toml).unwrap();
@@ -416,7 +462,11 @@ QkVHSU46VkNBTEVOREFSClNVTU1BUlk6w5xuZGVyCkVORDpWQ0FMRU5EQVIK\r\n\
         assert_eq!(m[0].mime, "text/calendar");
         assert!(String::from_utf8_lossy(&m[0].content).contains("SUMMARY:\u{dc}nder"));
         // Only the attachment matches by name: it is found on its own.
-        let f = vec![PartFilter { mime: vec![], name: vec!["*.ics".into()], command: String::new() }];
+        let f = vec![PartFilter {
+            mime: vec![],
+            name: vec!["*.ics".into()],
+            command: String::new(),
+        }];
         let m = matching(&msg, &f);
         assert_eq!((m.len(), m[0].name.as_deref()), (1, Some("invite.ics")));
     }
@@ -425,18 +475,33 @@ QkVHSU46VkNBTEVOREFSClNVTU1BUlk6w5xuZGVyCkVORDpWQ0FMRU5EQVIK\r\n\
     fn filters_a_message_once_per_part_and_reports_failures() {
         let msg = MessageParser::default().parse(INVITE.as_bytes()).unwrap();
         let f = vec![
-            PartFilter { mime: vec!["text/calendar".into()], name: vec![], command: "grep SUMMARY".into() },
-            PartFilter { mime: vec![], name: vec!["*.ics".into()], command: "exit 1".into() },
+            PartFilter {
+                mime: vec!["text/calendar".into()],
+                name: vec![],
+                command: "grep SUMMARY".into(),
+            },
+            PartFilter {
+                mime: vec![],
+                name: vec!["*.ics".into()],
+                command: "exit 1".into(),
+            },
         ];
         let out = filter_parsed(&msg, &f);
         // The attachment repeats the alternative: shown once, by the first filter.
         assert_eq!(out.len(), 1, "{out:?}");
         assert_eq!(out[0].text, "SUMMARY:\u{dc}nder");
         assert_eq!(out[0].error, None);
-        let f = vec![PartFilter { mime: vec![], name: vec!["*.ics".into()], command: "exit 1".into() }];
+        let f = vec![PartFilter {
+            mime: vec![],
+            name: vec!["*.ics".into()],
+            command: "exit 1".into(),
+        }];
         let out = filter_parsed(&msg, &f);
         assert_eq!(out[0].name.as_deref(), Some("invite.ics"));
-        assert!(out[0].error.as_deref().is_some_and(|e| e.contains('1')), "{out:?}");
+        assert!(
+            out[0].error.as_deref().is_some_and(|e| e.contains('1')),
+            "{out:?}"
+        );
     }
 
     #[::core::prelude::v1::test]

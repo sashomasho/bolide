@@ -193,10 +193,10 @@ pub fn resolve_icon_name(raw: &str) -> Option<&'static str> {
     if let Some(&exact) = ICON_SET.get(hyphenated.as_str()) {
         return Some(exact);
     }
-    if let Some(alias) = material_alias(lower.as_str()) {
-        if let Some(&exact) = ICON_SET.get(alias) {
-            return Some(exact);
-        }
+    if let Some(alias) = material_alias(lower.as_str())
+        && let Some(&exact) = ICON_SET.get(alias)
+    {
+        return Some(exact);
     }
     None
 }
@@ -340,8 +340,19 @@ mod tests {
     #[::core::prelude::v1::test]
     fn icons_used_by_menus_and_cards_exist() {
         for name in [
-            "funnel", "external-link", "copy", "lock", "lock-open", "triangle-alert", "shield",
-            "shield-check", "shield-alert", "shield-x", "app-window", "panel-right", "ellipsis",
+            "funnel",
+            "external-link",
+            "copy",
+            "lock",
+            "lock-open",
+            "triangle-alert",
+            "shield",
+            "shield-check",
+            "shield-alert",
+            "shield-x",
+            "app-window",
+            "panel-right",
+            "ellipsis",
         ] {
             assert!(ALL_ICONS.iter().any(|n| n == name), "missing icon {name}");
         }

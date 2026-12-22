@@ -59,14 +59,17 @@ fn record_in(path: &Path, query: &str) -> Result<(), String> {
     b.recursive(true);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
-    b.create(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    b.create(dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
 
     let tmp = dir.join(format!(".query-history.{}.tmp", std::process::id()));
     let mut o = fs::OpenOptions::new();
     o.write(true).create(true).truncate(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-    let mut f = o.open(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    let mut f = o
+        .open(&tmp)
+        .map_err(|e| format!("{}: {e}", tmp.display()))?;
     let mut text = history.join("\n");
     text.push('\n');
     f.write_all(text.as_bytes())
@@ -90,7 +93,13 @@ pub fn remember(mut history: Vec<String>, query: &str, max: usize) -> Vec<String
 /// `shown`. `history` is oldest first; `from == history.len()` means "not
 /// browsing". Going newer past the end returns `history.len()` (back to what
 /// was typed); `None` when there is nowhere to go.
-pub fn step(history: &[String], from: usize, dir: isize, prefix: &str, shown: &str) -> Option<usize> {
+pub fn step(
+    history: &[String],
+    from: usize,
+    dir: isize,
+    prefix: &str,
+    shown: &str,
+) -> Option<usize> {
     let mut i = from as isize + dir;
     while i >= 0 && (i as usize) < history.len() {
         let h = &history[i as usize];

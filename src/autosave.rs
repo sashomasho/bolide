@@ -23,7 +23,7 @@ static KEY_SEQ: AtomicU64 = AtomicU64::new(0);
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AutosaveRecord {
     pub start: ComposeStart,
-    pub draft: Draft,
+    pub draft: Box<Draft>,
 }
 
 /// An autosaved message discovered on startup.
@@ -175,13 +175,13 @@ mod tests {
                 thread_id: "0001".into(),
                 all: true,
             },
-            draft: Draft {
+            draft: Box::new(Draft {
                 from: "Alex <a@example.com>".into(),
                 to: "Bob <b@example.com>".into(),
                 subject: "Re: Test".into(),
                 body: "Half-written reply".into(),
                 ..Draft::default()
-            },
+            }),
         };
         let key = new_key();
         write_in(&base, &key, &rec).unwrap();

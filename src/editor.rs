@@ -99,7 +99,11 @@ fn build_command(configured: Option<&str>, path: &Path) -> Result<Command, Strin
     let editor = std::env::var("VISUAL")
         .ok()
         .filter(|s| !s.trim().is_empty())
-        .or_else(|| std::env::var("EDITOR").ok().filter(|s| !s.trim().is_empty()))
+        .or_else(|| {
+            std::env::var("EDITOR")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        })
         .unwrap_or_else(|| "vi".to_string());
 
     let (term, term_args) = detect_terminal().ok_or_else(|| {
@@ -169,16 +173,13 @@ mod tests {
     #[::core::prelude::v1::test]
     fn expand_command_handles_placeholder_and_append() {
         assert_eq!(expand_command("kitty -- nvim %f"), "kitty -- nvim \"$1\"");
-        assert_eq!(
-            expand_command("code --wait"),
-            "code --wait \"$1\""
-        );
+        assert_eq!(expand_command("code --wait"), "code --wait \"$1\"");
     }
 
     #[::core::prelude::v1::test]
     fn edit_externally_roundtrips_and_cleans_up() {
-        let out = edit_externally("hello\n", Some("sh -c 'printf \"world\\n\" >> \"$0\"' %f"))
-            .unwrap();
+        let out =
+            edit_externally("hello\n", Some("sh -c 'printf \"world\\n\" >> \"$0\"' %f")).unwrap();
         assert_eq!(out, "hello\nworld\n");
     }
 }
