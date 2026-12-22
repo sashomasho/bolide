@@ -482,6 +482,38 @@ impl ComposeView {
             )
             .child(div().flex_1().min_w_0().child(content))
     }
+
+    /// A toolbar button: icon and label, filled while `active`.
+    fn toolbar_icon_btn(
+        id: &'static str,
+        icon: &'static str,
+        label: &'static str,
+        active: bool,
+        theme: &Theme,
+        on_click: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    ) -> Stateful<Div> {
+        div()
+            .id(id)
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .text_xs()
+            .cursor_pointer()
+            .when(active, |d| {
+                d.bg(theme.primary).text_color(theme.primary_foreground)
+            })
+            .when(!active, |d| {
+                d.text_color(theme.foreground)
+                    .hover(|s| s.bg(theme.list_hover))
+            })
+            .on_mouse_down(MouseButton::Left, on_click)
+            .child(lucide_icon(icon).size_3p5())
+            .child(label)
+    }
 }
 
 impl Render for ComposeView {
@@ -807,7 +839,7 @@ impl Render for ComposeView {
                             .child(lucide_icon("send").size_3p5())
                             .child(if self.sending { "Sending…" } else { "Send" }),
                     )
-                    .child(self.toolbar_icon_btn(
+                    .child(Self::toolbar_icon_btn(
                         "compose-btn-attach",
                         "paperclip",
                         "Attach",
@@ -817,7 +849,7 @@ impl Render for ComposeView {
                             this.attach_files(window, cx);
                         }),
                     ))
-                    .child(self.toolbar_icon_btn(
+                    .child(Self::toolbar_icon_btn(
                         "compose-btn-sig",
                         "signature",
                         "Sig",
@@ -827,7 +859,7 @@ impl Render for ComposeView {
                             this.toggle_signature(window, cx);
                         }),
                     ))
-                    .child(self.toolbar_icon_btn(
+                    .child(Self::toolbar_icon_btn(
                         "compose-btn-ext",
                         "terminal",
                         "Editor",
@@ -837,7 +869,7 @@ impl Render for ComposeView {
                             this.edit_externally(window, cx);
                         }),
                     ))
-                    .child(self.toolbar_icon_btn(
+                    .child(Self::toolbar_icon_btn(
                         "compose-btn-save",
                         "save",
                         if self.saving { "Saving…" } else { "Draft" },
@@ -847,7 +879,7 @@ impl Render for ComposeView {
                             this.save_draft_now(window, cx);
                         }),
                     ))
-                    .child(self.toolbar_icon_btn(
+                    .child(Self::toolbar_icon_btn(
                         "compose-btn-discard",
                         "trash",
                         "Discard",
@@ -875,39 +907,5 @@ impl Render for ComposeView {
             .when_some(self.pending_confirm.as_ref(), |el, confirm| {
                 el.child(self.render_confirm_modal(confirm, &theme, cx))
             })
-    }
-}
-
-impl ComposeView {
-    fn toolbar_icon_btn(
-        &self,
-        id: &'static str,
-        icon: &'static str,
-        label: &'static str,
-        active: bool,
-        theme: &Theme,
-        on_click: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
-    ) -> Stateful<Div> {
-        div()
-            .id(id)
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_1()
-            .px_2()
-            .py_1()
-            .rounded_md()
-            .text_xs()
-            .cursor_pointer()
-            .when(active, |d| {
-                d.bg(theme.primary).text_color(theme.primary_foreground)
-            })
-            .when(!active, |d| {
-                d.text_color(theme.foreground)
-                    .hover(|s| s.bg(theme.list_hover))
-            })
-            .on_mouse_down(MouseButton::Left, on_click)
-            .child(lucide_icon(icon).size_3p5())
-            .child(label)
     }
 }
