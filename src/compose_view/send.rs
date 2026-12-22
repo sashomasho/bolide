@@ -4,7 +4,7 @@ use crate::compose::{self, Draft};
 use crate::config::AppConfig;
 use crate::icons::lucide_icon;
 use crate::{attachments, keymap};
-use drafts::draft_snapshot;
+use drafts::DraftContent;
 use gpui_kit::component::Theme;
 use gpui_kit::prelude::FluentBuilder;
 
@@ -117,7 +117,7 @@ impl ComposeView {
                 this.sending = false;
                 match res {
                     Ok(result) => {
-                        this.initial_snapshot = draft_snapshot(&sent_draft);
+                        this.saved_content = Some(DraftContent::of(&sent_draft).into_owned());
                         this.clear_autosave(cx);
                         cx.emit(ComposeEvent::Sent { result });
                     }

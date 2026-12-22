@@ -27,7 +27,7 @@ mod drafts;
 mod send;
 mod signature;
 use address_fields::{AddressField, AddressSugg};
-use drafts::draft_snapshot;
+use drafts::DraftContent;
 use send::PendingConfirm;
 
 /// How a `ComposeView` is initialized: freshly opened, or recovered from local autosave.
@@ -78,8 +78,9 @@ pub struct ComposeView {
     draft: Box<Draft>,
     loaded: bool,
     load_error: Option<String>,
-    /// Snapshot of `draft` at load / last save / send, for dirty detection.
-    initial_snapshot: String,
+    /// What `draft` held at load / last save / send, for dirty detection;
+    /// `None` before loading and for a recovered autosave, which is unsaved.
+    saved_content: Option<DraftContent<'static>>,
 
     /// Signature tracking (matches `notmuch-tauri` behavior).
     sig: String,
@@ -226,7 +227,7 @@ impl ComposeView {
             draft: Box::new(Draft::default()),
             loaded: false,
             load_error: None,
-            initial_snapshot: String::new(),
+            saved_content: None,
             sig: String::new(),
             tail: String::new(),
             signs: false,
@@ -309,7 +310,7 @@ impl ComposeView {
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.loaded && draft_snapshot(&self.draft) != self.initial_snapshot
+        self.loaded && self.saved_content.as_ref() != Some(&DraftContent::of(&self.draft))
     }
 
     pub fn is_busy(&self) -> bool {

@@ -4,18 +4,71 @@ use crate::autosave::{self, AutosaveRecord};
 use crate::compose::{self, ComposeStart, Draft};
 use crate::config::AppConfig;
 use gpui_kit::component::input::Position;
+use std::borrow::Cow;
 use std::time::Duration;
 
 use super::*;
 
-pub(super) fn draft_snapshot(d: &Draft) -> String {
-    let carried: Vec<usize> = d.attachments.iter().map(|a| a.index).collect();
-    let msgs: Vec<&str> = d.messages.iter().map(|m| m.id.as_str()).collect();
-    let files: Vec<&str> = d.files.iter().map(|f| f.path.as_str()).collect();
-    format!(
-        "{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{:?}\x1f{:?}\x1f{:?}",
-        d.from, d.to, d.cc, d.bcc, d.subject, d.body, carried, msgs, files
-    )
+/// What the user can edit in a draft, to tell whether it changed since it
+/// was loaded, saved or sent. Bookkeeping such as `draft_id` and the reply
+/// headers is left out: saving sets `draft_id`, which isn't an edit.
+///
+/// [`DraftContent::of`] borrows the draft's text, so comparing the draft as
+/// it is now costs no copy of the body; the stored copy is
+/// [`DraftContent::into_owned`].
+#[derive(Debug, PartialEq)]
+pub(super) struct DraftContent<'a> {
+    from: Cow<'a, str>,
+    to: Cow<'a, str>,
+    cc: Cow<'a, str>,
+    bcc: Cow<'a, str>,
+    subject: Cow<'a, str>,
+    body: Cow<'a, str>,
+    /// Indexes of the original message's attachments carried along.
+    carried: Vec<usize>,
+    /// Ids of the messages attached whole.
+    messages: Vec<Cow<'a, str>>,
+    /// Paths of the local files attached.
+    files: Vec<Cow<'a, str>>,
+}
+
+impl<'a> DraftContent<'a> {
+    pub(super) fn of(d: &'a Draft) -> Self {
+        Self {
+            from: Cow::Borrowed(&d.from),
+            to: Cow::Borrowed(&d.to),
+            cc: Cow::Borrowed(&d.cc),
+            bcc: Cow::Borrowed(&d.bcc),
+            subject: Cow::Borrowed(&d.subject),
+            body: Cow::Borrowed(&d.body),
+            carried: d.attachments.iter().map(|a| a.index).collect(),
+            messages: d
+                .messages
+                .iter()
+                .map(|m| Cow::Borrowed(m.id.as_str()))
+                .collect(),
+            files: d
+                .files
+                .iter()
+                .map(|f| Cow::Borrowed(f.path.as_str()))
+                .collect(),
+        }
+    }
+
+    pub(super) fn into_owned(self) -> DraftContent<'static> {
+        let own = |c: Cow<'a, str>| Cow::Owned(c.into_owned());
+        DraftContent {
+            from: own(self.from),
+            to: own(self.to),
+            cc: own(self.cc),
+            bcc: own(self.bcc),
+            subject: own(self.subject),
+            body: own(self.body),
+            carried: self.carried,
+            messages: self.messages.into_iter().map(own).collect(),
+            files: self.files.into_iter().map(own).collect(),
+        }
+    }
 }
 
 impl ComposeView {
@@ -137,11 +190,7 @@ impl ComposeView {
             .update(cx, |s, cx| s.set_value(draft.body.clone(), window, cx));
 
         // Recovered unsent messages start dirty so closing asks before discarding.
-        self.initial_snapshot = if self.recovered {
-            String::new()
-        } else {
-            draft_snapshot(&draft)
-        };
+        self.saved_content = (!self.recovered).then(|| DraftContent::of(&draft).into_owned());
         let title = Self::tab_title_for(&self.start, &draft.subject);
         self.draft = draft;
         self.loaded = true;
@@ -181,7 +230,7 @@ impl ComposeView {
             return;
         }
         let compose_cfg = AppConfig::global(cx).compose.clone();
-        let snapshot_before = draft_snapshot(&self.draft);
+        let content_before = DraftContent::of(&self.draft).into_owned();
         let to_save = self.draft.clone();
         self.saving = true;
         self.error = None;
@@ -197,7 +246,7 @@ impl ComposeView {
                 match res {
                     Ok(saved) => {
                         this.draft.draft_id = Some(saved.id);
-                        this.initial_snapshot = snapshot_before;
+                        this.saved_content = Some(content_before);
                         this.recovered = false;
                         this.schedule_autosave(cx);
                         cx.emit(ComposeEvent::DraftSaved {
@@ -212,5 +261,30 @@ impl ComposeView {
                 cx.notify();
             });
         }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn draft_content_sees_edits_but_not_bookkeeping() {
+        let mut draft = Draft {
+            to: "a@example.org".into(),
+            body: "Hello".into(),
+            ..Draft::default()
+        };
+        let saved = DraftContent::of(&draft).into_owned();
+        assert_eq!(saved, DraftContent::of(&draft));
+
+        // Saving sets the draft id: not an edit.
+        draft.draft_id = Some("id@example.org".into());
+        assert_eq!(saved, DraftContent::of(&draft));
+
+        // Text moving between fields is an edit, not the same content.
+        draft.to = "a@example.".into();
+        draft.cc = "org".into();
+        assert_ne!(saved, DraftContent::of(&draft));
     }
 }
