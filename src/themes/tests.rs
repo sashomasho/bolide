@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::Arc;
 
 fn user(src: &str) -> (Vec<Arc<Palette>>, Vec<String>) {
     let val: toml::Value = toml::from_str(src).unwrap();
