@@ -1,9 +1,14 @@
-use super::find_highlight::{clear_dom_find_highlights, update_active_mark_class};
+use super::document::{email_ua_stylesheets, force_html5_parsing};
+use super::find_highlight::{
+    apply_dom_find_highlights, clear_dom_find_highlights, update_active_mark_class,
+};
 use super::fit::MIN_FIT;
+use super::net::EmailNetProvider;
 use super::tiles::rasterize;
 use super::*;
 use blitz_dom::Point as DomPoint;
 use blitz_dom::local_name;
+use blitz_dom::{DocumentConfig, UserAgentStylesheet};
 use blitz_traits::net::{Bytes, NetHandler, NetProvider, Request};
 
 #[::core::prelude::v1::test]
