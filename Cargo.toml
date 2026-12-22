@@ -22,6 +22,7 @@ blitz-net = "=0.3.0-beta.8"
 blitz-paint = "=0.3.0-beta.8"
 blitz-traits = "=0.3.0-beta.8"
 clap = { version = "4", features = ["derive"] }
+color = "0.3"
 cursor-icon = "1.2"
 gpui-kit = { version = "1", default-features = false, features = ["gpui-pre", "component", "assets", "web-threads"] }
 html5ever = "0.40.1"

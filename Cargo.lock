@@ -1000,6 +1000,7 @@ dependencies = [
  "blitz-paint",
  "blitz-traits",
  "clap",
+ "color",
  "cursor-icon",
  "gpui-kit",
  "html5ever 0.40.1",
