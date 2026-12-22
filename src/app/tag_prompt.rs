@@ -23,6 +23,7 @@ use gpui_kit::{
     px, rems, rgba, transparent_black,
 };
 
+use super::tags::format_tag_label;
 use super::*;
 
 pub(super) struct TagPromptState {
