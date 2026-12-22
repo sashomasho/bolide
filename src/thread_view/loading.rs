@@ -18,6 +18,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use super::header::escape_html;
 use super::*;
 
 impl ThreadView {
