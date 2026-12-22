@@ -573,8 +573,11 @@ impl Render for SidebarView {
             .flex()
             .flex_col()
             .bg(sidebar_bg)
-            .when(focused, |el| el.border_r_2().border_color(focus_border))
-            .when(!focused, |el| el.border_r_1().border_color(border))
+            // The focus stripe is drawn over the 1px border (see the end) rather
+            // than widening it, which would shift the badges by a pixel.
+            .relative()
+            .border_r_1()
+            .border_color(border)
             .child(
                 div()
                     .flex()
@@ -687,6 +690,19 @@ impl Render for SidebarView {
                         )
                     }),
             )
+            // Over the border and the pixel inside it: 2px wide, in place of a
+            // 2px border, without taking room from the rows.
+            .when(focused, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right(px(-1.))
+                        .w(px(2.))
+                        .bg(focus_border),
+                )
+            })
     }
 }
 
