@@ -1,5 +1,7 @@
+use super::find_highlight::{clear_dom_find_highlights, update_active_mark_class};
 use super::fit::MIN_FIT;
 use super::*;
+use blitz_dom::local_name;
 use blitz_traits::net::{Bytes, NetHandler, NetProvider, Request};
 
 #[::core::prelude::v1::test]
