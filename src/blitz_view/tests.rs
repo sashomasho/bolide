@@ -1,3 +1,4 @@
+use super::fit::MIN_FIT;
 use super::*;
 
 #[::core::prelude::v1::test]
