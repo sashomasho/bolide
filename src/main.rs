@@ -234,6 +234,9 @@ fn main() {
 }
 
 #[cfg(test)]
+mod layers;
+
+#[cfg(test)]
 mod display_tests {
     use super::display_check;
 
