@@ -1,6 +1,7 @@
 //! User themes from the config: `[themes.<name>]` tables and base16 schemes.
 
 use std::borrow::Cow;
+use std::path::Path;
 use std::sync::Arc;
 
 use crate::{base16, config};
@@ -37,7 +38,7 @@ const USER_KEYS: &[&str] = &[
 /// shades. Problems go to `errors`.
 pub fn parse_user_themes(
     val: &toml::Value,
-    dir: &std::path::Path,
+    dir: &Path,
     errors: &mut Vec<String>,
 ) -> Vec<Arc<Palette>> {
     let Some(table) = val.as_table() else {
@@ -82,8 +83,8 @@ struct Base16Scheme {
 /// read or misses slots.
 fn base16_scheme(
     at: &str,
-    t: &toml::map::Map<String, toml::Value>,
-    dir: &std::path::Path,
+    t: &toml::Table,
+    dir: &Path,
     errors: &mut Vec<String>,
 ) -> Result<Option<Base16Scheme>, ()> {
     let mut scheme = base16::SchemeFile::default();
@@ -144,8 +145,8 @@ fn base16_scheme(
 fn parse_user_theme(
     name: String,
     at: &str,
-    t: &toml::map::Map<String, toml::Value>,
-    dir: &std::path::Path,
+    t: &toml::Table,
+    dir: &Path,
     errors: &mut Vec<String>,
 ) -> Option<Palette> {
     let scheme = base16_scheme(at, t, dir, errors).ok()?;

@@ -1,6 +1,11 @@
 //! The status bar's theme button and menu.
 
+use crate::config::AppConfig;
+use crate::icons::lucide_icon;
 use crate::keymap;
+use crate::menu::{MenuItem, MenuRequest, MenuRun};
+use gpui_kit::component::{ActiveTheme, tooltip::Tooltip};
+use gpui_kit::*;
 
 use super::*;
 
@@ -25,12 +30,8 @@ pub fn label(name: &str) -> String {
 /// The status bar's theme menu: the system's light or dark, light, dark, the
 /// built-in schemes, then the user's own, with a check by the one in use. Choosing one switches to it
 /// and saves it (`SetTheme`).
-pub fn menu(
-    position: gpui_kit::Point<gpui_kit::Pixels>,
-    cx: &gpui_kit::App,
-) -> crate::menu::MenuRequest {
-    use crate::menu::{MenuItem, MenuRun};
-    let cfg = crate::config::AppConfig::global(cx);
+pub fn menu(position: Point<Pixels>, cx: &App) -> MenuRequest {
+    let cfg = AppConfig::global(cx);
     let current = cfg.theme.name();
     let item = |name: &str, label: String| {
         let name = name.to_string();
@@ -59,7 +60,7 @@ pub fn menu(
                 .map(|p| item(&p.name, label(&p.name))),
         );
     }
-    crate::menu::MenuRequest {
+    MenuRequest {
         position,
         header: Some("Theme".to_string()),
         items,
@@ -69,11 +70,9 @@ pub fn menu(
 /// The status bar's theme button, which opens `menu` through `open`.
 pub fn status_button(
     id: &'static str,
-    open: impl Fn(crate::menu::MenuRequest, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
-    cx: &gpui_kit::App,
-) -> impl gpui_kit::IntoElement {
-    use gpui_kit::component::{ActiveTheme, tooltip::Tooltip};
-    use gpui_kit::*;
+    open: impl Fn(MenuRequest, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> impl IntoElement {
     let theme = cx.theme();
     let (muted, fg, hover_bg) = (theme.muted_foreground, theme.foreground, theme.muted);
     div()
@@ -91,5 +90,5 @@ pub fn status_button(
             let req = menu(event.position, cx);
             open(req, window, cx);
         })
-        .child(crate::icons::lucide_icon("palette").size_3p5())
+        .child(lucide_icon("palette").size_3p5())
 }
