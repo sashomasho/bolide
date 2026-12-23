@@ -688,6 +688,8 @@ fn font_lists_without_a_generic_family_get_one() {
 <div id="t" style="font-family: 'Times New Roman'">x</div>
 <div id="c" style="font-family: Consolas, NoSuchFont">x</div>
 <div id="g" style="font-family: Verdana, serif">x</div>
+<div id="e" style="font-family: 'Segoe UI', emoji">x</div>
+<div id="s" style="font-family: system-ui">x</div>
 </body></html>"#;
     let doc = laid_out(html, 800);
     let family = |sel: &str| {
@@ -699,6 +701,9 @@ fn font_lists_without_a_generic_family_get_one() {
     assert_eq!(family("#t"), "Times New Roman, serif");
     assert_eq!(family("#c"), "Consolas, NoSuchFont, monospace");
     assert_eq!(family("#g"), "Verdana, serif");
+    // Generic families in CSS that Blitz reads as font names.
+    assert_eq!(family("#e"), "Segoe UI, emoji, sans-serif");
+    assert_eq!(family("#s"), "system-ui, sans-serif");
 }
 
 #[::core::prelude::v1::test]

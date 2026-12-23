@@ -489,21 +489,10 @@ const MONOSPACE_FAMILIES: &[&str] = &[
     "andale mono",
 ];
 
-const GENERIC_FAMILIES: &[&str] = &[
-    "serif",
-    "sans-serif",
-    "monospace",
-    "cursive",
-    "fantasy",
-    "system-ui",
-    "ui-serif",
-    "ui-sans-serif",
-    "ui-monospace",
-    "ui-rounded",
-    "emoji",
-    "math",
-    "fangsong",
-];
+/// The generic families Blitz's style engine knows. It reads the others
+/// CSS has (`system-ui`, `emoji`, `math`, `ui-serif` …) as font names, so a
+/// list ending in one still needs a generic family.
+const GENERIC_FAMILIES: &[&str] = &["serif", "sans-serif", "monospace", "cursive", "fantasy"];
 
 /// Mail names fonts without a generic fallback (`font-family: Verdana`). When
 /// none is installed Blitz uses its default font, serif, where mail clients
