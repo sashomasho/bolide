@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 mod document;
 mod find_highlight;
 mod fit;
+mod fonts;
 mod input;
 mod layout_fixes;
 mod net;
@@ -74,7 +75,7 @@ impl BlitzGlobals {
                     .build()
                     .expect("failed to start shared tokio runtime for Blitz"),
             );
-            let font_ctx = FontContext::new();
+            let font_ctx = fonts::font_context();
             let net_cache = Arc::new(Mutex::new(HashMap::new()));
             cx.set_global(Self {
                 rt,

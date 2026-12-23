@@ -1010,6 +1010,7 @@ dependencies = [
  "lettre",
  "mail-parser",
  "notmuch",
+ "parley",
  "serde",
  "serde_json",
  "smallvec",

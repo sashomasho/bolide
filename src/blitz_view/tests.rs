@@ -6,6 +6,7 @@ use super::find_highlight::{
     apply_dom_find_highlights, clear_dom_find_highlights, update_active_mark_class,
 };
 use super::fit::MIN_FIT;
+use super::fonts::{emoji_second, font_context};
 use super::net::EmailNetProvider;
 use super::tiles::rasterize;
 use super::*;
@@ -804,4 +805,63 @@ fn in_place_dom_find_highlights_and_restores_text_cleanly() {
     assert_eq!(marks2.len(), 1);
     clear_dom_find_highlights(&mut doc, &mut marks2);
     assert_eq!(doc.query_selector("mark.gpui-find").unwrap(), None);
+}
+
+#[::core::prelude::v1::test]
+fn the_emoji_font_goes_second() {
+    let [a, b, c, emoji] = [(); 4].map(|_| parley::fontique::FamilyId::new());
+    assert_eq!(
+        emoji_second(vec![a, b, c], emoji),
+        Some(vec![a, emoji, b, c])
+    );
+    assert_eq!(
+        emoji_second(vec![a, b, emoji], emoji),
+        Some(vec![a, emoji, b])
+    );
+    assert_eq!(emoji_second(vec![emoji, a], emoji), None);
+    assert_eq!(emoji_second(vec![], emoji), None);
+}
+
+/// Mail's emoji, in a text font lacking them, come in color, not from a
+/// black-and-white font further down the `sans-serif` list.
+#[::core::prelude::v1::test]
+fn emoji_in_text_come_in_color() {
+    let mut font_ctx = font_context();
+    if font_ctx
+        .collection
+        .family_by_name("Noto Color Emoji")
+        .is_none()
+    {
+        eprintln!("skipped: Noto Color Emoji is not installed");
+        return;
+    }
+    let html = "<!DOCTYPE html><html><body style=\"margin:0;background:#fff\">\
+        <p style=\"font-size:40px\">\u{1F642}</p></body></html>";
+    let mut doc = HtmlDocument::from_html(
+        html,
+        DocumentConfig {
+            viewport: Some(Viewport {
+                window_size: (200, 120),
+                hidpi_scale: 1.0,
+                color_scheme: ColorScheme::Light,
+                zoom: 1.0,
+            }),
+            ua_stylesheets: email_ua_stylesheets(),
+            font_ctx: Some(font_ctx),
+            ..Default::default()
+        },
+    );
+    doc.resolve_frame(Timestamp::from_duration(Duration::ZERO));
+    let mut scene = anyrender::recording::Scene::new();
+    blitz_paint::paint_scene(&mut scene, &mut doc, 1.0, 200, 120, 0, 0);
+    let mut renderer = VelloCpuImageRenderer::new(200, 120);
+    let img = rasterize(&mut renderer, &scene, 200, 120).unwrap();
+    let colored = img
+        .pixels()
+        .filter(|p| {
+            let [b, g, r, _] = p.0;
+            r.max(g).max(b) - r.min(g).min(b) > 60
+        })
+        .count();
+    assert!(colored > 500, "only {colored} colored pixels");
 }
