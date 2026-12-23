@@ -67,6 +67,13 @@ pub fn parse_user_themes(
     out
 }
 
+/// A base16 scheme with all 16 slots filled.
+struct Base16Scheme {
+    slots: [u32; 16],
+    /// Whether the scheme file says it is dark.
+    dark: Option<bool>,
+}
+
 /// The base16 scheme a theme table gives, from its `base16` file and its
 /// `base00` … `base0F` keys (which win): all 16 slots, and whether the file
 /// says it is dark. `None` without either; `Err` (reported) when it can't be
@@ -76,7 +83,7 @@ fn base16_scheme(
     t: &toml::map::Map<String, toml::Value>,
     dir: &std::path::Path,
     errors: &mut Vec<String>,
-) -> Result<Option<([u32; 16], Option<bool>)>, ()> {
+) -> Result<Option<Base16Scheme>, ()> {
     let mut scheme = crate::base16::SchemeFile::default();
     let mut any = false;
     if let Some(v) = t.get("base16") {
@@ -126,7 +133,10 @@ fn base16_scheme(
         errors.push(format!("{at} base16 scheme misses {}", missing.join(", ")));
         return Err(());
     }
-    Ok(Some((scheme.slots.map(|s| s.unwrap_or(0)), scheme.dark)))
+    Ok(Some(Base16Scheme {
+        slots: scheme.slots.map(|s| s.unwrap_or(0)),
+        dark: scheme.dark,
+    }))
 }
 
 fn parse_user_theme(
@@ -151,10 +161,12 @@ fn parse_user_theme(
                 return None;
             }
         },
-        (None, Some((slots, dark))) => Some(crate::base16::palette(name.clone(), slots, *dark)),
+        (None, Some(Base16Scheme { slots, dark })) => {
+            Some(crate::base16::palette(name.clone(), slots, *dark))
+        }
         (None, None) => None,
     };
-    let slots = scheme.as_ref().map(|(slots, _)| slots);
+    let slots = scheme.as_ref().map(|s| &s.slots);
     let mut set = std::collections::HashMap::new();
     let mut dark = None;
     for (key, v) in t {
