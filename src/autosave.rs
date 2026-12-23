@@ -43,14 +43,7 @@ pub fn new_key() -> String {
 }
 
 fn dir() -> PathBuf {
-    let base = std::env::var_os("XDG_STATE_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            let home = std::env::var_os("HOME").unwrap_or_default();
-            PathBuf::from(home).join(".local").join("state")
-        });
-    base.join(crate::config::APP_DIR).join("autosave")
+    crate::paths::state_dir().join("autosave")
 }
 
 /// Keys must contain only ASCII alphanumerics and `-` so they stay inside the autosave dir.

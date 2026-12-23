@@ -1,5 +1,6 @@
 //! Attaching files and the attachments strip.
 
+use crate::attachment_label::render_attachment_name;
 use crate::attachments;
 use crate::compose::{self};
 use crate::icons::lucide_icon;
@@ -172,7 +173,7 @@ impl ComposeView {
                     .flex_1()
                     .min_w_0()
                     .text_color(theme.foreground)
-                    .child(attachments::render_attachment_name(name)),
+                    .child(render_attachment_name(name)),
             )
             .child(
                 div()

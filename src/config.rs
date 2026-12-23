@@ -7,6 +7,7 @@
 //! Stored as a GPUI `Global` (`AppConfig`) so every view can read display
 //! preferences, saved searches, tag colors, and key overrides directly.
 
+use crate::compose::ComposeConfig;
 use crate::dates::{DEFAULT_RELATIVE_HOURS, TimeFormat};
 use crate::icons;
 use anyhow::Context as _;
@@ -27,7 +28,7 @@ pub use edit::{
 };
 use load::default_config_path;
 pub(crate) use load::expand_tilde_path;
-pub use load::{APP_DIR, load_config};
+pub use load::load_config;
 use sections::parse_status_slot;
 
 /// Preferred color theme (`[display] theme`).
@@ -179,35 +180,6 @@ pub enum TagColor {
     Hue(f32),
     /// Exact sRGB background color (`0xRRGGBB`) with auto-contrasted foreground.
     Exact { bg_rgb: u32, dark_text: bool },
-}
-
-/// Compose / send / draft / signature / external-editor settings from `[compose]`.
-///
-/// Mirrors `notmuch-tauri`'s `[compose]` schema so both clients can share the
-/// same configuration verbatim.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ComposeConfig {
-    /// Command mail is piped to (recipients passed after `--`).
-    /// Default when `None`: `"msmtp --read-envelope-from"`.
-    pub sendmail: Option<String>,
-    /// Default folder for copies of sent mail (`notmuch insert --folder=...`).
-    /// `None` or `""` skips saving a Sent copy.
-    pub sent_folder: Option<String>,
-    /// Per-From-address Sent folder overrides (lowercased email -> folder, `""` = skip).
-    pub sent_folders: BTreeMap<String, String>,
-    /// Default folder for saved drafts (`notmuch insert --folder=...`).
-    pub drafts_folder: Option<String>,
-    /// Per-From-address Drafts folder overrides (lowercased email -> folder).
-    pub drafts_folders: BTreeMap<String, String>,
-    /// Default signature text (from `signature` or loaded from `signature-file`).
-    pub signature: Option<String>,
-    /// Per-From-address signature overrides (lowercased email -> text, `""` = none).
-    pub signatures: BTreeMap<String, String>,
-    /// Start new messages, replies, and forwards with the signature inserted (default `false`).
-    pub signature_on: bool,
-    /// External editor command (`%f` replaced with file path, else appended).
-    /// When `None`, uses `$VISUAL` / `$EDITOR` (or `vi`) in `$TERMINAL` or a detected terminal.
-    pub editor: Option<String>,
 }
 
 /// Resolved application configuration.

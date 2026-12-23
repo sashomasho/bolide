@@ -1,5 +1,6 @@
 mod addresses;
 mod app;
+mod attachment_label;
 mod attachments;
 mod autosave;
 mod base16;
@@ -22,6 +23,7 @@ mod mail;
 mod mail_viewer;
 mod menu;
 mod notmuch_db;
+mod paths;
 mod perf;
 mod query_history;
 mod recipients;
@@ -209,7 +211,7 @@ fn main() {
                     title: Some(window_title.into()),
                     ..Default::default()
                 }),
-                app_id: Some(config::APP_DIR.to_string()),
+                app_id: Some(paths::APP_DIR.to_string()),
                 ..Default::default()
             };
 

@@ -14,14 +14,7 @@ use std::path::{Path, PathBuf};
 const MAX: usize = 200;
 
 fn path() -> PathBuf {
-    let base = std::env::var_os("XDG_STATE_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            let home = std::env::var_os("HOME").unwrap_or_default();
-            PathBuf::from(home).join(".local").join("state")
-        });
-    base.join(crate::config::APP_DIR).join("query-history")
+    crate::paths::state_dir().join("query-history")
 }
 
 /// The saved queries, oldest first (empty when there is no file yet).

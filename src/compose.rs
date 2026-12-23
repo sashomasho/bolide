@@ -11,7 +11,6 @@
 //!   removes any superseded `draft_id` (refusing to touch non-draft messages).
 
 use crate::attachments;
-use crate::config::ComposeConfig;
 use crate::mail::{attachment_parts, part_mime};
 use crate::notmuch_db;
 use lettre::Message;
@@ -31,6 +30,35 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Compose / send / draft / signature / external-editor settings from `[compose]`.
+///
+/// Mirrors `notmuch-tauri`'s `[compose]` schema so both clients can share the
+/// same configuration verbatim.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ComposeConfig {
+    /// Command mail is piped to (recipients passed after `--`).
+    /// Default when `None`: `"msmtp --read-envelope-from"`.
+    pub sendmail: Option<String>,
+    /// Default folder for copies of sent mail (`notmuch insert --folder=...`).
+    /// `None` or `""` skips saving a Sent copy.
+    pub sent_folder: Option<String>,
+    /// Per-From-address Sent folder overrides (lowercased email -> folder, `""` = skip).
+    pub sent_folders: BTreeMap<String, String>,
+    /// Default folder for saved drafts (`notmuch insert --folder=...`).
+    pub drafts_folder: Option<String>,
+    /// Per-From-address Drafts folder overrides (lowercased email -> folder).
+    pub drafts_folders: BTreeMap<String, String>,
+    /// Default signature text (from `signature` or loaded from `signature-file`).
+    pub signature: Option<String>,
+    /// Per-From-address signature overrides (lowercased email -> text, `""` = none).
+    pub signatures: BTreeMap<String, String>,
+    /// Start new messages, replies, and forwards with the signature inserted (default `false`).
+    pub signature_on: bool,
+    /// External editor command (`%f` replaced with file path, else appended).
+    /// When `None`, uses `$VISUAL` / `$EDITOR` (or `vi`) in `$TERMINAL` or a detected terminal.
+    pub editor: Option<String>,
+}
 
 pub const DEFAULT_SENDMAIL: &str = "msmtp --read-envelope-from";
 

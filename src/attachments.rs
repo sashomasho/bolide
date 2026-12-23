@@ -2,11 +2,8 @@
 //! Lucide icon mapping, risky-file detection (extension + MIME + magic-byte
 //! sniffing), atomic unique saves, and private temp-dir management.
 
-use crate::config::AppConfig;
 use crate::mail::attachment_parts;
 use anyhow::{Context, Result, anyhow, bail};
-use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::*;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -110,11 +107,11 @@ pub fn save_all_attachments(message_path: &Path, save_dir: &Path) -> Result<Vec<
 }
 
 /// Resolve `[attachments] save-dir` (expanding `~/`), defaulting to `~/Downloads`.
-pub fn resolve_save_dir(cfg: &AppConfig) -> Result<PathBuf> {
+pub fn resolve_save_dir(save_dir: Option<&str>) -> Result<PathBuf> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or_else(|| anyhow!("HOME environment variable is not set"))?;
-    let dir = match cfg.save_dir.as_deref() {
+    let dir = match save_dir {
         Some(raw) if !raw.trim().is_empty() => expand_home(raw.trim(), &home),
         _ => home.join("Downloads"),
     };
@@ -259,27 +256,6 @@ pub fn split_name_ext(name: &str) -> (&str, &str) {
         }
     }
     (&name[..last_dot], &name[last_dot..])
-}
-
-/// Render an attachment filename whose stem truncates with `…` while the file
-/// extension stays intact and unclipped.
-pub fn render_attachment_name(name: &str) -> Div {
-    let (stem, ext) = split_name_ext(name);
-    div()
-        .min_w_0()
-        .flex()
-        .flex_row()
-        .items_center()
-        .overflow_hidden()
-        .child(div().min_w_0().truncate().child(stem.to_string()))
-        .when(!ext.is_empty(), |el| {
-            el.child(
-                div()
-                    .flex_shrink_0()
-                    .whitespace_nowrap()
-                    .child(ext.to_string()),
-            )
-        })
 }
 
 /// Human-readable file size (`842 B`, `14.2 KB`, `3.1 MB`, `1.2 GB`).

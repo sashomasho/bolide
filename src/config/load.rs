@@ -8,9 +8,6 @@ use super::sections::{
 };
 use super::*;
 
-/// The app's name in config, state and runtime paths, and its window app id.
-pub const APP_DIR: &str = "bolide";
-
 /// Default config path: `$XDG_CONFIG_HOME/bolide/config.toml` or
 /// `~/.config/bolide/config.toml`.
 pub fn default_config_path() -> PathBuf {
@@ -23,7 +20,7 @@ pub fn default_config_path() -> PathBuf {
                 .map(|h| PathBuf::from(h).join(".config"))
         })
         .unwrap_or_else(|| PathBuf::from("."));
-    base.join(APP_DIR).join("config.toml")
+    base.join(crate::paths::APP_DIR).join("config.toml")
 }
 
 /// Load config from `explicit_path` (if passed via `--config`) or the default

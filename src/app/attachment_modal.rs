@@ -2,9 +2,10 @@
 
 use crate::keymap;
 use crate::{
+    attachment_label::render_attachment_name,
     attachments::{
         self, AttachmentMeta, AttachmentOp, OpenOutcome, attachment_icon, attachment_kind,
-        format_size, render_attachment_name,
+        format_size,
     },
     config::AppConfig,
     icons::lucide_icon,
@@ -59,7 +60,9 @@ impl AppView {
                 self.open_attachment(message_path, index, false, window, cx);
             }
             AttachmentOp::Save => {
-                let save_dir = match attachments::resolve_save_dir(AppConfig::global(cx)) {
+                let save_dir = match attachments::resolve_save_dir(
+                    AppConfig::global(cx).save_dir.as_deref(),
+                ) {
                     Ok(dir) => dir,
                     Err(err) => {
                         self.show_toast(format!("Attachment error: {err:#}"), true, cx);
@@ -85,7 +88,9 @@ impl AppView {
                 .detach();
             }
             AttachmentOp::SaveAs => {
-                let save_dir = match attachments::resolve_save_dir(AppConfig::global(cx)) {
+                let save_dir = match attachments::resolve_save_dir(
+                    AppConfig::global(cx).save_dir.as_deref(),
+                ) {
                     Ok(dir) => dir,
                     Err(err) => {
                         self.show_toast(format!("Attachment error: {err:#}"), true, cx);
@@ -132,7 +137,9 @@ impl AppView {
                 .detach();
             }
             AttachmentOp::SaveAll => {
-                let save_dir = match attachments::resolve_save_dir(AppConfig::global(cx)) {
+                let save_dir = match attachments::resolve_save_dir(
+                    AppConfig::global(cx).save_dir.as_deref(),
+                ) {
                     Ok(dir) => dir,
                     Err(err) => {
                         self.show_toast(format!("Attachment error: {err:#}"), true, cx);
