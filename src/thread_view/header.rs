@@ -3,7 +3,7 @@
 use crate::icons::lucide_icon;
 use crate::keymap;
 use crate::mail::HeaderField;
-use crate::menu::{MenuRequest, MenuRun};
+use crate::menu::MenuRun;
 use crate::toolbar::{self, Tool, ToolbarColors};
 use gpui_kit::component::{ActiveTheme, text::TextViewState, tooltip::Tooltip};
 use gpui_kit::prelude::FluentBuilder;
@@ -447,10 +447,9 @@ impl ThreadView {
         let avail = toolbar::to_rems(self.toolbar_width.get(), window).map(|w| w - fixed_rem);
         let (shown, overflow) = toolbar::split(tools, avail);
         let weak = cx.weak_entity();
-        let open_menu: Rc<dyn Fn(MenuRequest, &mut Window, &mut App)> =
-            Rc::new(move |req, _, cx| {
-                let _ = weak.update(cx, |_, cx| cx.emit(ThreadViewEvent::OpenContextMenu(req)));
-            });
+        let open_menu: toolbar::OpenMenu = Rc::new(move |req, _, cx| {
+            let _ = weak.update(cx, |_, cx| cx.emit(ThreadViewEvent::OpenContextMenu(req)));
+        });
         let toolbar = toolbar::render(shown, overflow, ToolbarColors::from_theme(cx), open_menu);
 
         let nav_group = div()

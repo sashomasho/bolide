@@ -158,6 +158,10 @@ fn icon_button(
         .child(lucide_icon(icon).size_4().text_color(icon_color))
 }
 
+/// Opens the overflow menu: given to [`render`] by the view, which passes the
+/// request on to the app's context-menu overlay.
+pub type OpenMenu = Rc<dyn Fn(MenuRequest, &mut Window, &mut App)>;
+
 fn separator(c: ToolbarColors) -> Div {
     div().w(px(1.0)).h_4().mx_1().bg(c.border).flex_shrink_0()
 }
@@ -168,7 +172,7 @@ pub fn render(
     shown: Vec<Tool>,
     overflow: Vec<Tool>,
     colors: ToolbarColors,
-    open_menu: Rc<dyn Fn(MenuRequest, &mut Window, &mut App)>,
+    open_menu: OpenMenu,
 ) -> Div {
     let mut row = div()
         .flex()

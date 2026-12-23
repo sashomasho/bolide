@@ -2,7 +2,7 @@
 
 use crate::config::AppConfig;
 use crate::icons::lucide_icon;
-use crate::menu::{MenuRequest, MenuRun};
+use crate::menu::MenuRun;
 use crate::notmuch_db::all_tags as load_all_tags;
 use crate::tag_complete::{
     QueryTagTerm, QueryTermKind, accept_query_tag, bare_address, complete_query_tags,
@@ -642,12 +642,10 @@ impl ThreadListView {
                         let avail = row_rem.map(|w| w - fixed_rem - QUERY_MIN_REM);
                         let (shown, overflow) = toolbar::split(tools, avail);
                         let weak = cx.weak_entity();
-                        let open_menu: Rc<dyn Fn(MenuRequest, &mut Window, &mut App)> =
-                            Rc::new(move |req, _, cx| {
-                                let _ = weak.update(cx, |_, cx| {
-                                    cx.emit(ThreadListEvent::OpenContextMenu(req))
-                                });
-                            });
+                        let open_menu: toolbar::OpenMenu = Rc::new(move |req, _, cx| {
+                            let _ = weak
+                                .update(cx, |_, cx| cx.emit(ThreadListEvent::OpenContextMenu(req)));
+                        });
                         el.when_some(mark_pill, |el, pill| el.child(pill))
                             .child(toolbar::render(
                                 shown,
