@@ -3,6 +3,8 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
+use crate::{base16, config};
+
 use super::*;
 
 /// The colours a `[themes.<name>]` table may set. `bg`, `fg` and `accent`
@@ -84,7 +86,7 @@ fn base16_scheme(
     dir: &std::path::Path,
     errors: &mut Vec<String>,
 ) -> Result<Option<Base16Scheme>, ()> {
-    let mut scheme = crate::base16::SchemeFile::default();
+    let mut scheme = base16::SchemeFile::default();
     let mut any = false;
     if let Some(v) = t.get("base16") {
         any = true;
@@ -92,7 +94,7 @@ fn base16_scheme(
             errors.push(format!("{at} base16 must be the path of a scheme file"));
             return Err(());
         };
-        let path = crate::config::expand_tilde_path(raw.trim());
+        let path = config::expand_tilde_path(raw.trim());
         let path = if path.is_relative() {
             dir.join(path)
         } else {
@@ -100,7 +102,7 @@ fn base16_scheme(
         };
         let read = std::fs::read_to_string(&path)
             .map_err(|e| e.to_string())
-            .and_then(|src| crate::base16::parse_scheme(&src));
+            .and_then(|src| base16::parse_scheme(&src));
         match read {
             Ok(file) => scheme = file,
             Err(e) => {
@@ -110,11 +112,11 @@ fn base16_scheme(
         }
     }
     for (key, v) in t {
-        let Some(ix) = crate::base16::slot(key) else {
+        let Some(ix) = base16::slot(key) else {
             continue;
         };
         any = true;
-        match v.as_str().and_then(crate::config::parse_hex_rgb) {
+        match v.as_str().and_then(config::parse_hex_rgb) {
             Some(rgb) => scheme.slots[ix] = Some(rgb),
             None => {
                 errors.push(format!("{at} {key} must be a colour like \"#1e1e2e\""));
@@ -162,7 +164,7 @@ fn parse_user_theme(
             }
         },
         (None, Some(Base16Scheme { slots, dark })) => {
-            Some(crate::base16::palette(name.clone(), slots, *dark))
+            Some(base16::palette(name.clone(), slots, *dark))
         }
         (None, None) => None,
     };
@@ -172,15 +174,14 @@ fn parse_user_theme(
     for (key, v) in t {
         match key.as_str() {
             "base" | "base16" => {}
-            k if crate::base16::slot(k).is_some() => {}
+            k if base16::slot(k).is_some() => {}
             "dark" => match v.as_bool() {
                 Some(b) => dark = Some(b),
                 None => errors.push(format!("{at} dark must be true or false")),
             },
             k if USER_KEYS.contains(&k) => {
                 let raw = v.as_str().unwrap_or("");
-                let rgb = crate::config::parse_hex_rgb(raw)
-                    .or_else(|| Some(slots?[crate::base16::slot(raw)?]));
+                let rgb = config::parse_hex_rgb(raw).or_else(|| Some(slots?[base16::slot(raw)?]));
                 match rgb {
                     Some(rgb) => {
                         set.insert(k, rgb);
