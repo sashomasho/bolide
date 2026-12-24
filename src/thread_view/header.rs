@@ -2,7 +2,7 @@
 
 use crate::icons::lucide_icon;
 use crate::keymap;
-use crate::mail::HeaderField;
+use crate::mail::message::HeaderField;
 use crate::menu::MenuRun;
 use crate::toolbar::{self, Tool, ToolbarColors};
 use gpui_kit::component::{ActiveTheme, text::TextViewState, tooltip::Tooltip};

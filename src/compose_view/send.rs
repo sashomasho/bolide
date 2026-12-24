@@ -1,9 +1,9 @@
 //! Sending, and the send/discard confirmation.
 
-use crate::compose::{self, Draft};
 use crate::config::AppConfig;
 use crate::icons::lucide_icon;
-use crate::{attachments, keymap};
+use crate::mail::compose::{self, Draft};
+use crate::{keymap, mail::attachments};
 use drafts::DraftContent;
 use gpui_kit::component::Theme;
 use gpui_kit::prelude::FluentBuilder;

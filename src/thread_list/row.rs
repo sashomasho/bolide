@@ -3,7 +3,7 @@
 use crate::config::{AppConfig, DatePosition, RowSpacing, StatusIconsPosition};
 use crate::dates;
 use crate::icons::lucide_icon;
-use crate::notmuch_db::ThreadRow;
+use crate::mail::notmuch_db::ThreadRow;
 use crate::zoom::AppZoom;
 use gpui_kit::component::{ActiveTheme, tooltip::Tooltip};
 use gpui_kit::prelude::FluentBuilder;

@@ -1,9 +1,9 @@
 //! Running the search and keeping its results up to date with the database.
 
-use crate::notmuch_db::{
+use crate::mail::notmuch_db::{
     DbRevision, SearchChanges, SearchEvent, TagUpdate, ThreadRow, changes_since, spawn_search,
 };
-use crate::{perf, query_history};
+use crate::{mail::query_history, perf};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 
@@ -300,7 +300,7 @@ impl ThreadListView {
         self.unread_task = Some(cx.spawn(async move |this, cx| {
             let count = cx
                 .background_executor()
-                .spawn(async move { crate::notmuch_db::count_unread_for_queries(&[query]) })
+                .spawn(async move { crate::mail::notmuch_db::count_unread_for_queries(&[query]) })
                 .await
                 .into_iter()
                 .next()

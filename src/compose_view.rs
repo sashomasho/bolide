@@ -9,10 +9,10 @@
 //!   where single keys work: `i` / `Enter` return to body, `a` attaches files, `S` toggles
 //!   signature, `E` opens external `$EDITOR`, `q` closes (confirming if unsaved).
 
-use crate::autosave::{self};
-use crate::compose::{self, ComposeStart, Draft, SendResult};
 use crate::config::AppConfig;
-use crate::{addresses, editor, keymap};
+use crate::mail::autosave::{self};
+use crate::mail::compose::{self, ComposeStart, Draft, SendResult};
+use crate::{keymap, mail::addresses, mail::editor};
 use gpui_kit::component::{
     ActiveTheme, Theme,
     input::{InputEvent, InputState, Textarea, TextareaState},
@@ -101,7 +101,7 @@ pub struct ComposeView {
     _editor_task: Option<Task<()>>,
     _attach_task: Option<Task<()>>,
 
-    /// Local crash/quit recovery state (see `crate::autosave`).
+    /// Local crash/quit recovery state (see `crate::mail::autosave`).
     recovered: bool,
     autosave_key: String,
     autosave_written: bool,

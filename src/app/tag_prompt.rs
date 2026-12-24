@@ -3,8 +3,8 @@
 use crate::keymap;
 use crate::{
     config::AppConfig,
-    notmuch_db::{self, parse_tag_ops},
-    tag_complete::{
+    mail::notmuch_db::{self, parse_tag_ops},
+    mail::tag_complete::{
         TagEditCompletion, accept_tag_edit, complete_tag_edit, fit_tags_in_lines, preview_tag_edit,
         toggle_remove_tag_token,
     },

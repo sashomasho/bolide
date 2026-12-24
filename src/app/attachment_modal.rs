@@ -3,12 +3,12 @@
 use crate::keymap;
 use crate::{
     attachment_label::render_attachment_name,
-    attachments::{
+    config::AppConfig,
+    icons::lucide_icon,
+    mail::attachments::{
         self, AttachmentMeta, AttachmentOp, OpenOutcome, attachment_icon, attachment_kind,
         format_size,
     },
-    config::AppConfig,
-    icons::lucide_icon,
 };
 use gpui_kit::{
     Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,

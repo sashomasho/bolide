@@ -1,39 +1,15 @@
-//! The mail layer stays free of the UI: these modules use neither GPUI nor
-//! any module outside the list, so mail parsing, notmuch, crypto, calendar
-//! and composing never depend on views or the app's config.
+//! The mail layer, `src/mail/`, stays free of the UI: its files use neither
+//! GPUI nor any module outside `crate::mail`, so mail parsing, notmuch,
+//! crypto, calendar and composing never depend on views or the app's config.
 
 use std::path::{Path, PathBuf};
 
-/// The mail layer, by top-level module.
-const MAIL_LAYER: &[&str] = &[
-    "addresses",
-    "attachments",
-    "autosave",
-    "calendar",
-    "compose",
-    "crypto",
-    "editor",
-    "filters",
-    "find",
-    "html2text",
-    "mail",
-    "notmuch_db",
-    "paths",
-    "query_history",
-    "recipients",
-    "subject",
-    "tag_complete",
-];
-
-/// The module's source files, test files left out.
-fn sources(src: &Path, module: &str) -> Vec<PathBuf> {
-    let mut files = vec![src.join(format!("{module}.rs"))];
-    let mut dirs = vec![src.join(module)];
+/// The mail layer's source files, test files left out.
+fn sources(src: &Path) -> Vec<PathBuf> {
+    let mut files = vec![src.join("mail.rs")];
+    let mut dirs = vec![src.join("mail")];
     while let Some(dir) = dirs.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for path in entries.flatten().map(|e| e.path()) {
+        for path in std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()) {
             if path.is_dir() {
                 dirs.push(path);
             } else if path.extension().is_some_and(|e| e == "rs")
@@ -43,12 +19,11 @@ fn sources(src: &Path, module: &str) -> Vec<PathBuf> {
             }
         }
     }
-    files.retain(|f| f.exists());
     files
 }
 
 /// The `crate::` modules `code` names, as in `crate::mail::x` or
-/// `crate::{mail, notmuch_db}`.
+/// `crate::{config, mail::notmuch_db}`.
 fn crate_modules(code: &str) -> Vec<String> {
     let ident = |s: &str| -> String {
         s.trim_start()
@@ -88,22 +63,20 @@ fn crate_modules(code: &str) -> Vec<String> {
 #[::core::prelude::v1::test]
 fn the_mail_layer_uses_no_ui() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let files = sources(&src);
+    assert!(files.len() > 10, "found only {files:?}");
     let mut problems = Vec::new();
-    for module in MAIL_LAYER {
-        let files = sources(&src, module);
-        assert!(!files.is_empty(), "no sources for `{module}`");
-        for file in files {
-            let code = std::fs::read_to_string(&file).unwrap();
-            // Inline test modules may use anything.
-            let code = code.split("#[cfg(test)]").next().unwrap_or("");
-            let name = file.strip_prefix(&src).unwrap().display();
-            if code.contains("gpui_kit") || code.contains("gpui::") {
-                problems.push(format!("{name} uses GPUI"));
-            }
-            for used in crate_modules(code) {
-                if used != *module && !MAIL_LAYER.contains(&used.as_str()) {
-                    problems.push(format!("{name} uses crate::{used}"));
-                }
+    for file in files {
+        let code = std::fs::read_to_string(&file).unwrap();
+        // Inline test modules may use anything.
+        let code = code.split("#[cfg(test)]").next().unwrap_or("");
+        let name = file.strip_prefix(&src).unwrap().display();
+        if code.contains("gpui_kit") || code.contains("gpui::") {
+            problems.push(format!("{name} uses GPUI"));
+        }
+        for used in crate_modules(code) {
+            if used != "mail" {
+                problems.push(format!("{name} uses crate::{used}"));
             }
         }
     }

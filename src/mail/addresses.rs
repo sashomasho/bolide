@@ -4,7 +4,7 @@
 //! people you wrote to (recipients of your own mail) rank far above people who
 //! only wrote to you (senders). Rebuilt lazily when older than `MAX_AGE`.
 
-use crate::notmuch_db;
+use crate::mail::notmuch_db;
 use lettre::message::Mailbox;
 use notmuch::ConfigKey;
 use serde::Deserialize;

@@ -3,7 +3,7 @@
 
 use crate::config::{AppConfig, SavedSearch};
 use crate::icons::lucide_icon;
-use crate::{keymap, notmuch_db};
+use crate::{keymap, mail::notmuch_db};
 use gpui_kit::component::{ActiveTheme, tooltip::Tooltip};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;

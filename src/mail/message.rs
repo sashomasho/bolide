@@ -1,6 +1,6 @@
-use crate::attachments::{AttachmentMeta, safe_name};
-use crate::calendar::{self, CalendarEvent};
-use crate::html2text::{self, Converted, Piece};
+use crate::mail::attachments::{AttachmentMeta, safe_name};
+use crate::mail::calendar::{self, CalendarEvent};
+use crate::mail::html2text::{self, Converted, Piece};
 use anyhow::{Context, Result, bail};
 use base64::Engine;
 use mail_parser::{AddressList, HeaderForm, Message, MessageParser, MessagePart, PartId, PartKind};
@@ -49,10 +49,10 @@ pub struct ParsedEmail {
 /// contains an HTML body (falling back to the newest parseable message).
 pub fn load_email(path: &Path) -> Result<ParsedEmail> {
     if path.is_file() {
-        let raw = crate::crypto::read_message(path)
+        let raw = crate::mail::crypto::read_message(path)
             .with_context(|| format!("failed to read email file: {}", path.display()))?;
         let mut email = parse_rfc822(&raw, path.display().to_string())?;
-        if let Some(d) = crate::crypto::decrypted(path) {
+        if let Some(d) = crate::mail::crypto::decrypted(path) {
             email.decrypted = true;
             email.partly_encrypted = d.partial;
         }
@@ -238,9 +238,9 @@ pub(crate) fn parse_rfc822_unguarded(raw: &[u8], source_label: String) -> Result
         plain_text,
         attachments,
         events,
-        signed: crate::crypto::has_signature(&message),
-        encrypted: crate::crypto::is_encrypted(&message),
-        partly_encrypted: crate::crypto::has_clear_parts(&message),
+        signed: crate::mail::crypto::has_signature(&message),
+        encrypted: crate::mail::crypto::is_encrypted(&message),
+        partly_encrypted: crate::mail::crypto::has_clear_parts(&message),
         decrypted: false,
     })
 }
@@ -323,7 +323,7 @@ pub fn attachment_parts<'a>(
         })
         .filter(|p| !is_crypto_wrapper_mime(&part_mime(p)))
         // The ciphertext and its control part are nothing to open.
-        .filter(|p| !crate::crypto::inside_encrypted(p))
+        .filter(|p| !crate::mail::crypto::inside_encrypted(p))
 }
 
 /// Extract attachment metadata in the exact index order used by [`attachment_parts`].

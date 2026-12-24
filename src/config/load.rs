@@ -20,7 +20,7 @@ pub fn default_config_path() -> PathBuf {
                 .map(|h| PathBuf::from(h).join(".config"))
         })
         .unwrap_or_else(|| PathBuf::from("."));
-    base.join(crate::paths::APP_DIR).join("config.toml")
+    base.join(crate::mail::paths::APP_DIR).join("config.toml")
 }
 
 /// Load config from `explicit_path` (if passed via `--config`) or the default
@@ -127,7 +127,7 @@ pub fn parse_config_str(src: &str, path: PathBuf) -> AppConfig {
         parse_crypto(val, &mut cfg);
     }
     if let Some(val) = table.get("part-filter") {
-        cfg.part_filters = crate::filters::parse(val, &mut cfg.errors);
+        cfg.part_filters = crate::mail::filters::parse(val, &mut cfg.errors);
     }
 
     cfg

@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use mail_parser::{Message, PartKind};
 
-use crate::mail::part_mime;
+use crate::mail::message::part_mime;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PartFilter {
@@ -202,7 +202,7 @@ fn matching<'f>(msg: &Message, filters: &'f [PartFilter]) -> Vec<Matched<'f>> {
     let mut out = Vec::new();
     for p in msg.parts() {
         if matches!(p.kind(), PartKind::Multipart | PartKind::Message(_))
-            || crate::crypto::inside_encrypted(&p)
+            || crate::mail::crypto::inside_encrypted(&p)
         {
             continue;
         }
@@ -340,13 +340,13 @@ pub fn filter_message(path: &Path) -> Arc<Vec<FilteredPart>> {
     if filters.is_empty() {
         return Arc::default();
     }
-    let decrypted = crate::crypto::decrypted(path).is_some();
+    let decrypted = crate::mail::crypto::decrypted(path).is_some();
     let key = (path.to_path_buf(), decrypted, filters.clone());
     if let Some(hit) = cache().as_ref().and_then(|c| c.get(&key).cloned()) {
         return hit;
     }
-    let out = match crate::crypto::read_message(path) {
-        Ok(raw) => match crate::mail::parse_message(&raw) {
+    let out = match crate::mail::crypto::read_message(path) {
+        Ok(raw) => match crate::mail::message::parse_message(&raw) {
             Some(msg) => filter_parsed(&msg, &filters),
             None => Vec::new(),
         },

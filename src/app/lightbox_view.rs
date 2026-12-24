@@ -2,9 +2,9 @@
 
 use crate::keymap;
 use crate::{
-    attachments::{self, AttachmentMeta, AttachmentOp},
     icons::lucide_icon,
     lightbox::{self},
+    mail::attachments::{self, AttachmentMeta, AttachmentOp},
 };
 use gpui_kit::{
     AnyElement, Bounds, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,

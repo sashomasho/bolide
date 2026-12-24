@@ -1,7 +1,7 @@
 //! Choosing the From identity and keeping its signature in the body.
 
-use crate::compose::{self};
 use crate::config::AppConfig;
+use crate::mail::compose::{self};
 
 use super::*;
 

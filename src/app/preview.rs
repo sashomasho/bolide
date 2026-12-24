@@ -2,7 +2,7 @@
 
 use crate::{
     config::{self, AppConfig},
-    notmuch_db::{self},
+    mail::notmuch_db::{self},
     perf,
     thread_list::ThreadListView,
     thread_view::ThreadView,

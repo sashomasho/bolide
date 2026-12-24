@@ -1,8 +1,8 @@
 //! Signature checks, decryption, and the crypto banners and encrypted-message panel.
 
-use crate::crypto::{self, InlinePgp, SigLevel};
 use crate::icons::lucide_icon;
 use crate::keymap;
+use crate::mail::crypto::{self, InlinePgp, SigLevel};
 use crate::menu;
 use gpui_kit::component::{ActiveTheme, Sizable, button::Button, tooltip::Tooltip};
 use gpui_kit::prelude::FluentBuilder;

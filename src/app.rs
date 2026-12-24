@@ -9,11 +9,11 @@ use gpui_kit::{
 
 use crate::keymap;
 use crate::{
-    compose::ComposeStart,
     config::{self, AppConfig},
     lightbox::{self},
+    mail::compose::ComposeStart,
+    mail::notmuch_db::{self, DbRevision},
     mail_viewer::ViewMode,
-    notmuch_db::{self, DbRevision},
     perf,
     sidebar::{SidebarEvent, SidebarView},
     zoom::{self, AppZoom},

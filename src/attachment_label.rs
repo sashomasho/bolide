@@ -1,6 +1,6 @@
 //! Attachment filenames as shown in the UI.
 
-use crate::attachments::split_name_ext;
+use crate::mail::attachments::split_name_ext;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 

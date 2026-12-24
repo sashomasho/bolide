@@ -1,36 +1,19 @@
-mod addresses;
 mod app;
 mod attachment_label;
-mod attachments;
-mod autosave;
 mod base16;
 mod blitz_view;
-mod calendar;
-mod compose;
 mod compose_view;
 mod config;
-mod crypto;
 mod dates;
-mod editor;
 mod event_card;
-mod filters;
-mod find;
-mod html2text;
 mod icons;
 mod keymap;
 mod lightbox;
-#[path = "mail/message.rs"]
 mod mail;
 mod mail_viewer;
 mod menu;
-mod notmuch_db;
-mod paths;
 mod perf;
-mod query_history;
-mod recipients;
 mod sidebar;
-mod subject;
-mod tag_complete;
 mod themes;
 mod thread_list;
 mod thread_view;
@@ -43,7 +26,7 @@ mod zoom;
 use clap::{Parser, ValueEnum};
 use config::{BodyPref, load_config};
 use gpui_kit::*;
-use mail::{load_email, sample_email};
+use mail::message::{load_email, sample_email};
 use std::path::PathBuf;
 
 use crate::{
@@ -141,7 +124,7 @@ fn display_check(wayland: bool, x11_display: bool, x11_built: bool) -> Result<()
 
 fn main() {
     fix_large_allocations();
-    attachments::clean_temp();
+    mail::attachments::clean_temp();
     let cli = Cli::parse();
     // GPUI quietly runs headless (no window at all) when the environment names
     // no display server this build can use: say so and stop instead.
@@ -155,7 +138,7 @@ fn main() {
         std::process::exit(1);
     }
     let mut cfg = load_config(cli.config.as_deref());
-    filters::set_active(cfg.part_filters.clone());
+    mail::filters::set_active(cfg.part_filters.clone());
 
     let mode = cli
         .mode
@@ -212,7 +195,7 @@ fn main() {
                     title: Some(window_title.into()),
                     ..Default::default()
                 }),
-                app_id: Some(paths::APP_DIR.to_string()),
+                app_id: Some(mail::paths::APP_DIR.to_string()),
                 ..Default::default()
             };
 

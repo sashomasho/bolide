@@ -1,6 +1,6 @@
 //! The To/Cc/Bcc fields: address completion and the address rows.
 
-use crate::{addresses, keymap};
+use crate::{keymap, mail::addresses};
 use gpui_kit::component::{
     Sizable, Theme,
     input::{Input, InputEvent, InputState, Position},

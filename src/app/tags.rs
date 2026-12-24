@@ -3,7 +3,7 @@
 use crate::keymap;
 use crate::{
     icons::lucide_icon,
-    notmuch_db::{self, BatchTagUpdate, TagChange, TagUpdate},
+    mail::notmuch_db::{self, BatchTagUpdate, TagChange, TagUpdate},
 };
 use gpui_kit::{
     Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled,

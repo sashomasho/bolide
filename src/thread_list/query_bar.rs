@@ -2,14 +2,14 @@
 
 use crate::config::AppConfig;
 use crate::icons::lucide_icon;
-use crate::menu::MenuRun;
-use crate::notmuch_db::all_tags as load_all_tags;
-use crate::tag_complete::{
+use crate::mail::notmuch_db::all_tags as load_all_tags;
+use crate::mail::tag_complete::{
     QueryTagTerm, QueryTermKind, accept_query_tag, bare_address, complete_query_tags,
     preview_query_tag, query_tag_term,
 };
+use crate::menu::MenuRun;
 use crate::toolbar::{self, Tool, ToolbarColors};
-use crate::{addresses, keymap, query_history};
+use crate::{keymap, mail::addresses, mail::query_history};
 use gpui_kit::component::{
     ActiveTheme, Sizable,
     input::{Input, Position},

@@ -1,6 +1,6 @@
 //! Marking rows (visual mode, mark-all) and tag actions on the marked or selected threads.
 
-use crate::notmuch_db::ThreadRow;
+use crate::mail::notmuch_db::ThreadRow;
 use std::collections::HashSet;
 
 use super::*;

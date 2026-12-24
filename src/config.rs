@@ -7,9 +7,9 @@
 //! Stored as a GPUI `Global` (`AppConfig`) so every view can read display
 //! preferences, saved searches, tag colors, and key overrides directly.
 
-use crate::compose::ComposeConfig;
 use crate::dates::{DEFAULT_RELATIVE_HOURS, TimeFormat};
 use crate::icons;
+use crate::mail::compose::ComposeConfig;
 use anyhow::Context as _;
 use gpui_kit::*;
 use std::collections::{BTreeMap, HashSet};
@@ -270,7 +270,7 @@ pub struct AppConfig {
     /// waiting for the Decrypt button (GnuPG may ask for the passphrase).
     pub auto_decrypt: bool,
     /// `[[part-filter]]`: commands showing message parts as text.
-    pub part_filters: Vec<crate::filters::PartFilter>,
+    pub part_filters: Vec<crate::mail::filters::PartFilter>,
     /// Non-fatal validation warnings for individual entries.
     pub errors: Vec<String>,
 }

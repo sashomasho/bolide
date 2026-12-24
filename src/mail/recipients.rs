@@ -97,7 +97,7 @@ fn parse_list(raw: &str, mine: &dyn Fn(&str) -> bool) -> Vec<Recipient> {
         return Vec::new();
     }
     let header = format!("To: {}\r\n\r\n", raw.replace(['\r', '\n'], " "));
-    let parsed = crate::mail::parse_headers(header.as_bytes());
+    let parsed = crate::mail::message::parse_headers(header.as_bytes());
     let Some(list) = parsed
         .as_ref()
         .and_then(|m| m.to())
@@ -148,7 +148,7 @@ fn clean_name(name: &str) -> String {
 /// The user's addresses, lower-cased, read from notmuch once.
 fn my_addresses() -> &'static [String] {
     static MINE: OnceLock<Vec<String>> = OnceLock::new();
-    MINE.get_or_init(|| crate::addresses::my_addresses().unwrap_or_default())
+    MINE.get_or_init(|| crate::mail::addresses::my_addresses().unwrap_or_default())
 }
 
 /// How many of the chips (widths in order) fit in `avail` after the label:

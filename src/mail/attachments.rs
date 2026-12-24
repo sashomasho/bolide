@@ -2,7 +2,7 @@
 //! Lucide icon mapping, risky-file detection (extension + MIME + magic-byte
 //! sniffing), atomic unique saves, and private temp-dir management.
 
-use crate::mail::attachment_parts;
+use crate::mail::message::attachment_parts;
 use anyhow::{Context, Result, anyhow, bail};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 /// Metadata for a single downloadable/openable MIME attachment in a message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AttachmentMeta {
-    /// Zero-based position in `crate::mail::attachment_parts`.
+    /// Zero-based position in `crate::mail::message::attachment_parts`.
     pub index: usize,
     /// Sanitized display & default filename.
     pub name: String,
@@ -43,24 +43,24 @@ pub enum AttachmentOp {
 
 /// Extract attachment metadata directly from a Maildir message file.
 pub fn list_attachments_from_file(path: &Path) -> Result<Vec<AttachmentMeta>> {
-    let raw = crate::crypto::read_message(path)
+    let raw = crate::mail::crypto::read_message(path)
         .with_context(|| format!("failed to read message file: {}", path.display()))?;
-    let msg = crate::mail::parse_message(&raw)
+    let msg = crate::mail::message::parse_message(&raw)
         .ok_or_else(|| anyhow!("failed to parse RFC 5322 / MIME message"))?;
-    Ok(crate::mail::extract_attachments(&msg))
+    Ok(crate::mail::message::extract_attachments(&msg))
 }
 
 /// Decode attachment `index` of a Maildir message file: `(safe_name, mime, bytes)`.
 pub fn load_attachment_bytes(path: &Path, index: usize) -> Result<(String, String, Vec<u8>)> {
-    let raw = crate::crypto::read_message(path)
+    let raw = crate::mail::crypto::read_message(path)
         .with_context(|| format!("failed to read message file: {}", path.display()))?;
-    let msg = crate::mail::parse_message(&raw)
+    let msg = crate::mail::message::parse_message(&raw)
         .ok_or_else(|| anyhow!("failed to parse RFC 5322 / MIME message"))?;
     let part = attachment_parts(&msg)
         .nth(index)
         .ok_or_else(|| anyhow!("no attachment #{index}"))?;
     let name = safe_name(part.attachment_name().unwrap_or(""));
-    let mime = crate::mail::part_mime(&part);
+    let mime = crate::mail::message::part_mime(&part);
     let bytes = part.decoded().into_owned();
     Ok((name, mime, bytes))
 }
@@ -91,9 +91,9 @@ pub fn save_attachment(message_path: &Path, index: usize, save_dir: &Path) -> Re
 
 /// Save every attachment of a message into `save_dir` without overwriting.
 pub fn save_all_attachments(message_path: &Path, save_dir: &Path) -> Result<Vec<PathBuf>> {
-    let raw = crate::crypto::read_message(message_path)
+    let raw = crate::mail::crypto::read_message(message_path)
         .with_context(|| format!("failed to read message file: {}", message_path.display()))?;
-    let msg = crate::mail::parse_message(&raw)
+    let msg = crate::mail::message::parse_message(&raw)
         .ok_or_else(|| anyhow!("failed to parse RFC 5322 / MIME message"))?;
     fs::create_dir_all(save_dir)
         .with_context(|| format!("failed to create save directory: {}", save_dir.display()))?;
@@ -508,10 +508,10 @@ pub fn wants_thumbnail(att: &AttachmentMeta) -> bool {
 /// as BGRA (what GPUI draws), each within `THUMB_MAX`. Images that don't
 /// decode are left out. Blocking: run it off the UI thread.
 pub fn thumbnails(path: &Path, indices: &[usize]) -> Vec<(usize, image::RgbaImage)> {
-    let Ok(raw) = crate::crypto::read_message(path) else {
+    let Ok(raw) = crate::mail::crypto::read_message(path) else {
         return Vec::new();
     };
-    let Some(msg) = crate::mail::parse_message(&raw) else {
+    let Some(msg) = crate::mail::message::parse_message(&raw) else {
         return Vec::new();
     };
     attachment_parts(&msg)

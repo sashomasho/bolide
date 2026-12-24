@@ -851,7 +851,10 @@ fn plain_description(d: &str) -> String {
     if !TAGS.iter().any(|t| lower.contains(t)) {
         return d.to_string();
     }
-    crate::html2text::convert(d).with_urls().trim().to_string()
+    crate::mail::html2text::convert(d)
+        .with_urls()
+        .trim()
+        .to_string()
 }
 
 /// What a meeting block (Google's `-::~:~::~` lines, Teams' underscores)
@@ -1088,10 +1091,12 @@ pub fn events_of(msg: &mail_parser::Message) -> Vec<CalendarEvent> {
     let parts: Vec<MessagePart> = msg
         .parts()
         .filter(|p| !matches!(p.kind(), PartKind::Multipart | PartKind::Message(_)))
-        .filter(|p| !crate::crypto::inside_encrypted(p))
-        .filter(|p| is_calendar(&crate::mail::part_mime(p), p.attachment_name()))
+        .filter(|p| !crate::mail::crypto::inside_encrypted(p))
+        .filter(|p| is_calendar(&crate::mail::message::part_mime(p), p.attachment_name()))
         // A `[[part-filter]]` matching the part shows it instead of the card.
-        .filter(|p| !crate::filters::claims(&crate::mail::part_mime(p), p.attachment_name()))
+        .filter(|p| {
+            !crate::mail::filters::claims(&crate::mail::message::part_mime(p), p.attachment_name())
+        })
         .collect();
     if parts.is_empty() {
         return Vec::new();

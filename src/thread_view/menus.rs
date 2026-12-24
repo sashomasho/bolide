@@ -1,8 +1,8 @@
 //! The message and link context menus.
 
 use crate::keymap;
+use crate::mail::notmuch_db::from_sender_query;
 use crate::menu::{self, MenuItem, MenuRequest, MenuRun};
-use crate::notmuch_db::from_sender_query;
 
 use super::*;
 

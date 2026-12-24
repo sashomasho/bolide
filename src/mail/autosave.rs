@@ -9,7 +9,7 @@
 //! discarded. Anything left over when the app starts next is reopened in a
 //! compose tab automatically.
 
-use crate::compose::{ComposeStart, Draft};
+use crate::mail::compose::{ComposeStart, Draft};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
@@ -43,7 +43,7 @@ pub fn new_key() -> String {
 }
 
 fn dir() -> PathBuf {
-    crate::paths::state_dir().join("autosave")
+    crate::mail::paths::state_dir().join("autosave")
 }
 
 /// Keys must contain only ASCII alphanumerics and `-` so they stay inside the autosave dir.

@@ -3,8 +3,8 @@
 
 use crate::config::{AppConfig, RecipientForm};
 use crate::icons::lucide_icon;
-use crate::recipients::{Recipient, Recipients, chips_that_fit};
-use crate::subject::subject_changed;
+use crate::mail::recipients::{Recipient, Recipients, chips_that_fit};
+use crate::mail::subject::subject_changed;
 use gpui_kit::component::{ActiveTheme, text::TextView, tooltip::Tooltip};
 use gpui_kit::prelude::FluentBuilder;
 

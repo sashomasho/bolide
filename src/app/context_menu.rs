@@ -2,10 +2,10 @@
 
 use crate::keymap;
 use crate::{
-    attachments::AttachmentOp,
-    compose::ComposeStart,
     config::SavedSearch,
     icons::lucide_icon,
+    mail::attachments::AttachmentOp,
+    mail::compose::ComposeStart,
     menu::{self, MenuItem, MenuRequest, MenuRun},
     sidebar::SidebarMenuTarget,
 };

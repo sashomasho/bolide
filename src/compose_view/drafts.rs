@@ -1,8 +1,8 @@
 //! Draft autosave, saving drafts to notmuch, and loading a draft back into the editor.
 
-use crate::autosave::{self, AutosaveRecord};
-use crate::compose::{self, ComposeStart, Draft};
 use crate::config::AppConfig;
+use crate::mail::autosave::{self, AutosaveRecord};
+use crate::mail::compose::{self, ComposeStart, Draft};
 use gpui_kit::component::input::Position;
 use std::borrow::Cow;
 use std::time::Duration;

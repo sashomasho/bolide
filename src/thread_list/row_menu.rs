@@ -1,8 +1,8 @@
 //! The thread row context menu.
 
 use crate::keymap;
+use crate::mail::notmuch_db::ThreadRow;
 use crate::menu::{self, MenuItem, MenuRequest, MenuRun};
-use crate::notmuch_db::ThreadRow;
 
 use super::*;
 

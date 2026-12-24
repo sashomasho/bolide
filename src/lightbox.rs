@@ -2,7 +2,7 @@ use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc};
 
 use gpui_kit::{Bounds, FocusHandle, Pixels, Point, RenderImage, Window};
 
-use crate::attachments::AttachmentMeta;
+use crate::mail::attachments::AttachmentMeta;
 
 /// The most the lightbox zooms, in screen px per image px.
 pub const LIGHTBOX_MAX_ZOOM: f32 = 16.0;

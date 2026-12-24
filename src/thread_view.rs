@@ -8,19 +8,19 @@
 //! - Scoped `key_context("ThreadView")` actions (`j`/`k`/`n`/`p`, `Enter`/`Space`,
 //!   `e` expand/collapse all, `q`/`Esc` back to thread list).
 
-use crate::attachments::{self, AttachmentMeta, AttachmentOp, list_attachments_from_file};
 use crate::blitz_view::BlitzMailView;
-use crate::compose::ComposeStart;
 use crate::config::AppConfig;
-use crate::crypto::{InlinePgp, Signatures};
 use crate::event_card::EventEntry;
-use crate::filters::FilteredPart;
-use crate::mail::HeaderField;
-use crate::menu::MenuRequest;
-use crate::notmuch_db::{
+use crate::mail::attachments::{self, AttachmentMeta, AttachmentOp, list_attachments_from_file};
+use crate::mail::compose::ComposeStart;
+use crate::mail::crypto::{InlinePgp, Signatures};
+use crate::mail::filters::FilteredPart;
+use crate::mail::message::HeaderField;
+use crate::mail::notmuch_db::{
     DbRevision, TagUpdate, ThreadDetail, ThreadMessageMeta, from_sender_query,
 };
-use crate::recipients::Recipients;
+use crate::mail::recipients::Recipients;
+use crate::menu::MenuRequest;
 use crate::zoom::AppZoom;
 use crate::{dates, keymap, wheel};
 use gpui_kit::component::{

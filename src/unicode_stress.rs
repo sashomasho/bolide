@@ -83,35 +83,38 @@ fn text_functions_survive_unicode() {
         .collect();
     for s in &strings() {
         for q in NASTY {
-            let _ = crate::find::find_matches_in_text(s, q);
-            let _ = crate::find::highlight_html_matches(s, q, Some(0));
-            let _ =
-                crate::find::highlight_html_matches(&format!("<p title=\"{q}\">{s}</p>"), q, None);
+            let _ = crate::mail::find::find_matches_in_text(s, q);
+            let _ = crate::mail::find::highlight_html_matches(s, q, Some(0));
+            let _ = crate::mail::find::highlight_html_matches(
+                &format!("<p title=\"{q}\">{s}</p>"),
+                q,
+                None,
+            );
         }
-        let _ = crate::subject::base_subject(s);
-        let _ = crate::subject::subject_changed(s, "Re: x");
-        let _ = crate::compose::re_subject(s);
-        let _ = crate::compose::fwd_subject(s);
-        let _ = crate::compose::eml_name(s);
-        let _ = crate::compose::quote(s);
-        let _ = crate::compose::address_of(s);
-        let _ = crate::compose::signature_block(s);
-        let _ = crate::compose::quoted_part(s);
-        let _ = crate::compose::insert_signature(s, "-- \nä", "ж");
-        let _ = crate::compose::swap_signature(s, "ä", "ö", "");
-        let _ = crate::compose::choose_from(s, s, &["ä@x.bg".into()]);
-        let _ = crate::attachments::safe_name(&s.repeat(40));
-        let _ = crate::attachments::split_name_ext(s);
-        let _ = crate::attachments::attachment_kind(s, s);
-        let _ = crate::attachments::attachment_icon(s, s);
-        let _ = crate::html2text::convert(s);
-        let _ = crate::html2text::short_target(s);
-        let _ = crate::html2text::shows_target(s, s);
-        let _ = crate::mail::plain_text_to_rich_html(s);
-        let _ = crate::tag_complete::bare_address(s);
-        let _ = crate::tag_complete::toggle_remove_tag_token(s, "ä");
-        let _ = crate::tag_complete::complete_query_tags(s, &tags);
-        let _ = crate::calendar::events(
+        let _ = crate::mail::subject::base_subject(s);
+        let _ = crate::mail::subject::subject_changed(s, "Re: x");
+        let _ = crate::mail::compose::re_subject(s);
+        let _ = crate::mail::compose::fwd_subject(s);
+        let _ = crate::mail::compose::eml_name(s);
+        let _ = crate::mail::compose::quote(s);
+        let _ = crate::mail::compose::address_of(s);
+        let _ = crate::mail::compose::signature_block(s);
+        let _ = crate::mail::compose::quoted_part(s);
+        let _ = crate::mail::compose::insert_signature(s, "-- \nä", "ж");
+        let _ = crate::mail::compose::swap_signature(s, "ä", "ö", "");
+        let _ = crate::mail::compose::choose_from(s, s, &["ä@x.bg".into()]);
+        let _ = crate::mail::attachments::safe_name(&s.repeat(40));
+        let _ = crate::mail::attachments::split_name_ext(s);
+        let _ = crate::mail::attachments::attachment_kind(s, s);
+        let _ = crate::mail::attachments::attachment_icon(s, s);
+        let _ = crate::mail::html2text::convert(s);
+        let _ = crate::mail::html2text::short_target(s);
+        let _ = crate::mail::html2text::shows_target(s, s);
+        let _ = crate::mail::message::plain_text_to_rich_html(s);
+        let _ = crate::mail::tag_complete::bare_address(s);
+        let _ = crate::mail::tag_complete::toggle_remove_tag_token(s, "ä");
+        let _ = crate::mail::tag_complete::complete_query_tags(s, &tags);
+        let _ = crate::mail::calendar::events(
             format!(
                 "BEGIN:VCALENDAR\nBEGIN:VEVENT\nSUMMARY:{s}\nLOCATION:{s}\nDTSTART:2026{s}\n\
                  RRULE:FREQ=WEEKLY;BYDAY={s};UNTIL={s}\nDESCRIPTION:{s}\nEND:VEVENT\nEND:VCALENDAR"
@@ -131,22 +134,22 @@ fn text_functions_survive_unicode() {
              BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:{s}\r\nDTSTART:{s}\r\nDURATION:{s}\r\n\
              ORGANIZER;CN={s}:mailto:{s}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n--{s}--\r\n"
         );
-        let _ = crate::mail::parse_rfc822_unguarded(raw.as_bytes(), String::new());
+        let _ = crate::mail::message::parse_rfc822_unguarded(raw.as_bytes(), String::new());
         for c in boundaries(s) {
-            let _ = crate::addresses::active_address_token(s, c);
-            let (t, k) = crate::addresses::accept_address_completion(s, c, "Ä <ä@x.bg>");
+            let _ = crate::mail::addresses::active_address_token(s, c);
+            let (t, k) = crate::mail::addresses::accept_address_completion(s, c, "Ä <ä@x.bg>");
             assert!(t.is_char_boundary(k), "{s:?} at {c}");
-            let comp = crate::tag_complete::complete_tag_edit(s, c, &tags, &tags[..1]);
+            let comp = crate::mail::tag_complete::complete_tag_edit(s, c, &tags, &tags[..1]);
             for tag in comp.candidates.iter().chain(&tags) {
-                let (t, k) = crate::tag_complete::accept_tag_edit(s, &comp, tag);
+                let (t, k) = crate::mail::tag_complete::accept_tag_edit(s, &comp, tag);
                 assert!(t.is_char_boundary(k), "{s:?} at {c}");
-                let (t, k) = crate::tag_complete::preview_tag_edit(s, &comp, tag);
+                let (t, k) = crate::mail::tag_complete::preview_tag_edit(s, &comp, tag);
                 assert!(t.is_char_boundary(k), "{s:?} at {c}");
             }
-            if let Some(term) = crate::tag_complete::query_tag_term(s, c) {
-                let (t, k) = crate::tag_complete::accept_query_tag(s, &term, "ärger");
+            if let Some(term) = crate::mail::tag_complete::query_tag_term(s, c) {
+                let (t, k) = crate::mail::tag_complete::accept_query_tag(s, &term, "ärger");
                 assert!(t.is_char_boundary(k), "{s:?} at {c}");
-                let (t, k) = crate::tag_complete::preview_query_tag(s, &term, "日本");
+                let (t, k) = crate::mail::tag_complete::preview_query_tag(s, &term, "日本");
                 assert!(t.is_char_boundary(k), "{s:?} at {c}");
             }
         }

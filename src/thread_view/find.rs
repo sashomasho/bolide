@@ -1,9 +1,9 @@
 //! Find-in-thread: matching across messages, highlighting, and the find bar.
 
-use crate::find::{count_matches_in_text, find_matches_in_text, highlight_html_matches};
 use crate::icons::lucide_icon;
 use crate::keymap;
-use crate::mail::load_email;
+use crate::mail::find::{count_matches_in_text, find_matches_in_text, highlight_html_matches};
+use crate::mail::message::load_email;
 use gpui_kit::component::{ActiveTheme, input::Input, tooltip::Tooltip};
 use gpui_kit::prelude::FluentBuilder;
 use std::path::PathBuf;

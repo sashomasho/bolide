@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 const MAX: usize = 200;
 
 fn path() -> PathBuf {
-    crate::paths::state_dir().join("query-history")
+    crate::mail::paths::state_dir().join("query-history")
 }
 
 /// The saved queries, oldest first (empty when there is no file yet).

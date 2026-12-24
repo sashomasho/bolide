@@ -16,7 +16,7 @@ use crate::{
     BackToList,
     blitz_view::{BlitzMailView, BlitzSizing},
     keymap,
-    mail::ParsedEmail,
+    mail::message::ParsedEmail,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

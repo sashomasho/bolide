@@ -1,12 +1,12 @@
 //! Workspace tabs: search, thread and compose tabs, and the tab bar.
 
 use crate::{
-    autosave,
-    compose::ComposeStart,
     compose_view::{ComposeEvent, ComposeInit, ComposeView},
     config::AppConfig,
     icons::{effective_search_icon, lucide_icon},
-    notmuch_db::{self},
+    mail::autosave,
+    mail::compose::ComposeStart,
+    mail::notmuch_db::{self},
     perf,
     thread_list::{ThreadListEvent, ThreadListView},
     thread_view::{ThreadView, ThreadViewEvent},

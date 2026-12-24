@@ -1,6 +1,6 @@
 //! Find-in-thread highlighting inside the HTML: marking matches in the DOM and locating the active one.
 
-use crate::find::find_matches_in_text;
+use crate::mail::find::find_matches_in_text;
 use blitz_dom::{Attribute, NodeId, QualName, local_name, ns};
 use blitz_html::HtmlDocument;
 

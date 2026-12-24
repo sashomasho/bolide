@@ -1,11 +1,11 @@
 //! Message body rendering: plain text, text view, filtered parts and attachments.
 
 use crate::attachment_label::render_attachment_name;
-use crate::attachments::{
+use crate::icons::lucide_icon;
+use crate::mail::attachments::{
     self, AttachmentMeta, AttachmentOp, attachment_icon, attachment_kind, format_size,
 };
-use crate::find::find_matches_in_text;
-use crate::icons::lucide_icon;
+use crate::mail::find::find_matches_in_text;
 use gpui_kit::component::{
     ActiveTheme,
     text::{TextView, TextViewState},

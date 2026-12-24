@@ -1,9 +1,9 @@
 //! Attaching files and the attachments strip.
 
 use crate::attachment_label::render_attachment_name;
-use crate::attachments;
-use crate::compose::{self};
 use crate::icons::lucide_icon;
+use crate::mail::attachments;
+use crate::mail::compose::{self};
 use gpui_kit::component::Theme;
 use std::path::PathBuf;
 

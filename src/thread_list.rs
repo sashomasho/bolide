@@ -10,11 +10,11 @@
 //! - `EventEmitter<OpenThreadEvent>` to decouple the list from the message viewer
 
 use crate::config::{AppConfig, DatePosition};
+use crate::mail::notmuch_db::{DbRevision, ThreadRow};
 use crate::menu::MenuRequest;
-use crate::notmuch_db::{DbRevision, ThreadRow};
 use crate::toolbar::{self};
 use crate::zoom::AppZoom;
-use crate::{addresses, dates, keymap, wheel};
+use crate::{dates, keymap, mail::addresses, wheel};
 use gpui_kit::component::{
     ActiveTheme,
     input::{InputEvent, InputState},

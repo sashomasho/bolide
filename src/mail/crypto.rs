@@ -138,7 +138,7 @@ fn is_encrypted_part(p: &mail_parser::MessagePart) -> bool {
 /// Whether some encrypted part sits inside the message (next to parts in the
 /// clear) rather than being the whole message.
 fn partly_encrypted(original: &[u8]) -> bool {
-    crate::mail::parse_message(original).is_some_and(|m| has_clear_parts(&m))
+    crate::mail::message::parse_message(original).is_some_and(|m| has_clear_parts(&m))
 }
 
 /// An armored PGP block written into the text itself (inline PGP), which
@@ -393,7 +393,7 @@ fn entity(message_id: &str, child: &Value) -> Result<Vec<u8>, String> {
 /// the MIME ones and those the plaintext brings ("protected headers": the
 /// real Subject when the outer one is "...").
 fn splice(original: &[u8], plain: &[Vec<u8>]) -> Result<Vec<u8>, String> {
-    let msg = crate::mail::parse_message(original).ok_or("could not parse message")?;
+    let msg = crate::mail::message::parse_message(original).ok_or("could not parse message")?;
     let enc: Vec<_> = msg.parts().filter(is_encrypted_part).collect();
     if enc.len() != plain.len() {
         return Err(format!(
@@ -517,7 +517,7 @@ fn signed_parts<'a>(part: &'a Value, out: &mut Vec<SignedPart<'a>>) {
 /// the sender".
 fn sender_address(from: &str) -> Option<String> {
     let raw = format!("From: {}\r\n\r\n", from.replace(['\r', '\n'], " "));
-    let msg = crate::mail::parse_message(raw.as_bytes())?;
+    let msg = crate::mail::message::parse_message(raw.as_bytes())?;
     let mut boxes = msg.from()?.mailboxes();
     let only = boxes.next()?;
     if boxes.next().is_some() {

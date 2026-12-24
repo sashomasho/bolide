@@ -3,10 +3,10 @@
 //! organizer's own time when their zone differs, how soon), where, who, with a
 //! Join button for meeting links.
 
-use crate::calendar::{CalendarEvent, EventTime, Person};
 use crate::dates::{TimeFormat, time_of_day};
-use crate::html2text::short_target;
 use crate::icons::lucide_icon;
+use crate::mail::calendar::{CalendarEvent, EventTime, Person};
+use crate::mail::html2text::short_target;
 use gpui_kit::component::{
     ActiveTheme,
     text::{TextView, TextViewState},
@@ -772,7 +772,7 @@ mod tests {
     use super::{
         Piece, TimeFormat, kind, link_pieces, relative, responses, span, zone_label, zone_note,
     };
-    use crate::calendar::{EventTime, EventZone, Person};
+    use crate::mail::calendar::{EventTime, EventZone, Person};
     use jiff::tz::TimeZone;
     use jiff::{Timestamp, ZonedDateTime};
 
@@ -896,7 +896,7 @@ mod tests {
 
     #[test]
     fn kinds_and_responses() {
-        let mut e = crate::calendar::events(
+        let mut e = crate::mail::calendar::events(
             b"BEGIN:VCALENDAR\nMETHOD:REQUEST\nBEGIN:VEVENT\nSUMMARY:x\nSEQUENCE:1\nRECURRENCE-ID:20261210T090000Z\nEND:VEVENT\nEND:VCALENDAR",
         )
         .remove(0);

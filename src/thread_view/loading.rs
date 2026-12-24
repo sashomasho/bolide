@@ -1,13 +1,13 @@
 //! Loading message bodies, thumbnails and part filters, and refreshing after database changes.
 
-use crate::attachments;
 use crate::blitz_view::{BlitzMailView, BlitzSizing, BlitzViewEvent};
 use crate::config::AppConfig;
-use crate::crypto::inline_pgp;
 use crate::event_card::EventEntry;
-use crate::filters;
-use crate::mail::{load_email, plain_text_to_rich_html};
-use crate::notmuch_db::{DbRevision, ThreadDetail, load_thread_messages_if_changed};
+use crate::mail::attachments;
+use crate::mail::crypto::inline_pgp;
+use crate::mail::filters;
+use crate::mail::message::{load_email, plain_text_to_rich_html};
+use crate::mail::notmuch_db::{DbRevision, ThreadDetail, load_thread_messages_if_changed};
 use crate::perf;
 use gpui_kit::component::text::TextViewState;
 use image::Frame;

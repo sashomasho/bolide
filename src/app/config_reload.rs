@@ -4,7 +4,7 @@ use crate::keymap;
 use crate::{
     BackToList,
     config::{AppConfig, BodyPref, load_config},
-    filters,
+    mail::filters,
     zoom::AppZoom,
 };
 use gpui_kit::{BorrowAppContext, Context, KeyBinding, Window};
