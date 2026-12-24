@@ -19,6 +19,7 @@ mod html2text;
 mod icons;
 mod keymap;
 mod lightbox;
+#[path = "mail/message.rs"]
 mod mail;
 mod mail_viewer;
 mod menu;
