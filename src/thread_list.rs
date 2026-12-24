@@ -365,11 +365,11 @@ impl Render for ThreadListView {
                     let list_rem = toolbar::to_rems(this.toolbar_width.get(), window);
                     range
                         .filter_map(|ix| {
-                            this.threads.get(ix).cloned().map(|row| {
+                            this.threads.get(ix).map(|row| {
                                 let marked = this.marked.contains(&row.id);
                                 let stale = this.stale_threads.contains(&row.id);
                                 Self::render_row(
-                                    &row,
+                                    row,
                                     ix,
                                     ix == selected,
                                     focused,
