@@ -152,6 +152,7 @@ impl SidebarView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let SidebarColors {
+            bg,
             fg,
             muted_fg,
             hover_bg,
@@ -185,6 +186,15 @@ impl SidebarView {
         } else {
             transparent_black()
         };
+
+        // The row under the pointer, opaque, so the edit button's fade can
+        // cover the end of the name.
+        let hover_fill = bg.blend(if is_cursor { cursor_bg } else { hover_bg });
+        let fade = linear_gradient(
+            90.0,
+            linear_color_stop(hover_fill.opacity(0.0), 0.0),
+            linear_color_stop(hover_fill, 0.55),
+        );
 
         div()
             .id(("sidebar-entry", row_ix))
@@ -254,42 +264,63 @@ impl SidebarView {
                         muted_fg
                     }),
             )
+            // The name takes the room up to the count; the edit button shows
+            // over its end on hover, the name fading out under it.
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_sm()
-                    .font_weight(if is_active || unread > 0 {
-                        FontWeight::BOLD
-                    } else {
-                        FontWeight::NORMAL
-                    })
-                    .text_color(if is_cursor {
-                        cursor_fg
-                    } else if is_active || unread > 0 {
-                        fg
-                    } else {
-                        muted_fg
-                    })
-                    .child(entry.name.clone()),
-            )
-            .child(
-                div()
-                    .id(("sidebar-edit-btn", ix))
-                    .p_0p5()
-                    .rounded_sm()
-                    .text_color(if is_cursor { cursor_fg } else { muted_fg })
-                    .hover(move |s| s.text_color(if is_cursor { cursor_fg } else { fg }))
-                    .invisible()
-                    .group_hover(group_id, |s| s.visible())
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(SidebarEvent::RequestEditSearch(edit_entry.clone()));
-                    }))
-                    .child(lucide_icon("pencil").size_3p5()),
+                    .child(
+                        div()
+                            .truncate()
+                            .text_sm()
+                            .font_weight(if is_active || unread > 0 {
+                                FontWeight::BOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(if is_cursor {
+                                cursor_fg
+                            } else if is_active || unread > 0 {
+                                fg
+                            } else {
+                                muted_fg
+                            })
+                            .child(entry.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .right_0()
+                            .flex()
+                            .items_center()
+                            .pl_6()
+                            .bg(fade)
+                            .invisible()
+                            .group_hover(group_id, |s| s.visible())
+                            .child(
+                                div()
+                                    .id(("sidebar-edit-btn", ix))
+                                    .p_0p5()
+                                    .rounded_sm()
+                                    .text_color(if is_cursor { cursor_fg } else { muted_fg })
+                                    .hover(move |s| {
+                                        s.text_color(if is_cursor { cursor_fg } else { fg })
+                                    })
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.emit(SidebarEvent::RequestEditSearch(
+                                            edit_entry.clone(),
+                                        ));
+                                    }))
+                                    .child(lucide_icon("pencil").size_3p5()),
+                            ),
+                    ),
             )
             .when(unread > 0, |el| {
                 el.child(
