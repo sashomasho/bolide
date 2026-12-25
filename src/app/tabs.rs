@@ -17,7 +17,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window,
     assets::IconName,
     component::{ActiveTheme, Icon, tooltip::Tooltip},
-    div,
+    div, linear_color_stop, linear_gradient,
     prelude::FluentBuilder,
     rems, transparent_black,
 };
@@ -883,11 +883,19 @@ impl AppView {
                 )
             };
             let group_name: SharedString = format!("tab-group-{tab_id}").into();
+            // What the tab looks like under the pointer, opaque, so the close
+            // button's fade can cover the end of the title.
+            let hover_fill = if active {
+                bg_active
+            } else {
+                bg_bar.blend(bg_inactive_hover)
+            };
             let tab_num = (ix < 9).then(|| (ix + 1).to_string());
 
             let pill = div()
                 .id(("workspace-tab", tab_id as usize))
                 .group(group_name.clone())
+                .relative()
                 .flex()
                 .flex_row()
                 .items_center()
@@ -955,6 +963,13 @@ impl AppView {
                         .child(title),
                 )
                 .when(can_close, |el| {
+                    // Over the title's end, not beside it: hidden until the tab
+                    // is hovered, then the title fades out under the button.
+                    let fade = linear_gradient(
+                        90.0,
+                        linear_color_stop(hover_fill.opacity(0.0), 0.0),
+                        linear_color_stop(hover_fill, 0.55),
+                    );
                     let close_btn = div()
                         .id(("workspace-tab-close", tab_id as usize))
                         .p_0p5()
@@ -971,14 +986,22 @@ impl AppView {
                             this.close_tab_by_id(tab_id, window, cx);
                         }))
                         .child(Icon::new(IconName::Close).size_3p5());
-
-                    el.child(if active {
-                        close_btn
-                    } else {
-                        close_btn
+                    el.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .right_0()
+                            .flex()
+                            .items_center()
+                            .pl_10()
+                            .pr_3()
+                            .rounded_tr_lg()
+                            .bg(fade)
                             .invisible()
                             .group_hover(group_name, |s| s.visible())
-                    })
+                            .child(close_btn),
+                    )
                 });
 
             tabs_row = tabs_row.child(pill);
