@@ -823,6 +823,10 @@ impl AppView {
         };
         let fg = theme.foreground;
         let muted_fg = theme.muted_foreground;
+        // The sidebar's hairline, nudged toward the text color to stand out
+        // on the darker bar: it outlines the active tab and runs along the
+        // bar's bottom on either side of it.
+        let hairline = theme.border.blend(fg.opacity(0.15));
 
         let mut tabs_row = div()
             .id("workspace-tab-strip")
@@ -906,6 +910,16 @@ impl AppView {
                 .max_w(rems(20.0))
                 .flex_shrink_0()
                 .rounded_t_lg()
+                // Every tab has the border so switching tabs moves nothing;
+                // only the active one shows it.
+                .border_t_1()
+                .border_l_1()
+                .border_r_1()
+                .border_color(if active {
+                    hairline
+                } else {
+                    transparent_black()
+                })
                 .bg(if active {
                     bg_active
                 } else {
@@ -1004,10 +1018,25 @@ impl AppView {
                     )
                 });
 
+            // The bar's bottom line, again over this tab's own background, so
+            // a hover doesn't hide it. Past the side borders, in case they
+            // inset absolute children.
+            let pill = pill.when(!active, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .left(px(-1.0))
+                        .right(px(-1.0))
+                        .bottom_0()
+                        .h(px(1.0))
+                        .bg(hairline),
+                )
+            });
             tabs_row = tabs_row.child(pill);
         }
 
         div()
+            .relative()
             .flex()
             .flex_row()
             .items_center()
@@ -1016,6 +1045,17 @@ impl AppView {
             .px_2()
             .pt_1p5()
             .bg(bg_bar)
+            // Under the tabs, which paint over it: the active tab's background
+            // hides it there, so the outline opens into the toolbar below.
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(px(1.0))
+                    .bg(hairline),
+            )
             .child(tabs_row)
             .child(
                 div()
