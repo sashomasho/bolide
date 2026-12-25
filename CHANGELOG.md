@@ -8,6 +8,12 @@ All notable changes to Bolide are listed here. Versions follow
 - tags without a `[tag-colors]` entry now get one of twelve evenly spaced hues instead of any hue,
   so their colors are easier to tell apart; most tags change color
 - tag pills in dark themes have more saturated backgrounds, so neighboring hues stay apart
+- a tab's title uses the whole tab; the close button shows on hover over the title's faded end,
+  on the active tab too
+- a saved search's name in the sidebar runs up to its unread count; the edit button shows on hover
+  over the name's faded end
+- a hairline outlines the active tab and runs along the bottom of the tab bar
+- emoji in HTML mail are drawn in color instead of picking up a monochrome font
 
 ## [0.1.0] - 2026-12-21
 
