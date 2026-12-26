@@ -182,10 +182,10 @@ impl AppView {
         let seed = if cfg.searches.is_empty() {
             cfg.effective_searches()
         } else {
-            Vec::new()
+            &[]
         };
 
-        match config::upsert_saved_search_on_disk(&path, old_name.as_deref(), &entry, &seed) {
+        match config::upsert_saved_search_on_disk(&path, old_name.as_deref(), &entry, seed) {
             Ok(()) => {
                 self.search_editor = None;
                 self.reload_config_and_notify(cx);
@@ -204,9 +204,9 @@ impl AppView {
         let seed = if cfg.searches.is_empty() {
             cfg.effective_searches()
         } else {
-            Vec::new()
+            &[]
         };
-        match config::delete_saved_search_on_disk(&path, name, &seed) {
+        match config::delete_saved_search_on_disk(&path, name, seed) {
             Ok(()) => {
                 self.reload_config_and_notify(cx);
                 self.show_toast(format!("Deleted search \"{name}\""), false, cx);
@@ -227,9 +227,9 @@ impl AppView {
         let seed = if cfg.searches.is_empty() {
             cfg.effective_searches()
         } else {
-            Vec::new()
+            &[]
         };
-        match config::reorder_saved_searches_on_disk(&path, ordered_names, &seed) {
+        match config::reorder_saved_searches_on_disk(&path, ordered_names, seed) {
             Ok(()) => {
                 self.reload_config_and_notify(cx);
             }
@@ -554,9 +554,9 @@ impl AppView {
         let theme = cx.theme();
         let matched_query = AppConfig::global(cx)
             .effective_searches()
-            .into_iter()
+            .iter()
             .find(|s| s.name == name)
-            .map(|s| s.query);
+            .map(|s| s.query.clone());
 
         div()
             .id("delete-confirm-backdrop")

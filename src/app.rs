@@ -50,7 +50,7 @@ pub struct AppView {
     _sidebar_sub: Subscription,
     tabs: Vec<WorkspaceTab>,
     active_tab: usize,
-    /// The title last given to the window.
+    /// The tab name the window title last showed, without the app name.
     window_title: String,
     next_tab_id: u64,
     help_open: bool,

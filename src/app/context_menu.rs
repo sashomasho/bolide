@@ -463,7 +463,7 @@ impl AppView {
             true,
             ContextMenuAction::ComposeNew,
         ));
-        let header = Some(tab.label());
+        let header = Some(tab.label().to_string());
         self.show_context_menu(position, header, entries, window, cx);
     }
 

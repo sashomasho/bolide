@@ -122,7 +122,7 @@ impl Focusable for SidebarView {
 impl SidebarView {
     pub fn new(active_query: Option<String>, cx: &mut Context<Self>) -> Self {
         let cfg = AppConfig::global(cx);
-        let entries = order_entries_by_group(cfg.effective_searches());
+        let entries = order_entries_by_group(cfg.effective_searches().to_vec());
         let collapsed = cfg.sidebar_collapsed;
         let mut view = Self {
             focus_handle: cx.focus_handle(),
@@ -155,7 +155,7 @@ impl SidebarView {
             .map(|(e, c)| (e.query.clone(), c))
             .collect();
 
-        let entries = order_entries_by_group(AppConfig::global(cx).effective_searches());
+        let entries = order_entries_by_group(AppConfig::global(cx).effective_searches().to_vec());
         self.unread_counts = entries
             .iter()
             .map(|e| prev_counts.get(&e.query).copied().flatten())

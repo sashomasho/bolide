@@ -14,6 +14,7 @@ use anyhow::Context as _;
 use gpui_kit::*;
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
+use std::sync::LazyLock;
 
 mod colors;
 mod edit;
@@ -338,40 +339,27 @@ impl AppConfig {
     }
 
     /// Saved searches if configured, otherwise the 4 built-in quick presets.
-    pub fn effective_searches(&self) -> Vec<SavedSearch> {
-        if !self.searches.is_empty() {
-            return self.searches.clone();
+    pub fn effective_searches(&self) -> &[SavedSearch] {
+        static PRESETS: LazyLock<[SavedSearch; 4]> = LazyLock::new(|| {
+            [
+                ("Inbox", "tag:inbox", "inbox"),
+                ("Unread", "tag:unread", "mail"),
+                ("Flagged", "tag:flagged", "star"),
+                ("All Mail", "*", "mails"),
+            ]
+            .map(|(name, query, icon)| SavedSearch {
+                name: name.to_string(),
+                query: query.to_string(),
+                icon: Some(icon.to_string()),
+                group: None,
+                key: None,
+            })
+        });
+        if self.searches.is_empty() {
+            &*PRESETS
+        } else {
+            &self.searches
         }
-        vec![
-            SavedSearch {
-                name: "Inbox".to_string(),
-                query: "tag:inbox".to_string(),
-                icon: Some("inbox".to_string()),
-                group: None,
-                key: None,
-            },
-            SavedSearch {
-                name: "Unread".to_string(),
-                query: "tag:unread".to_string(),
-                icon: Some("mail".to_string()),
-                group: None,
-                key: None,
-            },
-            SavedSearch {
-                name: "Flagged".to_string(),
-                query: "tag:flagged".to_string(),
-                icon: Some("star".to_string()),
-                group: None,
-                key: None,
-            },
-            SavedSearch {
-                name: "All Mail".to_string(),
-                query: "*".to_string(),
-                icon: Some("mails".to_string()),
-                group: None,
-                key: None,
-            },
-        ]
     }
 
     /// Initial query when `-q` was not explicitly provided on the CLI.

@@ -56,23 +56,19 @@ pub(super) struct WorkspaceTab {
 }
 
 impl WorkspaceTab {
-    pub(super) fn label(&self) -> String {
+    pub(super) fn label(&self) -> &str {
         match &self.kind {
             TabKind::Search { query, .. } => {
                 let q = query.trim();
-                if q.is_empty() {
-                    "*".to_string()
-                } else {
-                    q.to_string()
-                }
+                if q.is_empty() { "*" } else { q }
             }
-            TabKind::Thread { subject, .. } => subject.clone(),
-            TabKind::Compose { title, .. } => title.clone(),
+            TabKind::Thread { subject, .. } => subject,
+            TabKind::Compose { title, .. } => title,
         }
     }
 
     /// The saved search this tab shows, if its query is one.
-    fn saved_search(&self, cx: &App) -> Option<SavedSearch> {
+    fn saved_search<'a>(&self, cx: &'a App) -> Option<&'a SavedSearch> {
         let TabKind::Search { query, .. } = &self.kind else {
             return None;
         };
@@ -82,7 +78,7 @@ impl WorkspaceTab {
         };
         AppConfig::global(cx)
             .effective_searches()
-            .into_iter()
+            .iter()
             .find(|s| s.query.trim() == query)
     }
 
@@ -106,18 +102,20 @@ impl AppView {
     /// Called on every render, so it follows tab switches, renamed searches
     /// and edited subjects alike; the platform only hears of changes.
     pub(super) fn sync_window_title(&mut self, window: &mut Window, cx: &App) {
-        let title = match self.tabs.get(self.active_tab) {
-            Some(tab) => {
-                let name = tab
-                    .saved_search(cx)
-                    .map_or_else(|| tab.label(), |search| search.name);
-                format!("{APP_NAME} — {name}")
-            }
-            None => APP_NAME.to_string(),
+        let title: &str = match self.tabs.get(self.active_tab) {
+            Some(tab) => tab
+                .saved_search(cx)
+                .map_or_else(|| tab.label(), |search| search.name.as_str()),
+            None => "",
         };
         if self.window_title != title {
-            window.set_window_title(&title);
-            self.window_title = title;
+            let app_title = if title.is_empty() {
+                APP_NAME.to_string()
+            } else {
+                format!("{APP_NAME} — {title}")
+            };
+            window.set_window_title(&app_title);
+            self.window_title = title.to_string();
         }
     }
 
@@ -875,11 +873,11 @@ impl AppView {
             let active = ix == self.active_tab;
             let tab_id = tab.id;
             let raw_title = tab.label();
-            let (title, tab_icon): (String, AnyElement) = if tab.is_search() {
+            let (title, tab_icon): (&str, AnyElement) = if tab.is_search() {
                 let (display_name, icon_name) = match tab.saved_search(cx) {
                     Some(s) => {
                         let ic = effective_search_icon(s.icon.as_deref(), &s.name, &s.query);
-                        (s.name, ic)
+                        (s.name.as_str(), ic)
                     }
                     None => {
                         let ic = if raw_title == "tag:inbox" {
@@ -1005,7 +1003,7 @@ impl AppView {
                         } else {
                             FontWeight::NORMAL
                         })
-                        .child(title),
+                        .child(title.to_string()),
                 )
                 .when(can_close, |el| {
                     // Over the title's end, not beside it: hidden until the tab
