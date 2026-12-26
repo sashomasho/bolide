@@ -305,9 +305,7 @@ fn is_crypto_wrapper_mime(mime: &str) -> bool {
 /// `mail-parser` classifies as an attachment plus inline/binary parts embedded
 /// in body lists (e.g. Apple Mail inline photos), excluding `cid:` inline
 /// parts (rendered inside the HTML body) and PGP/S/MIME signature parts.
-pub fn attachment_parts<'a>(
-    msg: &'a Message<'a>,
-) -> impl Iterator<Item = MessagePart<'a>> + use<'a> {
+pub fn attachment_parts<'a>(msg: &'a Message<'a>) -> impl Iterator<Item = MessagePart<'a>> {
     let mut parts: Vec<MessagePart<'a>> = msg.attachments().collect();
     let mut seen: HashSet<PartId> = parts.iter().map(|p| p.id()).collect();
     for p in msg.text_body().chain(msg.html_body()) {
