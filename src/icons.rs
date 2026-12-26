@@ -209,7 +209,7 @@ pub fn icon_asset_path(lucide_name: &str) -> SharedString {
 /// Choose a sensible default Lucide icon for a search when no explicit `icon`
 /// was configured.
 pub fn default_icon_for_search(name: &str, query: &str) -> &'static str {
-    let q = query.trim().to_ascii_lowercase();
+    let q = query.trim().to_ascii_lowercase().replace("is:", "tag:");
     let n = name.trim().to_ascii_lowercase();
     if q == "tag:inbox" || n == "inbox" {
         "inbox"
