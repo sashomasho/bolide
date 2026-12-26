@@ -34,6 +34,10 @@ use crate::{
     mail_viewer::{MailViewer, ViewMode},
 };
 
+/// The app's name as shown to people, such as in the window title. Paths and the
+/// window's app id use [`mail::paths::APP_DIR`].
+const APP_NAME: &str = "Bolide";
+
 actions!(mail_viewer, [BackToList]);
 
 #[derive(Parser, Debug)]
@@ -167,8 +171,8 @@ fn main() {
     };
 
     let window_title = match &single_email {
-        Some(email) => format!("Bolide — {}", email.subject),
-        None => format!("Bolide — {initial_query}"),
+        Some(email) => format!("{APP_NAME} — {}", email.subject),
+        None => format!("{APP_NAME} — {initial_query}"),
     };
 
     gpui_kit::application()

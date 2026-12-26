@@ -14,6 +14,7 @@ All notable changes to Bolide are listed here. Versions follow
   over the name's faded end
 - a hairline outlines the active tab and runs along the bottom of the tab bar
 - emoji in HTML mail are drawn in color instead of picking up a monochrome font
+- the window title follows the active tab instead of keeping the startup search
 
 ## [0.1.0] - 2026-12-21
 

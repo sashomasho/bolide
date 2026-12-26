@@ -50,6 +50,8 @@ pub struct AppView {
     _sidebar_sub: Subscription,
     tabs: Vec<WorkspaceTab>,
     active_tab: usize,
+    /// The title last given to the window.
+    window_title: String,
     next_tab_id: u64,
     help_open: bool,
     help_focus: FocusHandle,
@@ -207,6 +209,7 @@ impl AppView {
             _sidebar_sub: sidebar_sub,
             tabs: Vec::new(),
             active_tab: 0,
+            window_title: String::new(),
             next_tab_id: 1,
             help_open: false,
             help_focus: cx.focus_handle(),
@@ -399,6 +402,7 @@ impl AppView {
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         perf::on_frame(window, cx);
+        self.sync_window_title(window, cx);
         let bg = cx.theme().background;
         let fg = cx.theme().foreground;
         let danger = cx.theme().danger;

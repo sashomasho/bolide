@@ -1,8 +1,9 @@
 //! Workspace tabs: search, thread and compose tabs, and the tab bar.
 
 use crate::{
+    APP_NAME,
     compose_view::{ComposeEvent, ComposeInit, ComposeView},
-    config::AppConfig,
+    config::{AppConfig, SavedSearch},
     icons::{effective_search_icon, lucide_icon},
     mail::autosave,
     mail::compose::ComposeStart,
@@ -70,6 +71,21 @@ impl WorkspaceTab {
         }
     }
 
+    /// The saved search this tab shows, if its query is one.
+    fn saved_search(&self, cx: &App) -> Option<SavedSearch> {
+        let TabKind::Search { query, .. } = &self.kind else {
+            return None;
+        };
+        let query = match query.trim() {
+            "" => "*",
+            q => q,
+        };
+        AppConfig::global(cx)
+            .effective_searches()
+            .into_iter()
+            .find(|s| s.query.trim() == query)
+    }
+
     pub(super) fn is_search(&self) -> bool {
         matches!(self.kind, TabKind::Search { .. })
     }
@@ -84,6 +100,25 @@ impl AppView {
         let id = self.next_tab_id;
         self.next_tab_id += 1;
         id
+    }
+
+    /// Keep the window's title on the active tab, under the name its tab shows.
+    /// Called on every render, so it follows tab switches, renamed searches
+    /// and edited subjects alike; the platform only hears of changes.
+    pub(super) fn sync_window_title(&mut self, window: &mut Window, cx: &App) {
+        let title = match self.tabs.get(self.active_tab) {
+            Some(tab) => {
+                let name = tab
+                    .saved_search(cx)
+                    .map_or_else(|| tab.label(), |search| search.name);
+                format!("{APP_NAME} — {name}")
+            }
+            None => APP_NAME.to_string(),
+        };
+        if self.window_title != title {
+            window.set_window_title(&title);
+            self.window_title = title;
+        }
     }
 
     /// Every open thread view: thread tabs and the search tabs' previews.
@@ -841,11 +876,7 @@ impl AppView {
             let tab_id = tab.id;
             let raw_title = tab.label();
             let (title, tab_icon): (String, AnyElement) = if tab.is_search() {
-                let matched = AppConfig::global(cx)
-                    .effective_searches()
-                    .into_iter()
-                    .find(|s| s.query.trim() == raw_title.trim());
-                let (display_name, icon_name) = match matched {
+                let (display_name, icon_name) = match tab.saved_search(cx) {
                     Some(s) => {
                         let ic = effective_search_icon(s.icon.as_deref(), &s.name, &s.query);
                         (s.name, ic)
