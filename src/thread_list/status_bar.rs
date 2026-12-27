@@ -18,6 +18,7 @@ impl ThreadListView {
             },
             cx,
         );
+        let preview_button = crate::toolbar::preview_status_button("list-preview", cx);
         let theme = cx.theme();
         let zoom_pct = AppZoom::percent(cx);
         let stale_count = self.stale_threads.len();
@@ -174,7 +175,16 @@ impl ThreadListView {
                         )
                     })
                     // Last, so it stays put when the zoom badge comes and goes.
-                    .when(self.window_status, |el| el.child(theme_button)),
+                    .when(self.window_status, |el| {
+                        el.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(theme_button)
+                                .child(preview_button),
+                        )
+                    }),
             )
     }
 }

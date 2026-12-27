@@ -4,7 +4,9 @@
 //! A view describes its buttons as [`Tool`]s, measures the room it has with
 //! [`width_probe`], and draws them with [`render`].
 
+use crate::config::AppConfig;
 use crate::icons::lucide_icon;
+use crate::keymap;
 use crate::menu::{MenuItem, MenuRequest, MenuRun};
 use gpui_kit::component::{ActiveTheme, tooltip::Tooltip};
 use gpui_kit::prelude::FluentBuilder;
@@ -233,6 +235,37 @@ pub fn render(
             );
         }),
     )
+}
+
+/// The status bar's preview pane toggle, lit while the pane shows.
+pub fn preview_status_button(id: &'static str, cx: &App) -> impl IntoElement {
+    let on = AppConfig::global(cx).preview_pane;
+    let theme = cx.theme();
+    let (fg, hover_bg) = (theme.foreground, theme.muted);
+    let color = if on {
+        theme.primary
+    } else {
+        theme.muted_foreground
+    };
+    let tip = if on {
+        "Hide the preview pane (Ctrl+\\)"
+    } else {
+        "Show a preview pane beside the list (Ctrl+\\)"
+    };
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .px_1()
+        .rounded_sm()
+        .text_color(color)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover_bg).text_color(if on { color } else { fg }))
+        .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+        .on_click(|_, window, cx| {
+            window.dispatch_action(Box::new(keymap::TogglePreview), cx);
+        })
+        .child(lucide_icon("panel-right").size_3p5())
 }
 
 /// An invisible element filling its parent that records the parent's width

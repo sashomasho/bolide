@@ -17,6 +17,7 @@ All notable changes to Bolide are listed here. Versions follow
 - the window title follows the active tab instead of keeping the startup search
 - the tab bar has minimize, maximize and close buttons, and drags the window, when there is no
   system title bar; `[display] client-decorations = true` asks for that everywhere
+- the preview pane button moved from the tab bar to the status bar, next to the theme button
 
 ## [0.1.0] - 2026-12-21
 

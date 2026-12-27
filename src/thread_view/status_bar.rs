@@ -58,6 +58,9 @@ impl ThreadView {
             },
             cx,
         );
+        let preview_button = self
+            .preview
+            .then(|| crate::toolbar::preview_status_button("thread-preview", cx));
         let theme = cx.theme();
         let zoom_pct = AppZoom::percent(cx);
         let mark_count = self.marked.len();
@@ -142,7 +145,15 @@ impl ThreadView {
                         )
                     })
                     // Last, so it stays put when the zoom badge comes and goes.
-                    .child(theme_button),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            // A thread's own tab has no preview to toggle.
+                            .child(theme_button)
+                            .children(preview_button),
+                    ),
             )
     }
 }
