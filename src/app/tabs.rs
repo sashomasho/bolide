@@ -1153,56 +1153,58 @@ impl AppView {
                         })
                 }),
             )
-            .child({
-                div()
-                    .id("minimize-button")
-                    .mb_1()
-                    .p_1p5()
-                    .rounded_md()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(muted_fg)
-                    .hover(move |s| s.bg(bg_inactive_hover).text_color(theme.primary))
-                    .cursor_pointer()
-                    .tooltip(move |window, cx| Tooltip::new("Minimize").build(window, cx))
-                    .on_click(cx.listener(|_, _, window, _| window.minimize_window()))
-                    .child(lucide_icon("window-minimize").size_4())
-                    .when(!client_decorated || !controls.minimize, |c| c.hidden())
+            .when(client_decorated && controls.minimize, |el| {
+                el.child(window_button(
+                    "minimize-button",
+                    "window-minimize",
+                    "Minimize",
+                    |window, _| window.minimize_window(),
+                    cx,
+                ))
             })
-            .child({
-                div()
-                    .id("maximize-button")
-                    .mb_1()
-                    .p_1p5()
-                    .rounded_md()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(muted_fg)
-                    .hover(move |s| s.bg(bg_inactive_hover).text_color(theme.primary))
-                    .cursor_pointer()
-                    .tooltip(move |window, cx| Tooltip::new(max_tip).build(window, cx))
-                    .on_click(cx.listener(|_, _, window, _| window.zoom_window()))
-                    .child(lucide_icon(max_icon).size_4())
-                    .when(!client_decorated || !controls.maximize, |c| c.hidden())
+            .when(client_decorated && controls.maximize, |el| {
+                el.child(window_button(
+                    "maximize-button",
+                    max_icon,
+                    max_tip,
+                    |window, _| window.zoom_window(),
+                    cx,
+                ))
             })
-            .child({
-                div()
-                    .id("close-button")
-                    .mb_1()
-                    .p_1p5()
-                    .rounded_md()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(muted_fg)
-                    .hover(move |s| s.bg(bg_inactive_hover).text_color(theme.primary))
-                    .cursor_pointer()
-                    .tooltip(move |window, cx| Tooltip::new("Close").build(window, cx))
-                    .on_click(cx.listener(|_, _, _, cx| cx.quit()))
-                    .child(lucide_icon("window-close").size_4())
-                    .when(!client_decorated, |c| c.hidden())
+            .when(client_decorated, |el| {
+                el.child(window_button(
+                    "close-button",
+                    "window-close",
+                    "Close",
+                    |_, cx| cx.quit(),
+                    cx,
+                ))
             })
     }
+}
+
+/// One of the tab bar's window buttons, shown when there is no system title bar.
+fn window_button(
+    id: &'static str,
+    icon: &'static str,
+    tip: &'static str,
+    run: fn(&mut Window, &mut App),
+    cx: &App,
+) -> impl IntoElement {
+    let theme = cx.theme();
+    let (hover_bg, hover_fg) = (theme.secondary.opacity(0.55), theme.primary);
+    div()
+        .id(id)
+        .mb_1()
+        .p_1p5()
+        .rounded_md()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(theme.muted_foreground)
+        .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+        .cursor_pointer()
+        .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+        .on_click(move |_, window, cx| run(window, cx))
+        .child(lucide_icon(icon).size_4())
 }
