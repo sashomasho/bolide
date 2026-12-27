@@ -99,6 +99,13 @@
 # Start with the saved-searches sidebar collapsed to a narrow icon rail (default false).
 # sidebar-collapsed = false
 
+# ── Window ────────────────────────────────────────────────────────────────
+# Drop the system title bar and put the window buttons in the tab bar, whose
+# empty part then drags the window (double-click maximizes). Off by default:
+# the system title bar, or the buttons where the desktop draws none (GNOME).
+# On Wayland the compositor has the last word and may keep its title bar.
+# client-decorations = false
+
 # ── Thread list: wide layout (one line per thread) ────────────────────────
 # Used while the preview pane is off. Beside the preview the rows stack on
 # two or three lines instead, and these four are ignored.

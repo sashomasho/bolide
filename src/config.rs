@@ -218,6 +218,9 @@ pub struct AppConfig {
     pub date_width_px: u32,
     /// Thread-list Authors (+ count pill) column width in base pixels (`120..=560`, default `280`).
     pub authors_width_px: u32,
+    /// Ask for a window without the system title bar, with the window buttons
+    /// in the tab bar (`[display] client-decorations`).
+    pub client_decorations: bool,
     /// Show the selected thread in a preview pane beside the list (`[display] preview-pane`).
     pub preview_pane: bool,
     /// Width of the thread list when the preview pane shows, in base pixels
@@ -296,6 +299,7 @@ impl Default for AppConfig {
             sidebar_collapsed: false,
             date_width_px: DEFAULT_DATE_WIDTH_PX,
             authors_width_px: DEFAULT_AUTHORS_WIDTH_PX,
+            client_decorations: false,
             preview_pane: false,
             preview_list_width_px: DEFAULT_PREVIEW_LIST_WIDTH_PX,
             preview_row_lines: 3,

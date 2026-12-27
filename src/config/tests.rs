@@ -4,6 +4,25 @@ use super::load::parse_config_str;
 use super::*;
 
 #[::core::prelude::v1::test]
+fn parses_client_decorations() {
+    assert!(!AppConfig::default().client_decorations);
+
+    let parse = |value: &str| {
+        parse_config_str(
+            &format!("[display]\nclient-decorations = {value}"),
+            PathBuf::from("decorations.toml"),
+        )
+    };
+    let on = parse("true");
+    assert!(on.errors.is_empty(), "errors: {:?}", on.errors);
+    assert!(on.client_decorations);
+
+    let bad = parse("\"yes\"");
+    assert_eq!(bad.errors.len(), 1, "errors: {:?}", bad.errors);
+    assert!(!bad.client_decorations);
+}
+
+#[::core::prelude::v1::test]
 fn parses_preview_pane_settings() {
     let def = AppConfig::default();
     assert!(!def.preview_pane);

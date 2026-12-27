@@ -467,6 +467,12 @@ pub(super) fn parse_display(val: &toml::Value, cfg: &mut AppConfig) {
                     "`[display] icon-colors` must be \"tag\" or \"none\"".to_string(),
                 ),
             },
+            "client-decorations" => match v.as_bool() {
+                Some(b) => cfg.client_decorations = b,
+                None => cfg
+                    .errors
+                    .push("`[display] client-decorations` must be true or false".to_string()),
+            },
             "preview-pane" => match v.as_bool() {
                 Some(b) => cfg.preview_pane = b,
                 None => cfg

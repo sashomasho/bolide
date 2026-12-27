@@ -212,6 +212,14 @@ fn main() {
                 })
                 .detach_and_log_err(cx);
             } else {
+                // Only this window draws its own buttons. Unset, GPUI asks for
+                // the system's title bar.
+                let options = WindowOptions {
+                    window_decorations: config::AppConfig::global(cx)
+                        .client_decorations
+                        .then_some(WindowDecorations::Client),
+                    ..options
+                };
                 gpui_kit::open_window(options, cx, move |window, cx| {
                     apply_window_appearance_and_zoom(initial_zoom, window, cx);
                     cx.new(|cx| AppView::new(initial_query, mode, allow_remote_images, window, cx))

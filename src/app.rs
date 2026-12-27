@@ -613,7 +613,7 @@ impl Render for AppView {
                         .h_full()
                         .flex()
                         .flex_col()
-                        .child(self.render_tab_bar(cx))
+                        .child(self.render_tab_bar(window, cx))
                         .child(active_body),
                 )
                 .when_some(sidebar_handle, |el, h| el.child(h));

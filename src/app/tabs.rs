@@ -13,8 +13,8 @@ use crate::{
     thread_view::{ThreadView, ThreadViewEvent},
 };
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, FontWeight, Hsla, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, ParentElement, SharedString,
+    AnyElement, App, AppContext, Context, Decorations, Entity, FontWeight, Hsla,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window,
     assets::IconName,
     component::{ActiveTheme, Icon, tooltip::Tooltip},
@@ -835,7 +835,20 @@ impl AppView {
         cx.notify();
     }
 
-    pub(super) fn render_tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_tab_bar(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        // Read on every render: the compositor may settle or change these
+        // after the window opens.
+        let client_decorated = matches!(window.window_decorations(), Decorations::Client { .. });
+        let controls = window.window_controls();
+        let (max_icon, max_tip) = if window.is_maximized() {
+            ("window-restore", "Restore")
+        } else {
+            ("window-maximize", "Maximize")
+        };
         let theme = cx.theme();
         let can_close = self.tabs.len() > 1;
         // Elevated borderless tabs (Ghostty / Chrome style): active tab matches
@@ -1123,7 +1136,23 @@ impl AppView {
                     }))
                     .child(lucide_icon("square-pen").size_4()),
             )
-            .child(div().flex_1())
+            .child(
+                // The empty stretch drags the window, and maximizes it on a
+                // double click, when no title bar does; it keeps some width
+                // however many tabs are open.
+                div().flex_1().self_stretch().when(client_decorated, |el| {
+                    el.min_w(rems(3.0))
+                        .on_mouse_down(MouseButton::Left, move |event, window, _| {
+                            // Not on_click: the compositor takes the pointer for
+                            // the move, so the release may never arrive.
+                            if event.click_count == 2 && controls.maximize {
+                                window.zoom_window();
+                            } else {
+                                window.start_window_move();
+                            }
+                        })
+                }),
+            )
             .child({
                 // Preview pane toggle, lit while the pane shows.
                 let on = AppConfig::global(cx).preview_pane;
@@ -1151,6 +1180,57 @@ impl AppView {
                     .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_preview(window, cx)))
                     .child(lucide_icon("panel-right").size_4())
+            })
+            .child({
+                div()
+                    .id("minimize-button")
+                    .mb_1()
+                    .p_1p5()
+                    .rounded_md()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(muted_fg)
+                    .hover(move |s| s.bg(bg_inactive_hover).text_color(theme.primary))
+                    .cursor_pointer()
+                    .tooltip(move |window, cx| Tooltip::new("Minimize").build(window, cx))
+                    .on_click(cx.listener(|_, _, window, _| window.minimize_window()))
+                    .child(lucide_icon("window-minimize").size_4())
+                    .when(!client_decorated || !controls.minimize, |c| c.hidden())
+            })
+            .child({
+                div()
+                    .id("maximize-button")
+                    .mb_1()
+                    .p_1p5()
+                    .rounded_md()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(muted_fg)
+                    .hover(move |s| s.bg(bg_inactive_hover).text_color(theme.primary))
+                    .cursor_pointer()
+                    .tooltip(move |window, cx| Tooltip::new(max_tip).build(window, cx))
+                    .on_click(cx.listener(|_, _, window, _| window.zoom_window()))
+                    .child(lucide_icon(max_icon).size_4())
+                    .when(!client_decorated || !controls.maximize, |c| c.hidden())
+            })
+            .child({
+                div()
+                    .id("close-button")
+                    .mb_1()
+                    .p_1p5()
+                    .rounded_md()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(muted_fg)
+                    .hover(move |s| s.bg(bg_inactive_hover).text_color(theme.primary))
+                    .cursor_pointer()
+                    .tooltip(move |window, cx| Tooltip::new("Close").build(window, cx))
+                    .on_click(cx.listener(|_, _, _, cx| cx.quit()))
+                    .child(lucide_icon("window-close").size_4())
+                    .when(!client_decorated, |c| c.hidden())
             })
     }
 }

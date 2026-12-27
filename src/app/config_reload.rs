@@ -7,7 +7,7 @@ use crate::{
     mail::filters,
     zoom::AppZoom,
 };
-use gpui_kit::{BorrowAppContext, Context, KeyBinding, Window};
+use gpui_kit::{BorrowAppContext, Context, KeyBinding, Window, WindowDecorations};
 use std::{path::Path, time::SystemTime};
 
 use super::*;
@@ -45,6 +45,7 @@ impl AppView {
     /// display theme/font/zoom/html-zoom/row styling, tag colors & icons,
     /// saved searches, attachment/database settings, and `[keys.*]` bindings.
     fn reload_config_live(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let old_decorations = AppConfig::global(cx).client_decorations;
         let (path, old_theme, old_font, old_zoom, old_html_zoom, old_keys, old_preview) = {
             let old = AppConfig::global(cx);
             (
@@ -65,6 +66,14 @@ impl AppView {
         let zoom_changed = reloaded.zoom != old_zoom;
         let html_zoom_changed = (reloaded.html_zoom - old_html_zoom).abs() > 0.001;
         let preview_changed = reloaded.preview_pane != old_preview;
+
+        if reloaded.client_decorations != old_decorations {
+            window.request_decorations(if reloaded.client_decorations {
+                WindowDecorations::Client
+            } else {
+                WindowDecorations::Server
+            });
+        }
 
         self.default_use_textview = reloaded.body == BodyPref::Text;
         self.allow_remote_images = reloaded.allow_remote_images;
