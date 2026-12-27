@@ -103,6 +103,8 @@
 # Drop the system title bar and put the window buttons in the tab bar, whose
 # empty part then drags the window (double-click maximizes). Off by default:
 # the system title bar, or the buttons where the desktop draws none (GNOME).
+# Tiling compositors like niri accept the request for a system title bar but
+# draw none: set this to true there to get the buttons.
 # On Wayland the compositor has the last word and may keep its title bar.
 # client-decorations = false
 
