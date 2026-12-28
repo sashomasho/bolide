@@ -147,7 +147,12 @@ impl ThreadListView {
             icon_pos == StatusIconsPosition::End,
         );
 
-        let all_tags: Vec<&String> = row.tags.iter().filter(|t| !cfg.is_tag_hidden(t)).collect();
+        let all_tags: Vec<&str> = row
+            .tags
+            .iter()
+            .map(String::as_str)
+            .filter(|t| !cfg.is_tag_hidden(t))
+            .collect();
         // Beside the preview with the tags on a line of their own, they get
         // the row's width; sharing a line with the subject, about half of it.
         // Elsewhere (or before the list is measured) a fixed count.
@@ -171,7 +176,7 @@ impl ThreadListView {
             _ => TagBudget::Count(6),
         };
         let shown = fit_tags(&all_tags, tag_budget, |t| cfg.pill_icon(t).is_some());
-        let hidden_tags: Vec<String> = all_tags[shown..].iter().map(|t| t.to_string()).collect();
+        let hidden_tags = &all_tags[shown..];
         let tag_strip = if all_tags.is_empty() {
             None
         } else {
@@ -192,7 +197,7 @@ impl ThreadListView {
                 ));
             }
             if !hidden_tags.is_empty() {
-                strip = strip.child(render_more_tags("row-tag-more", ix, &hidden_tags, cx));
+                strip = strip.child(render_more_tags("row-tag-more", ix, hidden_tags, cx));
             }
             Some(strip)
         };

@@ -63,7 +63,7 @@ pub(crate) enum TagBudget {
 pub(crate) fn render_more_tags(
     id: &'static str,
     ix: usize,
-    hidden: &[String],
+    hidden: &[&str],
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -119,11 +119,7 @@ pub(crate) fn text_em(text: &str) -> f32 {
 
 /// How many of `tags` (in order) fit in `budget`, keeping room for the
 /// "+N" badge when some are left out. `is_icon` tags take an icon's width.
-pub(crate) fn fit_tags(
-    tags: &[&String],
-    budget: TagBudget,
-    is_icon: impl Fn(&str) -> bool,
-) -> usize {
+pub(crate) fn fit_tags(tags: &[&str], budget: TagBudget, is_icon: impl Fn(&str) -> bool) -> usize {
     let room = match budget {
         TagBudget::Count(n) => return tags.len().min(n),
         TagBudget::Width(room) => room,
@@ -218,7 +214,7 @@ mod tests {
         let owned = tags(&[
             "archive", "boza", "deleted", "draft", "work", "later", "todo",
         ]);
-        let all: Vec<&String> = owned.iter().collect();
+        let all: Vec<&str> = owned.iter().map(String::as_str).collect();
         let no_icons = |_: &str| false;
         // A fixed count stops there.
         assert_eq!(fit_tags(&all, TagBudget::Count(6), no_icons), 6);

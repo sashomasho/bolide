@@ -333,10 +333,11 @@ impl ThreadView {
         }
         let can_toggle =
             slot.expanded && matches!(&slot.loaded, Some(Ok(loaded)) if loaded.can_toggle());
-        let all_tags: Vec<&String> = slot
+        let all_tags: Vec<&str> = slot
             .meta
             .tags
             .iter()
+            .map(String::as_str)
             .filter(|t| !cfg.is_tag_hidden(t))
             .collect();
         let is_icon = |t: &str| cfg.pill_icon(t).is_some();
@@ -379,8 +380,7 @@ impl ThreadView {
             ));
         }
         if shown < all_tags.len() {
-            let hidden: Vec<String> = all_tags[shown..].iter().map(|t| t.to_string()).collect();
-            el = el.child(render_more_tags("msg-tag-more", ix, &hidden, cx));
+            el = el.child(render_more_tags("msg-tag-more", ix, &all_tags[shown..], cx));
         }
         let any = !all_tags.is_empty() || status_slots.iter().any(|s| s.is_some());
         CardTags { el, two_lines, any }
