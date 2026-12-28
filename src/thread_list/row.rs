@@ -136,10 +136,11 @@ impl ThreadListView {
         };
 
         let icon_pos = cfg.status_icons_position;
+        let status_slots = cfg.resolve_status_slots(&row.tags);
         let status_icons = render_status_icons(
             "row-status-icon",
             ix,
-            &row.tags,
+            &status_slots,
             cfg,
             theme.muted_foreground,
             icon_pos == StatusIconsPosition::Fixed,
@@ -152,11 +153,10 @@ impl ThreadListView {
         // Elsewhere (or before the list is measured) a fixed count.
         let tag_budget = match list_rem {
             Some(width) if stacked => {
-                let slots = cfg.resolve_status_slots(&row.tags);
                 let icons = if icon_pos == StatusIconsPosition::Fixed {
-                    slots.len()
+                    status_slots.len()
                 } else {
-                    slots.iter().filter(|s| s.is_some()).count()
+                    status_slots.iter().filter(|s| s.is_some()).count()
                 };
                 let icons_rem = if icons == 0 {
                     0.0

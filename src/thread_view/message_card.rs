@@ -319,10 +319,11 @@ impl ThreadView {
             .items_center()
             .gap_1()
             .flex_shrink_0();
+        let status_slots = cfg.resolve_status_slots(&slot.meta.tags);
         if let Some(status_icons) = render_status_icons(
             "msg-status-icon",
             ix,
-            &slot.meta.tags,
+            &status_slots,
             cfg,
             theme.muted_foreground,
             false,
@@ -345,11 +346,7 @@ impl ThreadView {
         let lead_rem = 1.0 + 0.85 + indent_rems + self.mark_rem() + 1.4;
         let (two_lines, shown) = match toolbar::to_rems(self.toolbar_width.get(), window) {
             Some(width) => {
-                let icons = cfg
-                    .resolve_status_slots(&slot.meta.tags)
-                    .iter()
-                    .filter(|s| s.is_some())
-                    .count();
+                let icons = status_slots.iter().filter(|s| s.is_some()).count();
                 let icons_rem = if icons == 0 { 0.0 } else { icons as f32 * 1.25 };
                 let toggle_rem = if can_toggle {
                     text_em("Show Plain Text") * 0.75 + 1.75
@@ -385,11 +382,7 @@ impl ThreadView {
             let hidden: Vec<String> = all_tags[shown..].iter().map(|t| t.to_string()).collect();
             el = el.child(render_more_tags("msg-tag-more", ix, &hidden, cx));
         }
-        let any = !all_tags.is_empty()
-            || cfg
-                .resolve_status_slots(&slot.meta.tags)
-                .iter()
-                .any(|s| s.is_some());
+        let any = !all_tags.is_empty() || status_slots.iter().any(|s| s.is_some());
         CardTags { el, two_lines, any }
     }
 

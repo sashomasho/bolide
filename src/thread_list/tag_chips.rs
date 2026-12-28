@@ -145,7 +145,8 @@ pub(crate) fn fit_tags(
     tags.len()
 }
 
-/// Render status-tag icons (`[display] status-icons` + `[tag-icons]`).
+/// Render status-tag icons (`[display] status-icons` + `[tag-icons]`) from the
+/// slots `AppConfig::resolve_status_slots` returned.
 /// When `fixed_slots` is `true`, empty slots keep their width; when `false`,
 /// only active icons are rendered. When `reverse` is `true` (for right-aligned
 /// strips), slot 0 (`inbox`) is anchored on the far right so additional icons
@@ -153,25 +154,17 @@ pub(crate) fn fit_tags(
 pub(crate) fn render_status_icons(
     id_prefix: &'static str,
     item_ix: usize,
-    tags: &[String],
+    slots: &[Option<(&str, &'static str)>],
     cfg: &AppConfig,
     muted_fg: Hsla,
     fixed_slots: bool,
     reverse: bool,
 ) -> Option<Div> {
-    if cfg.status_icons.is_empty() {
+    if slots.is_empty() {
         return None;
     }
-    let mut resolved: Vec<(usize, Option<(&str, &'static str)>)> = cfg
-        .resolve_status_slots(tags)
-        .into_iter()
-        .enumerate()
-        .collect();
-    if !fixed_slots && resolved.iter().all(|(_, hit)| hit.is_none()) {
+    if !fixed_slots && slots.iter().all(Option::is_none) {
         return None;
-    }
-    if reverse {
-        resolved.reverse();
     }
 
     let mut strip = div()
@@ -181,7 +174,9 @@ pub(crate) fn render_status_icons(
         .gap_1()
         .flex_shrink_0();
 
-    for (slot_ix, hit) in resolved {
+    for ix in 0..slots.len() {
+        let slot_ix = if reverse { slots.len() - 1 - ix } else { ix };
+        let hit = slots[slot_ix];
         match hit {
             Some((tag, icon_name)) => {
                 let color = cfg.tag_icon_color(tag, muted_fg);
