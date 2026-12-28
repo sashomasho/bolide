@@ -15,6 +15,7 @@ use crate::mail::attachments::{self, AttachmentMeta, AttachmentOp, list_attachme
 use crate::mail::compose::ComposeStart;
 use crate::mail::crypto::{InlinePgp, Signatures};
 use crate::mail::filters::FilteredPart;
+use crate::mail::find::{MatchCache, Matches};
 use crate::mail::message::HeaderField;
 use crate::mail::notmuch_db::{
     DbRevision, TagUpdate, ThreadDetail, ThreadMessageMeta, from_sender_query,
@@ -147,7 +148,9 @@ struct LoadedMessage {
     text_state: Option<Entity<TextViewState>>,
     /// Plain-text body string used for smart-case in-thread find and
     /// `StyledText` match highlighting when find is active.
-    plain_text: String,
+    plain_text: SharedString,
+    /// Where the find query matches `plain_text`.
+    text_matches: MatchCache,
     /// Built strictly from the email's genuine `text/html` part, rendered by Blitz.
     blitz: Option<Entity<BlitzMailView>>,
     /// When a message has both HTML and plain-text parts, toggles between them (`H`).
@@ -181,6 +184,11 @@ enum Thumbs {
 impl LoadedMessage {
     fn can_toggle(&self) -> bool {
         self.blitz.is_some() && self.text_state.is_some()
+    }
+
+    /// Matches of the find `query` in the plain-text body.
+    fn find_in_text(&self, query: &str) -> Matches {
+        self.text_matches.matches(&self.plain_text, query)
     }
 
     fn uses_blitz(&self) -> bool {

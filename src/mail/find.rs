@@ -3,7 +3,9 @@
 //! Used by both plain-text (`StyledText`) and HTML (`BlitzMailView`) messages
 //! so `/` find-in-thread works uniformly across every email in a thread.
 
+use std::cell::RefCell;
 use std::ops::Range;
+use std::rc::Rc;
 
 /// Smart-case check: case-sensitive if `query` contains any uppercase character,
 /// case-insensitive otherwise (matching Vim / ripgrep / `notmuch-tauri`).
@@ -69,6 +71,35 @@ pub fn find_matches_in_text(text: &str, query: &str) -> Vec<Range<usize>> {
 /// Count smart-case matches of `query` in `text`.
 pub fn count_matches_in_text(text: &str, query: &str) -> usize {
     find_matches_in_text(text, query).len()
+}
+
+/// Byte ranges of a query's matches, shared with the renderer.
+pub type Matches = Rc<[Range<usize>]>;
+
+/// A query and where it matches. The default, an empty query, matches nothing.
+#[derive(Default)]
+struct QueryMatch {
+    query: String,
+    matches: Matches,
+}
+
+/// The matches of the last query in a text that never changes, so rendering
+/// doesn't search it again each frame.
+#[derive(Default)]
+pub struct MatchCache(RefCell<QueryMatch>);
+
+impl MatchCache {
+    /// `find_matches_in_text(text, query)`; `text` must be the same each call.
+    pub fn matches(&self, text: &str, query: &str) -> Matches {
+        let mut last = self.0.borrow_mut();
+        if last.query != query {
+            *last = QueryMatch {
+                query: query.to_string(),
+                matches: find_matches_in_text(text, query).into(),
+            };
+        }
+        last.matches.clone()
+    }
 }
 
 /// Highlight all visible text-node matches of `query` inside `html` by wrapping
@@ -289,6 +320,17 @@ mod tests {
         let exact = find_matches_in_text(text, "ЕВРО");
         assert_eq!(exact.len(), 1);
         assert_eq!(&text[exact[0].clone()], "ЕВРО");
+    }
+
+    #[test]
+    fn match_cache_searches_again_only_for_another_query() {
+        let text = "Hello hello world";
+        let cache = MatchCache::default();
+        let first = cache.matches(text, "hello");
+        assert_eq!(*first, [0..5, 6..11]);
+        assert!(Rc::ptr_eq(&first, &cache.matches(text, "hello")));
+        assert_eq!(cache.matches(text, "Hello").len(), 1);
+        assert!(cache.matches(text, "").is_empty());
     }
 
     #[test]

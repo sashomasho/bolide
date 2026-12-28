@@ -5,7 +5,6 @@ use crate::icons::lucide_icon;
 use crate::mail::attachments::{
     self, AttachmentMeta, AttachmentOp, attachment_icon, attachment_kind, format_size,
 };
-use crate::mail::find::find_matches_in_text;
 use gpui_kit::component::{
     ActiveTheme,
     text::{TextView, TextViewState},
@@ -260,11 +259,12 @@ impl ThreadView {
         fg: Hsla,
     ) -> AnyElement {
         if !self.find_query.is_empty() {
-            let matches = find_matches_in_text(&loaded.plain_text, &self.find_query);
+            let matches = loaded.find_in_text(&self.find_query);
             if !matches.is_empty() {
                 let active_local = self.active_match_in_message(msg_ix);
-                let highlights: Vec<(std::ops::Range<usize>, HighlightStyle)> = matches
-                    .into_iter()
+                let highlights = matches
+                    .iter()
+                    .cloned()
                     .enumerate()
                     .map(|(local_ix, range)| {
                         let is_cur = active_local == Some(local_ix);
@@ -282,8 +282,7 @@ impl ThreadView {
                             }
                         };
                         (range, style)
-                    })
-                    .collect();
+                    });
                 return div()
                     .w_full()
                     .p_4()

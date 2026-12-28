@@ -2,7 +2,7 @@
 
 use crate::icons::lucide_icon;
 use crate::keymap;
-use crate::mail::find::{count_matches_in_text, find_matches_in_text, highlight_html_matches};
+use crate::mail::find::{count_matches_in_text, highlight_html_matches};
 use crate::mail::message::load_email;
 use gpui_kit::component::{ActiveTheme, input::Input, tooltip::Tooltip};
 use gpui_kit::prelude::FluentBuilder;
@@ -215,7 +215,7 @@ impl ThreadView {
                             0
                         }
                     } else {
-                        count_matches_in_text(&loaded.plain_text, &query)
+                        loaded.find_in_text(&query).len()
                     }
                 }
                 Some(Err(_)) => 0,
@@ -340,7 +340,8 @@ impl ThreadView {
                 if loaded.uses_blitz() {
                     (loaded.blitz.clone(), None)
                 } else {
-                    let y = find_matches_in_text(&loaded.plain_text, &self.find_query)
+                    let y = loaded
+                        .find_in_text(&self.find_query)
                         .get(local_ix)
                         .map(|range| {
                             estimate_plain_text_match_y(
