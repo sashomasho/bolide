@@ -98,7 +98,7 @@ impl MatchCache {
                 matches: find_matches_in_text(text, query).into(),
             };
         }
-        last.matches.clone()
+        Rc::clone(&last.matches)
     }
 }
 
