@@ -51,9 +51,6 @@ pub(crate) fn render_tag_chip(
         .into_any_element()
 }
 
-/// Approximate width (in base `1.0x` pixels) of a `text_xs()` date label so
-/// we only apply the right-edge fade mask when the Date column is narrower
-/// than the date text.
 /// How many tags a row may show: a fixed count, or the room (in rems) the
 /// strip has.
 #[derive(Clone, Copy, Debug)]
@@ -89,8 +86,22 @@ pub(crate) fn render_more_tags(
 
 /// Estimated width in rems of a `text_xs()` tag pill, padding included.
 pub(crate) fn tag_pill_rem(tag: &str) -> f32 {
-    text_em(tag) * 0.75 + 0.75
+    pill_rem(text_em(tag))
 }
+
+fn pill_rem(text_width_em: f32) -> f32 {
+    text_width_em * 0.75 + 0.75
+}
+
+/// Estimated width in rems of the "+N" badge.
+fn more_tags_badge_rem(hidden: usize) -> f32 {
+    let digits = hidden.checked_ilog10().unwrap_or(0) + 1;
+    pill_rem((digits + 1) as f32 * ASCII_CHAR_EM) // plus the '+'
+}
+
+/// Width in ems of an ASCII character `text_em` has no closer estimate for,
+/// digits and '+' included.
+const ASCII_CHAR_EM: f32 = 0.56;
 
 /// Estimated width of `text` in ems of the UI font.
 pub(crate) fn text_em(text: &str) -> f32 {
@@ -99,7 +110,7 @@ pub(crate) fn text_em(text: &str) -> f32 {
             'i' | 'l' | 'j' | 't' | 'f' | 'r' | '.' | ',' | ':' | '\'' | '|' => 0.32,
             'm' | 'w' | 'M' | 'W' => 0.88,
             c if c.is_uppercase() => 0.68,
-            c if c.is_ascii() => 0.56,
+            c if c.is_ascii() => ASCII_CHAR_EM,
             // Wide scripts and symbols.
             _ => 0.75,
         })
@@ -118,16 +129,14 @@ pub(crate) fn fit_tags(
         TagBudget::Width(room) => room,
     };
     const GAP: f32 = 0.25;
-    let widths: Vec<f32> = tags
-        .iter()
-        .map(|t| if is_icon(t) { 1.0 } else { tag_pill_rem(t) } + GAP)
-        .collect();
-    if widths.iter().sum::<f32>() <= room + GAP {
+    let tag_width = |tag: &str| if is_icon(tag) { 1.0 } else { tag_pill_rem(tag) } + GAP;
+    if tags.iter().map(|tag| tag_width(tag)).sum::<f32>() <= room + GAP {
         return tags.len();
     }
     let mut used = 0.0;
-    for (n, w) in widths.iter().enumerate() {
-        let badge = tag_pill_rem(&format!("+{}", tags.len() - n - 1)) + GAP;
+    for (n, tag) in tags.iter().enumerate() {
+        let badge = more_tags_badge_rem(tags.len() - n - 1) + GAP;
+        let w = tag_width(tag);
         if used + w + badge > room + GAP {
             return n;
         }
@@ -231,5 +240,14 @@ mod tests {
         assert!(fit_tags(&all, TagBudget::Width(room), |_| true) > n);
         // No room at all: only the badge.
         assert_eq!(fit_tags(&all, TagBudget::Width(0.0), no_icons), 0);
+    }
+
+    #[::core::prelude::v1::test]
+    fn badge_width_matches_its_text() {
+        for n in [0, 9, 10, 99, 100] {
+            let text = tag_pill_rem(&format!("+{n}"));
+            let badge = more_tags_badge_rem(n);
+            assert!((badge - text).abs() < 1e-4, "+{n}: {badge} != {text}");
+        }
     }
 }
