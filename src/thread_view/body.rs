@@ -43,12 +43,6 @@ impl ThreadView {
             // Chips line up at the bottom, under the thumbnails.
             .items_end()
             .gap_1p5();
-        // What the lightbox steps through: the images with a thumbnail.
-        let gallery: Vec<AttachmentMeta> = attachments
-            .iter()
-            .filter(|a| thumbs.is_some_and(|m| m.contains_key(&a.index)))
-            .cloned()
-            .collect();
 
         for att in attachments {
             let icon_name = attachment_icon(&att.name, &att.mime);
@@ -141,11 +135,6 @@ impl ThreadView {
             let (w, h) = (size.width.0 as f32, size.height.0 as f32);
             let scale = (240.0 / w).min(120.0 / h).min(1.0);
             let (path_open, name_open) = (message_path.to_path_buf(), att.name.clone());
-            let items = gallery.clone();
-            let at = gallery
-                .iter()
-                .position(|a| a.index == att.index)
-                .unwrap_or(0);
             let thumb_tip = format!("{} · Click: preview · Shift+Click: save", att.name);
             strip = strip.child(
                 div()
@@ -174,7 +163,7 @@ impl ThreadView {
                                 MouseButton::Left,
                                 window.listener_for(
                                     view,
-                                    move |_this, event: &MouseDownEvent, _, cx| {
+                                    move |this, event: &MouseDownEvent, _, cx| {
                                         cx.stop_propagation();
                                         if event.modifiers.shift {
                                             cx.emit(ThreadViewEvent::AttachmentAction {
@@ -184,11 +173,7 @@ impl ThreadView {
                                                 op: AttachmentOp::Save,
                                             });
                                         } else {
-                                            cx.emit(ThreadViewEvent::PreviewAttachments {
-                                                message_path: path_open.clone(),
-                                                items: items.clone(),
-                                                index: at,
-                                            });
+                                            this.preview_attachment(msg_ix, att_index, cx);
                                         }
                                     },
                                 ),
@@ -248,6 +233,34 @@ impl ThreadView {
         }
 
         strip
+    }
+
+    /// Open the lightbox on an attachment; it steps through the message's
+    /// images that have a thumbnail.
+    fn preview_attachment(&self, msg_ix: usize, att_index: usize, cx: &mut Context<Self>) {
+        let Some(slot) = self.messages.get(msg_ix) else {
+            return;
+        };
+        let Some(Ok(loaded)) = &slot.loaded else {
+            return;
+        };
+        let Thumbs::Ready(thumbs) = &loaded.thumbs else {
+            return;
+        };
+        let items: Vec<AttachmentMeta> = loaded
+            .attachments
+            .iter()
+            .filter(|a| thumbs.contains_key(&a.index))
+            .cloned()
+            .collect();
+        let Some(index) = items.iter().position(|a| a.index == att_index) else {
+            return;
+        };
+        cx.emit(ThreadViewEvent::PreviewAttachments {
+            message_path: slot.meta.path.clone(),
+            items,
+            index,
+        });
     }
 
     pub(super) fn render_plain_body(
