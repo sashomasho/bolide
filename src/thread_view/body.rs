@@ -437,7 +437,7 @@ impl ThreadView {
                     })
                     .link_tooltip(|url, window, cx| {
                         let tip = if url.starts_with(FOLD_SCHEME) {
-                            Tooltip::new("Show / hide this part of the quote")
+                            Tooltip::new("Show / hide this part")
                                 .action(&keymap::ThreadToggleQuotes, None)
                         } else {
                             Tooltip::new(url.clone())

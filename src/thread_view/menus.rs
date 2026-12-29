@@ -185,7 +185,7 @@ impl ThreadView {
         if has_folds {
             items.push(item(
                 "text-quote",
-                "Show / hide long quotes".into(),
+                "Show / hide quoted text".into(),
                 key(&keymap::ThreadToggleQuotes),
                 on_msg(|this, ix, _, cx| this.toggle_quotes(ix, cx)),
             ));

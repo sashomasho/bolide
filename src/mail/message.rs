@@ -226,6 +226,13 @@ pub(crate) fn parse_rfc822_unguarded(raw: &[u8], source_label: String) -> Result
         (None, String::new())
     };
 
+    // A forwarded message is what the mail is about: only fold history in others.
+    let rich_text = if is_forward(&subject) {
+        rich_text
+    } else {
+        rich_text.map(RichBody::fold_history)
+    };
+
     let attachments = extract_attachments(&message);
     let events = calendar::events_of(&message);
 
@@ -442,13 +449,51 @@ struct RichLine {
     level: usize,
     /// About how many rows it takes.
     rows: usize,
+    /// The header field it starts with, if it may be of a quoted header.
+    field: Option<Field>,
     /// `None`: a rule across the text.
     html: Option<String>,
 }
 
-/// The part of a long quote hidden while it is folded.
+/// A field of the header Outlook puts above the message replied to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Field {
+    From,
+    Sent,
+    Other,
+}
+
+impl Field {
+    /// The field `line` starts with, in English or Bulgarian: `From: Ann`,
+    /// `*Изпратено:* ...`.
+    fn of(line: &str) -> Option<Self> {
+        let (label, _) = line.split_once(':')?;
+        let label = label.trim_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '_'));
+        match label.to_lowercase().as_str() {
+            "from" | "от" => Some(Self::From),
+            "sent" | "date" | "изпратено" | "дата" => Some(Self::Sent),
+            "to" | "cc" | "subject" | "до" | "копие" | "як" | "тема" | "относно" => {
+                Some(Self::Other)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Whether a subject is that of a forwarded message.
+fn is_forward(subject: &str) -> bool {
+    let subject = subject.trim_start().to_lowercase();
+    ["fw:", "fwd:", "препр:", "пр:"]
+        .iter()
+        .any(|prefix| subject.starts_with(prefix))
+}
+
+/// The part of a long quote, or of the conversation below a reply, hidden
+/// while it is folded.
 #[derive(Clone, Debug)]
 struct Fold {
+    /// Quote level of its link.
+    level: usize,
     lines: Range<usize>,
     /// The same in the message's plain text.
     text: Range<usize>,
@@ -488,6 +533,7 @@ impl RichBody {
                     if let Some(first) = first_hidden.map(|ix| start + ix) {
                         let text_end = lines.get(end).map_or(usize::MAX, |l| l.at);
                         folds.push(Fold {
+                            level: 1,
                             lines: first..end,
                             text: lines[first].at..text_end,
                         });
@@ -497,6 +543,61 @@ impl RichBody {
             }
         }
         Self { lines, folds }
+    }
+
+    /// Also fold the earlier conversation that Outlook leaves unquoted below
+    /// a reply, under the header of the message replied to.
+    fn fold_history(mut self) -> Self {
+        // Its header has these fields within a few lines (a long `To` wraps).
+        const HEADER_LINES: usize = 8;
+        let is_header = |ix: usize| {
+            let header = &self.lines[ix..self.lines.len().min(ix + HEADER_LINES)];
+            let has = |field| {
+                header
+                    .iter()
+                    .any(|l| l.level == 0 && l.field == Some(field))
+            };
+            header[0].level == 0
+                && header[0].field == Some(Field::From)
+                && has(Field::Sent)
+                && has(Field::Other)
+        };
+        let Some(start) = (0..self.lines.len()).find(|&ix| is_header(ix)) else {
+            return self;
+        };
+        // What is above: the reply, then maybe a rule or a line such as
+        // `-----Original Message-----`.
+        let is_separator = |l: &RichLine| {
+            l.html
+                .as_ref()
+                .is_none_or(|html| html.starts_with("--") || html.starts_with("__"))
+        };
+        let above = &self.lines[..start];
+        let forwarded = above.last().and_then(|l| l.html.as_ref()).is_some_and(|l| {
+            let line = l.to_lowercase();
+            line.starts_with("--") && (line.contains("forward") || line.contains("препрат"))
+        });
+        if forwarded || above.iter().all(is_separator) {
+            return self;
+        }
+        let rest = &self.lines[start..];
+        let header_len = rest
+            .iter()
+            .take(HEADER_LINES)
+            .rposition(|l| l.level == 0 && l.field.is_some())
+            .map_or(0, |last| last + 1);
+        let hidden = start + header_len..self.lines.len();
+        if hidden.is_empty() || rest.iter().map(|l| l.rows).sum::<usize>() <= LONG_QUOTE_ROWS {
+            return self;
+        }
+        // Quotes below are hidden with the rest.
+        self.folds.retain(|f| f.lines.end <= start);
+        self.folds.push(Fold {
+            level: 0,
+            text: self.lines[hidden.start].at..usize::MAX,
+            lines: hidden,
+        });
+        self
     }
 
     /// How many quotes can be folded.
@@ -536,7 +637,7 @@ impl RichBody {
             if let Some((n, fold)) = folds.next_if(|(_, f)| f.lines.start == ix) {
                 let is_open = open.is_some_and(|open| open.contains(&n));
                 rich.blank_line();
-                rich.start_line(1);
+                rich.start_line(fold.level);
                 rich.out.push_str(&format!(
                     "<a href=\"{FOLD_SCHEME}{n}\"><i>{} {} {}</i></a>",
                     if is_open { "▾ Hide" } else { "▸ Show" },
@@ -733,6 +834,7 @@ fn plain_text_lines(text: &str) -> Vec<RichLine> {
                 after_gap: line.after_gap,
                 level: line.level,
                 rows: line.content.chars().count() / ROW_CHARS + 1,
+                field: Field::of(&line.content),
                 html: Some(html),
             }
         })
@@ -797,12 +899,14 @@ fn converted_lines(converted: &Converted, base: usize) -> Vec<RichLine> {
                 after_gap,
                 level,
                 rows: 1,
+                field: None,
                 html: None,
             });
             continue;
         }
 
         let chars: usize = line.iter().map(|p| p.text.chars().count()).sum();
+        let field = line.first().and_then(|p| Field::of(p.text));
         let mut html = String::new();
         let out = &mut html;
         for piece in line {
@@ -832,6 +936,7 @@ fn converted_lines(converted: &Converted, base: usize) -> Vec<RichLine> {
             after_gap,
             level,
             rows: chars / ROW_CHARS + 1,
+            field,
             html: Some(html),
         });
     }
@@ -1389,6 +1494,49 @@ mod tests {
         let body = RichBody::new(converted_lines(&conv, 10));
         assert_eq!(body.folds(), 1);
         assert_eq!(body.fold_at(10 + conv.text.len() - 1), Some(0));
+    }
+
+    #[test]
+    fn unquoted_history_folds_below_its_header() {
+        let old: String = (1..=30).map(|i| format!("old {i}\n")).collect();
+        let folded = |text: &str| {
+            let body = RichBody::from_plain(text).fold_history();
+            (body.folds(), body.folded_html(&HashSet::new()))
+        };
+        let header = "From: Ann <a@x.bg>\nSent: Monday\nTo: Bo; Cy;\n Di\nSubject: Re: x\n";
+        let (folds, html) = folded(&format!("Thanks\n\n{header}\n{old}\n> {old}"));
+        assert_eq!(folds, 1);
+        assert!(
+            html.ends_with(
+                "Subject: Re: x</p><p><a href=\"bolide-quote:0\">\
+                 <i>▸ Show 60 more lines</i></a></p>"
+            ),
+            "{html}"
+        );
+        // Bulgarian, with bold labels, after a separator.
+        let bg = "*От:* Ann\n*Изпратено:* 17 декември\n*До:* Bo\n*Тема:* x\n";
+        assert_eq!(folded(&format!("Hi\n_______\n{bg}{old}")).0, 1);
+        // Converted from HTML.
+        let conv = format!(
+            "<p>Hi</p><hr><div><b>From:</b> Ann<br><b>Sent:</b> x<br><b>To:</b> Bo</div>{}",
+            "<div>old</div>".repeat(30)
+        );
+        let body = RichBody::new(converted_lines(&html2text::convert(&conv), 0)).fold_history();
+        assert_eq!(body.folds(), 1);
+
+        // Nothing written above it, a forwarded message, a short one, and
+        // text that only looks like a header.
+        for text in [
+            format!("{header}{old}"),
+            format!("-----Original Message-----\n{header}{old}"),
+            format!("See\n---------- Forwarded message ---------\n{header}{old}"),
+            format!("Hi\n{header}old\n"),
+            format!("Hi\nFrom: the start\n{old}"),
+        ] {
+            assert_eq!(folded(&text).0, 0, "{text}");
+        }
+        assert!(is_forward("FW: Re: x") && is_forward("Препр: x"));
+        assert!(!is_forward("Re: FW: x") && !is_forward("Проект"));
     }
 
     #[test]

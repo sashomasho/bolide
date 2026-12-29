@@ -155,7 +155,7 @@ pub const HELP_SECTIONS: &[HelpSection] = &[
             },
             HelpEntry {
                 keys: "z",
-                description: "Show / hide long quotes in plain text",
+                description: "Show / hide long quotes and earlier messages in plain text",
             },
             HelpEntry {
                 keys: ".",

@@ -114,6 +114,12 @@ fn text_functions_survive_unicode() {
         let quoted = format!("Hi\n{}", format!("> {s}\n").repeat(30));
         let _ = crate::mail::message::RichBody::from_plain(&quoted)
             .folded_html(&std::collections::HashSet::new());
+        let history = format!(
+            "Hi\nFrom: {s}\nSent: x\nTo: y\n{}",
+            format!("{s}\n").repeat(30)
+        );
+        let raw = format!("Subject: x\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{history}");
+        let _ = crate::mail::message::parse_rfc822(raw.as_bytes(), s.into());
         let _ = crate::mail::tag_complete::bare_address(s);
         let _ = crate::mail::tag_complete::toggle_remove_tag_token(s, "ä");
         let _ = crate::mail::tag_complete::complete_query_tags(s, &tags);
