@@ -420,17 +420,20 @@ fn escape_html(input: &str) -> String {
 }
 
 /// Builds the HTML of a plain-text body for `TextView`, line by line:
-/// paragraphs, and reply quotes as `<blockquote>`.
+/// paragraphs, and reply quotes as a `<blockquote>` per level.
 ///
 /// Blank lines, and quote lines with nothing but `>`, only separate
 /// paragraphs, however many there are, and don't end a quote.
 #[derive(Default)]
 struct RichText {
     out: String,
-    /// The open block: `Some(true)` for a quote, `Some(false)` for a paragraph.
-    in_quote: Option<bool>,
+    /// The open paragraph's quote level (0: not quoted).
+    level: Option<usize>,
     gap: bool,
 }
+
+/// Deeper quotes are shown at this level: each one narrows the text.
+const MAX_QUOTE_LEVEL: usize = 8;
 
 impl RichText {
     fn is_blank(line: &str) -> bool {
@@ -441,32 +444,48 @@ impl RichText {
         self.gap = true;
     }
 
+    /// A line's quote level and what follows its `>`s (`>> a`, `> > a`).
+    fn split_quote(line: &str) -> (usize, &str) {
+        let (mut level, mut rest) = (0, line);
+        while let Some(quoted) = rest.strip_prefix('>') {
+            level += 1;
+            rest = quoted.strip_prefix(' ').unwrap_or(quoted);
+        }
+        (level.min(MAX_QUOTE_LEVEL), rest)
+    }
+
     /// Start a line; its content then goes to `out`.
-    fn start_line(&mut self, quote: bool) {
-        if self.in_quote == Some(quote) {
+    fn start_line(&mut self, level: usize) {
+        if self.level == Some(level) {
             self.out
                 .push_str(if self.gap { PARAGRAPH_BREAK } else { "<br>" });
         } else {
-            self.close();
+            self.go_to_level(level);
             // The lines go in a `<p>` in quotes too: straight in the
             // `<blockquote>`, each line and each `<br>` becomes a block.
-            self.out
-                .push_str(if quote { "<blockquote><p>" } else { "<p>" });
-            self.in_quote = Some(quote);
+            self.out.push_str("<p>");
+            self.level = Some(level);
         }
         self.gap = false;
     }
 
-    fn close(&mut self) {
-        match self.in_quote.take() {
-            Some(true) => self.out.push_str("</p></blockquote>"),
-            Some(false) => self.out.push_str("</p>"),
-            None => {}
+    /// End the open paragraph, then open or close quotes up to `level`,
+    /// leaving the ones around both open.
+    fn go_to_level(&mut self, level: usize) {
+        let open = self.level.take().map_or(0, |open| {
+            self.out.push_str("</p>");
+            open
+        });
+        for _ in level..open {
+            self.out.push_str("</blockquote>");
+        }
+        for _ in open..level {
+            self.out.push_str("<blockquote>");
         }
     }
 
     fn finish(mut self) -> String {
-        self.close();
+        self.go_to_level(0);
         group_paragraphs(self.out)
     }
 }
@@ -510,9 +529,8 @@ pub(crate) fn plain_text_to_rich_html(text: &str) -> String {
             rich.blank_line();
             continue;
         }
-        let quoted = line.strip_prefix('>');
-        rich.start_line(quoted.is_some());
-        let content = quoted.map_or(line, |q| q.strip_prefix(' ').unwrap_or(q));
+        let (level, content) = RichText::split_quote(line);
+        rich.start_line(level);
         linkify_and_escape(content.trim_end_matches('\r'), &mut rich.out);
     }
     let html = rich.finish();
@@ -567,14 +585,11 @@ fn converted_to_rich_html(converted: &Converted) -> String {
             continue;
         }
 
-        let mut is_quote = false;
-        if let Some(Segment::Text(first)) = line.first_mut()
-            && let Some(quoted) = first.strip_prefix('>')
-        {
-            is_quote = true;
-            *first = quoted.strip_prefix(' ').unwrap_or(quoted);
+        let mut level = 0;
+        if let Some(Segment::Text(first)) = line.first_mut() {
+            (level, *first) = RichText::split_quote(first);
         }
-        rich.start_line(is_quote);
+        rich.start_line(level);
 
         let out = &mut rich.out;
         for seg in line {
@@ -827,8 +842,20 @@ mod tests {
         );
         assert_eq!(
             html,
-            "<p>On Monday:</p><blockquote><p>&gt; Hi,</p><p>&gt; bye<br>A.</p></blockquote><p>Mine</p>"
+            "<p>On Monday:</p><blockquote><blockquote><p>Hi,</p><p>bye</p></blockquote><p>A.</p></blockquote><p>Mine</p>"
         );
+    }
+
+    #[test]
+    fn quote_levels_nest() {
+        assert_eq!(
+            plain_text_to_rich_html(">>> c\n> > b\n>a > b\n>> b\nme"),
+            "<blockquote><blockquote><blockquote><p>c</p></blockquote><p>b</p></blockquote>\
+             <p>a &gt; b</p><blockquote><p>b</p></blockquote></blockquote><p>me</p>"
+        );
+        let deep = plain_text_to_rich_html(&format!("{} x", ">".repeat(500)));
+        assert_eq!(deep.matches("<blockquote>").count(), MAX_QUOTE_LEVEL);
+        assert!(deep.contains("<p>x</p>"));
     }
 
     #[test]
