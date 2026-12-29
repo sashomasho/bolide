@@ -315,6 +315,8 @@ pub struct ThreadView {
     /// `(message_ix, local_match_ix)` pairs across all messages in thread order.
     find_matches: Vec<(usize, usize)>,
     find_cursor: usize,
+    /// Scroll to the current match, in plain text, once it is laid out.
+    find_reveal: bool,
     find_generation: u64,
     /// Match counts found in collapsed (unloaded) messages via background scan.
     collapsed_match_counts: HashMap<usize, usize>,
@@ -456,6 +458,7 @@ impl ThreadView {
             find_query: String::new(),
             find_matches: Vec::new(),
             find_cursor: 0,
+            find_reveal: false,
             find_generation: 0,
             collapsed_match_counts: HashMap::new(),
             scanning_collapsed: 0,

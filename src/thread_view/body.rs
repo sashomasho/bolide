@@ -270,6 +270,7 @@ impl ThreadView {
         text_state: &Entity<TextViewState>,
         border: Hsla,
         fg: Hsla,
+        view: &Entity<Self>,
     ) -> AnyElement {
         if !self.find_query.is_empty() {
             let matches = loaded.find_in_text(&self.find_query);
@@ -296,6 +297,33 @@ impl ThreadView {
                         };
                         (range, style)
                     });
+                let text = StyledText::new(loaded.plain_text.clone()).with_highlights(highlights);
+                // Jumping to a match: scroll once the text, drawn before this
+                // canvas, says where it is.
+                let reveal = active_local
+                    .filter(|_| self.find_reveal)
+                    .and_then(|local_ix| matches.get(local_ix))
+                    .map(|range| {
+                        let (start, layout) = (range.start, text.layout().clone());
+                        let card_top = Rc::clone(&self.messages[msg_ix].card_top);
+                        let view = view.clone();
+                        canvas(
+                            move |_, window, cx| {
+                                let Some(at) = layout.position_for_index(start) else {
+                                    return;
+                                };
+                                let y = f32::from(at.y) - card_top.get();
+                                window.defer(cx, move |_, cx| {
+                                    view.update(cx, |this, cx| {
+                                        this.reveal_text_match(msg_ix, y, cx);
+                                    });
+                                });
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_0()
+                    });
                 return div()
                     .w_full()
                     .p_4()
@@ -303,7 +331,8 @@ impl ThreadView {
                     .border_color(border)
                     .text_sm()
                     .text_color(fg)
-                    .child(StyledText::new(loaded.plain_text.clone()).with_highlights(highlights))
+                    .child(text)
+                    .children(reveal)
                     .into_any_element();
             }
         }

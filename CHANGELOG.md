@@ -23,6 +23,7 @@ All notable changes to Bolide are listed here. Versions follow
 - email addresses in plain-text mail are links; an address some clients repeat after itself
   (`a@b.c<mailto:a@b.c>`) shows once, unless the two differ
 - plain-text messages with very long quotes scroll smoothly
+- find in thread scrolls to the match in long plain-text messages; it could end up far off screen
 
 ## [0.1.0] - 2026-12-21
 

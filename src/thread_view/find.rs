@@ -11,42 +11,6 @@ use std::time::Duration;
 
 use super::*;
 
-/// Estimate the vertical offset (in logical GPUI pixels from the top of the
-/// message card) of byte offset `match_start` inside a `text_sm()` plain-text
-/// body that starts `body_top` px below the card top, accounting for hard
-/// newlines and soft line wrapping.
-fn estimate_plain_text_match_y(
-    text: &str,
-    match_start: usize,
-    viewport_w_px: f32,
-    rem_px: f32,
-    body_top: f32,
-) -> f32 {
-    let rem = rem_px.max(8.0);
-    // Body top + its top padding (1rem).
-    let header_and_pad = body_top + rem;
-    // GPUI `text_sm()` uses `1.25rem` line-height and ~`0.52rem` average glyph advance.
-    let line_h = 1.25 * rem;
-    let usable_w = (viewport_w_px - 5.0 * rem).max(200.0);
-    let chars_per_line = (usable_w / (0.52 * rem)).max(24.0);
-
-    let prefix = &text[..match_start.min(text.len())];
-    let mut lines = prefix.split('\n').peekable();
-    let mut visual_lines = 0usize;
-    while let Some(line) = lines.next() {
-        let char_count = line.chars().count();
-        if lines.peek().is_some() {
-            // Complete line before a newline.
-            visual_lines += ((char_count as f32 / chars_per_line).ceil() as usize).max(1);
-        } else {
-            // Partial line up to the match itself.
-            visual_lines += (char_count as f32 / chars_per_line).floor() as usize;
-        }
-    }
-
-    header_and_pad + (visual_lines as f32) * line_h
-}
-
 impl ThreadView {
     pub(super) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.find_open = true;
@@ -303,7 +267,7 @@ impl ThreadView {
     }
 
     fn jump_to_current_find_match(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(&(msg_ix, local_ix)) = self.find_matches.get(self.find_cursor) else {
+        let Some(&(msg_ix, _)) = self.find_matches.get(self.find_cursor) else {
             return;
         };
         self.focused_index = msg_ix;
@@ -317,75 +281,63 @@ impl ThreadView {
             self.sync_find_highlights(cx);
         }
 
-        let vb = self.list_state.viewport_bounds().size;
-        let vh = f32::from(vb.height);
-        let vw = f32::from(vb.width);
-        let rem_px: f32 = window.rem_size().into();
-        // Card header + meta panel above the body, as last painted. A card expanded
-        // just now has not been painted: assume the header and a one-row meta panel.
-        let body_top = self
-            .messages
-            .get(msg_ix)
-            .and_then(|s| s.body_offset.get())
-            .unwrap_or(4.5 * rem_px);
-
-        // Determine the Y offset of the active match within card `msg_ix` so we
-        // scroll straight to the match instead of jumping back to the top of a tall email.
-        let match_target = self
+        self.smooth.stop();
+        self.find_reveal = false;
+        let blitz = self
             .messages
             .get(msg_ix)
             .and_then(|s| s.loaded.as_ref())
             .and_then(|r| r.as_ref().ok())
-            .map(|loaded| {
-                if loaded.uses_blitz() {
-                    (loaded.blitz.clone(), None)
-                } else {
-                    let y = loaded
-                        .find_in_text(&self.find_query)
-                        .get(local_ix)
-                        .map(|range| {
-                            estimate_plain_text_match_y(
-                                &loaded.plain_text,
-                                range.start,
-                                vw,
-                                rem_px,
-                                body_top,
-                            )
-                        });
-                    (None, y)
-                }
-            });
-
-        match match_target {
-            Some((Some(blitz), _)) => {
+            .map(|loaded| loaded.blitz.clone().filter(|_| loaded.uses_blitz()));
+        match blitz {
+            Some(Some(blitz)) => {
+                let rem_px: f32 = window.rem_size().into();
+                // Card header + meta panel above the body, as last painted. A card
+                // expanded just now has not been painted: assume the header and a
+                // one-row meta panel.
+                let body_top = self.messages[msg_ix]
+                    .body_offset
+                    .get()
+                    .unwrap_or(4.5 * rem_px);
                 // Body top + top padding (~1rem) plus Blitz's laid-out match Y.
-                let match_y = blitz
-                    .update(cx, |b, _| b.active_match_y_logical())
-                    .map(|y| y + body_top + rem_px);
-                if let Some(y) = match_y {
-                    let target_offset = (y - (vh * 0.35).max(80.0)).max(0.0);
-                    self.smooth.stop();
-                    self.list_state.scroll_to(ListOffset {
-                        item_ix: msg_ix,
-                        offset_in_item: px(target_offset),
-                    });
-                } else {
-                    self.smooth.stop();
-                    self.list_state.scroll_to_reveal_item(msg_ix);
+                match blitz.update(cx, |b, _| b.active_match_y_logical()) {
+                    Some(y) => self.scroll_to_match(msg_ix, y + body_top + rem_px),
+                    None => self.list_state.scroll_to_reveal_item(msg_ix),
                 }
             }
-            Some((None, Some(match_y))) => {
-                let target_offset = (match_y - (vh * 0.35).max(80.0)).max(0.0);
-                self.smooth.stop();
-                self.list_state.scroll_to(ListOffset {
-                    item_ix: msg_ix,
-                    offset_in_item: px(target_offset),
-                });
+            // Plain text knows where the match is once it is laid out: have the
+            // message drawn, then `render_plain_body` scrolls to the match.
+            Some(None) => {
+                self.find_reveal = true;
+                let viewport = self.list_state.viewport_bounds();
+                let drawn = self
+                    .list_state
+                    .bounds_for_item(msg_ix)
+                    .is_some_and(|item| item.intersects(&viewport));
+                if !drawn {
+                    self.scroll_to_match(msg_ix, 0.0);
+                }
             }
-            _ => {
-                self.smooth.stop();
-                self.list_state.scroll_to_reveal_item(msg_ix);
-            }
+            None => self.list_state.scroll_to_reveal_item(msg_ix),
+        }
+    }
+
+    /// Scroll to a match `y` px below the top of message `msg_ix`'s card, a
+    /// third of the way down the view.
+    fn scroll_to_match(&self, msg_ix: usize, y: f32) {
+        let vh = f32::from(self.list_state.viewport_bounds().size.height);
+        self.list_state.scroll_to(ListOffset {
+            item_ix: msg_ix,
+            offset_in_item: px((y - (vh * 0.35).max(80.0)).max(0.0)),
+        });
+    }
+
+    /// The plain-text match jumped to was laid out `y` px below its card's top.
+    pub(super) fn reveal_text_match(&mut self, msg_ix: usize, y: f32, cx: &mut Context<Self>) {
+        if self.find_reveal {
+            self.find_reveal = false;
+            self.scroll_to_match(msg_ix, y);
+            cx.notify();
         }
     }
 

@@ -509,7 +509,7 @@ impl ThreadView {
     ) -> Vec<AnyElement> {
         let slot = &self.messages[ix];
         let Some(Ok(loaded)) = &slot.loaded else {
-            return vec![self.render_card_body(ix, cx)];
+            return vec![self.render_card_body(ix, view, cx)];
         };
         let mut out = Self::crypto_banners(ix, loaded, cx);
         if loaded.encrypted {
@@ -523,7 +523,7 @@ impl ThreadView {
             ));
         }
         if !loaded.encrypted || loaded.partly_encrypted {
-            out.push(self.render_card_body(ix, cx));
+            out.push(self.render_card_body(ix, view, cx));
         }
         for (fx, f) in loaded.filtered.iter().enumerate() {
             out.push(Self::render_filtered_part(ix, fx, f, cx));
@@ -552,7 +552,7 @@ impl ThreadView {
     /// The message body: HTML (Blitz) or plain text, whichever the message
     /// shows (`H` toggles when it has both), falling back to the other; or
     /// the load error, or a loading note.
-    fn render_card_body(&self, ix: usize, cx: &App) -> AnyElement {
+    fn render_card_body(&self, ix: usize, view: &Entity<Self>, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let loaded = match &self.messages[ix].loaded {
             Some(Ok(loaded)) => loaded,
@@ -585,7 +585,7 @@ impl ThreadView {
         });
         let plain = || {
             loaded.text_state.as_ref().map(|text_state| {
-                self.render_plain_body(ix, loaded, text_state, theme.border, theme.foreground)
+                self.render_plain_body(ix, loaded, text_state, theme.border, theme.foreground, view)
             })
         };
         let body = if loaded.show_text {
