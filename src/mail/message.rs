@@ -419,71 +419,107 @@ fn escape_html(input: &str) -> String {
         .replace('>', "&gt;")
 }
 
+/// Builds the HTML of a plain-text body for `TextView`, line by line:
+/// paragraphs, and reply quotes as `<blockquote>`.
+///
+/// Blank lines, and quote lines with nothing but `>`, only separate
+/// paragraphs, however many there are, and don't end a quote.
+#[derive(Default)]
+struct RichText {
+    out: String,
+    /// The open block: `Some(true)` for a quote, `Some(false)` for a paragraph.
+    in_quote: Option<bool>,
+    gap: bool,
+}
+
+impl RichText {
+    fn is_blank(line: &str) -> bool {
+        line.chars().all(|c| c == '>' || c.is_whitespace())
+    }
+
+    fn blank_line(&mut self) {
+        self.gap = true;
+    }
+
+    /// Start a line; its content then goes to `out`.
+    fn start_line(&mut self, quote: bool) {
+        if self.in_quote == Some(quote) {
+            self.out
+                .push_str(if self.gap { PARAGRAPH_BREAK } else { "<br>" });
+        } else {
+            self.close();
+            // The lines go in a `<p>` in quotes too: straight in the
+            // `<blockquote>`, each line and each `<br>` becomes a block.
+            self.out
+                .push_str(if quote { "<blockquote><p>" } else { "<p>" });
+            self.in_quote = Some(quote);
+        }
+        self.gap = false;
+    }
+
+    fn close(&mut self) {
+        match self.in_quote.take() {
+            Some(true) => self.out.push_str("</p></blockquote>"),
+            Some(false) => self.out.push_str("</p>"),
+            None => {}
+        }
+    }
+
+    fn finish(mut self) -> String {
+        self.close();
+        group_paragraphs(self.out)
+    }
+}
+
+/// `RichText` escapes the message's own `<`, so this is always its own.
+const PARAGRAPH_BREAK: &str = "</p><p>";
+
+/// Above this many paragraph breaks, `group_paragraphs` joins paragraphs.
+const MANY_PARAGRAPHS: usize = 500;
+/// How many paragraphs it puts in one block.
+const PARAGRAPHS_PER_BLOCK: usize = 10;
+
+/// Join the paragraphs of a very long text into larger blocks, a blank line
+/// between them. `TextView` lays out every block on each frame, on screen or
+/// not, so a thousand short paragraphs take most of a 120 Hz frame.
+fn group_paragraphs(html: String) -> String {
+    if html.matches(PARAGRAPH_BREAK).count() <= MANY_PARAGRAPHS {
+        return html;
+    }
+    let mut out = String::with_capacity(html.len());
+    for (ix, paragraph) in html.split(PARAGRAPH_BREAK).enumerate() {
+        if ix > 0 {
+            out.push_str(if ix % PARAGRAPHS_PER_BLOCK == 0 {
+                PARAGRAPH_BREAK
+            } else {
+                "<br><br>"
+            });
+        }
+        out.push_str(paragraph);
+    }
+    out
+}
+
 /// Format a plain-text email into clean semantic HTML for native GPUI `TextView`:
 /// preserves line breaks, renders `>` reply quotes as `<blockquote>`, and
 /// auto-links `http://` / `https://` URLs.
 pub(crate) fn plain_text_to_rich_html(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 64);
-    let mut in_paragraph = false;
-    let mut in_quote = false;
-    let mut need_br = false;
-
-    let close_all = |out: &mut String, in_p: &mut bool, in_q: &mut bool, br: &mut bool| {
-        if *in_p {
-            out.push_str("</p>");
-            *in_p = false;
-        }
-        if *in_q {
-            out.push_str("</blockquote>");
-            *in_q = false;
-        }
-        *br = false;
-    };
-
-    for raw_line in text.lines() {
-        let line = raw_line.trim_end_matches('\r');
-        if line.trim().is_empty() {
-            close_all(&mut out, &mut in_paragraph, &mut in_quote, &mut need_br);
+    let mut rich = RichText::default();
+    for line in text.lines() {
+        if RichText::is_blank(line) {
+            rich.blank_line();
             continue;
         }
-
-        if let Some(quoted) = line.strip_prefix('>') {
-            if in_paragraph {
-                out.push_str("</p>");
-                in_paragraph = false;
-                need_br = false;
-            }
-            if !in_quote {
-                out.push_str("<blockquote>");
-                in_quote = true;
-            } else if need_br {
-                out.push_str("<br>");
-            }
-            let content = quoted.strip_prefix(' ').unwrap_or(quoted);
-            linkify_and_escape(content, &mut out);
-            need_br = true;
-        } else {
-            if in_quote {
-                out.push_str("</blockquote>");
-                in_quote = false;
-                need_br = false;
-            }
-            if !in_paragraph {
-                out.push_str("<p>");
-                in_paragraph = true;
-            } else if need_br {
-                out.push_str("<br>");
-            }
-            linkify_and_escape(line, &mut out);
-            need_br = true;
-        }
+        let quoted = line.strip_prefix('>');
+        rich.start_line(quoted.is_some());
+        let content = quoted.map_or(line, |q| q.strip_prefix(' ').unwrap_or(q));
+        linkify_and_escape(content.trim_end_matches('\r'), &mut rich.out);
     }
-
-    close_all(&mut out, &mut in_paragraph, &mut in_quote, &mut need_br);
-    if out.is_empty() {
+    let html = rich.finish();
+    if html.is_empty() {
         "<p><em>(Empty email body)</em></p>".to_string()
     } else {
-        out
+        html
     }
 }
 
@@ -520,67 +556,30 @@ fn converted_to_rich_html(converted: &Converted) -> String {
         }
     }
 
-    let mut out = String::with_capacity(converted.text.len() + converted.links.len() * 64 + 64);
-    let mut in_paragraph = false;
-    let mut in_quote = false;
-    let mut need_br = false;
-
-    let close_all = |out: &mut String, in_p: &mut bool, in_q: &mut bool, br: &mut bool| {
-        if *in_p {
-            out.push_str("</p>");
-            *in_p = false;
-        }
-        if *in_q {
-            out.push_str("</blockquote>");
-            *in_q = false;
-        }
-        *br = false;
-    };
-
+    let mut rich = RichText::default();
     for mut line in lines {
         let is_blank = line.iter().all(|seg| match seg {
-            Segment::Text(t) => t.trim().is_empty(),
+            Segment::Text(t) => RichText::is_blank(t),
             Segment::Link { text, .. } => text.trim().is_empty(),
         });
         if is_blank {
-            close_all(&mut out, &mut in_paragraph, &mut in_quote, &mut need_br);
+            rich.blank_line();
             continue;
         }
 
-        let is_quote = matches!(line.first(), Some(Segment::Text(t)) if t.starts_with('>'));
-        if is_quote {
-            if let Some(Segment::Text(first)) = line.first_mut() {
-                let stripped = first.strip_prefix('>').unwrap_or(first);
-                *first = stripped.strip_prefix(' ').unwrap_or(stripped);
-            }
-            if in_paragraph {
-                out.push_str("</p>");
-                in_paragraph = false;
-                need_br = false;
-            }
-            if !in_quote {
-                out.push_str("<blockquote>");
-                in_quote = true;
-            } else if need_br {
-                out.push_str("<br>");
-            }
-        } else {
-            if in_quote {
-                out.push_str("</blockquote>");
-                in_quote = false;
-                need_br = false;
-            }
-            if !in_paragraph {
-                out.push_str("<p>");
-                in_paragraph = true;
-            } else if need_br {
-                out.push_str("<br>");
-            }
+        let mut is_quote = false;
+        if let Some(Segment::Text(first)) = line.first_mut()
+            && let Some(quoted) = first.strip_prefix('>')
+        {
+            is_quote = true;
+            *first = quoted.strip_prefix(' ').unwrap_or(quoted);
         }
+        rich.start_line(is_quote);
 
+        let out = &mut rich.out;
         for seg in line {
             match seg {
-                Segment::Text(t) => linkify_and_escape(t, &mut out),
+                Segment::Text(t) => linkify_and_escape(t, out),
                 Segment::Link { text, href } if html2text::shows_target(text, href) => {
                     out.push_str("<a href=\"");
                     out.push_str(&escape_html(href));
@@ -598,11 +597,8 @@ fn converted_to_rich_html(converted: &Converted) -> String {
                 }
             }
         }
-        need_br = true;
     }
-
-    close_all(&mut out, &mut in_paragraph, &mut in_quote, &mut need_br);
-    out
+    rich.finish()
 }
 
 fn linkify_and_escape(line: &str, out: &mut String) {
@@ -820,7 +816,43 @@ mod tests {
         assert!(html.contains(
             "<p>Hello there!<br>See <a href=\"https://gpui.rs\">https://gpui.rs</a>.</p>"
         ));
-        assert!(html.contains("<blockquote>Previous message<br>line 2</blockquote>"));
+        assert!(html.contains("<blockquote><p>Previous message<br>line 2</p></blockquote>"));
+    }
+
+    #[test]
+    fn empty_quote_lines_are_one_gap_in_one_quote() {
+        // Double-spaced by a mail client, as `>>` lines often are.
+        let html = plain_text_to_rich_html(
+            "On Monday:\r\n\r\n>>\r\n\r\n>> \r\n\r\n>> Hi,\r\n\r\n>>\r\n\r\n>> bye\r\n> A.\r\n>\r\n\r\nMine",
+        );
+        assert_eq!(
+            html,
+            "<p>On Monday:</p><blockquote><p>&gt; Hi,</p><p>&gt; bye<br>A.</p></blockquote><p>Mine</p>"
+        );
+    }
+
+    #[test]
+    fn groups_the_paragraphs_of_very_long_text_only() {
+        for (mark, open, close) in [
+            ("", "<p>", "</p>"),
+            ("> ", "<blockquote><p>", "</p></blockquote>"),
+        ] {
+            let html = |n: usize| {
+                let text: String = (0..n).map(|i| format!("{mark}Line {i}\n\n")).collect();
+                plain_text_to_rich_html(&text)
+            };
+
+            let short = html(MANY_PARAGRAPHS);
+            assert_eq!(short.matches("<p>").count(), MANY_PARAGRAPHS);
+            assert!(!short.contains("<br>"));
+
+            let long = html(1000);
+            assert_eq!(long.matches("<p>").count(), 1000 / PARAGRAPHS_PER_BLOCK);
+            assert_eq!(long.matches("</p>").count(), 1000 / PARAGRAPHS_PER_BLOCK);
+            assert!(long.starts_with(&format!("{open}Line 0<br><br>Line 1<br><br>")));
+            assert!(long.contains("Line 9</p><p>Line 10<br><br>"));
+            assert!(long.ends_with(&format!("Line 999{close}")));
+        }
     }
 
     #[test]
@@ -845,7 +877,7 @@ mod tests {
             "plain-text-only email must not expose an HTML part"
         );
         let text_html = parsed.text_html.as_deref().expect("expected text part");
-        assert!(text_html.contains("<blockquote>Quoted line</blockquote>"));
+        assert!(text_html.contains("<blockquote><p>Quoted line</p></blockquote>"));
         assert!(text_html.contains("<a href=\"https://gpui.rs\">https://gpui.rs</a>"));
     }
 
@@ -903,7 +935,7 @@ mod tests {
         assert!(text_html.contains(
             "View Alert <a href=\"https://example.com/alerts\">[example.com/alerts]</a>"
         ));
-        assert!(text_html.contains("<blockquote>Previous alert</blockquote>"));
+        assert!(text_html.contains("<blockquote><p>Previous alert</p></blockquote>"));
     }
 
     #[test]
