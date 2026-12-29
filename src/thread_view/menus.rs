@@ -4,6 +4,7 @@ use crate::keymap;
 use crate::mail::notmuch_db::from_sender_query;
 use crate::menu::{self, MenuItem, MenuRequest, MenuRun};
 
+use super::message_card::{CONVERTED_ICON, HTML_ICON, TEXT_ICON};
 use super::*;
 
 impl ThreadView {
@@ -21,9 +22,17 @@ impl ThreadView {
         };
         let m = slot.meta.clone();
         let expanded = slot.expanded;
-        let (can_toggle_html, shows_text, has_attachments) = match &slot.loaded {
-            Some(Ok(l)) => (l.can_toggle(), l.show_text, !l.attachments.is_empty()),
-            _ => (false, false, m.tags.iter().any(|t| t == "attachment")),
+        let (can_toggle_html, has_attachments) = match &slot.loaded {
+            Some(Ok(l)) => (l.can_toggle(), !l.attachments.is_empty()),
+            _ => (false, m.tags.iter().any(|t| t == "attachment")),
+        };
+        // What the renderer toggle switches to.
+        let (other_icon, show_other) = match &slot.loaded {
+            Some(Ok(l)) if !l.show_text && l.text_converted => {
+                (CONVERTED_ICON, "Show as text (converted from HTML)")
+            }
+            Some(Ok(l)) if !l.show_text => (TEXT_ICON, "Show plain text"),
+            _ => (HTML_ICON, "Show HTML"),
         };
         let (wide, headers) = (slot.wide_recipients, slot.show_headers);
         let on_marked = self.marked.contains(&m.id);
@@ -166,13 +175,8 @@ impl ThreadView {
         ]);
         if can_toggle_html {
             items.push(item(
-                "code-xml",
-                if shows_text {
-                    "Show HTML"
-                } else {
-                    "Show plain text"
-                }
-                .into(),
+                other_icon,
+                show_other.into(),
                 key(&keymap::ThreadToggleHtml),
                 on_msg(|this, ix, _, cx| this.toggle_message_renderer(ix, cx)),
             ));

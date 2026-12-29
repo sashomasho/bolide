@@ -146,6 +146,8 @@ struct LoadedMessage {
     /// Persistent `TextViewState` entity built strictly from the email's genuine
     /// `text/plain` part (or `html2text` conversion for HTML-only emails).
     text_state: Option<Entity<TextViewState>>,
+    /// `text_state` was converted from the HTML: there is no text part.
+    text_converted: bool,
     /// Plain-text body string used for smart-case in-thread find and
     /// `StyledText` match highlighting when find is active.
     plain_text: SharedString,

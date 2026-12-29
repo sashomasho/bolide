@@ -25,6 +25,8 @@ pub struct ParsedEmail {
     /// Genuine `text/plain` body formatted as semantic HTML (`<p>`, `<br>`,
     /// `<blockquote>`, auto-linked `<a>`), rendered natively by GPUI `TextView`.
     pub text_html: Option<String>,
+    /// The text was converted from the HTML: the message has no text part.
+    pub text_converted: bool,
     /// Plain-text body (from `text/plain` or converted from HTML via `html2text`),
     /// used for in-thread find and highlighted plain-text rendering.
     pub plain_text: String,
@@ -236,6 +238,7 @@ pub(crate) fn parse_rfc822_unguarded(raw: &[u8], source_label: String) -> Result
         headers,
         html,
         text_html,
+        text_converted: real_text_parts.is_empty() && !real_html_parts.is_empty(),
         plain_text,
         attachments,
         events,
@@ -876,6 +879,7 @@ pub fn sample_email() -> ParsedEmail {
         })
         .collect(),
         text_html: Some(plain_text_to_rich_html(sample_plain)),
+        text_converted: false,
         plain_text: sample_plain.to_string(),
         html: Some(
             r#"<!doctype html>
@@ -1247,6 +1251,7 @@ mod tests {
         let html = parsed.html.as_deref().expect("expected HTML part");
         let text_html = parsed.text_html.as_deref().expect("expected text part");
         assert!(html.contains("<h1>HTML version here</h1>"));
+        assert!(!parsed.text_converted);
         assert!(text_html.contains("Plain version here"));
         assert!(!text_html.contains("HTML version here"));
     }
@@ -1272,6 +1277,7 @@ mod tests {
             .text_html
             .as_deref()
             .expect("expected converted plain-text fallback");
+        assert!(parsed.text_converted);
         assert!(!text_html.contains("secret preheader"));
         assert!(text_html.contains(
             "View Alert <a href=\"https://example.com/alerts\">[example.com/alerts]</a>"

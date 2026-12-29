@@ -308,7 +308,15 @@ impl Render for MailViewer {
             }
 
             pane = pane
-                .child(Self::render_pane_title("Plain Text", "", cx))
+                .child(Self::render_pane_title(
+                    "Plain Text",
+                    if self.email.text_converted {
+                        "Converted from HTML"
+                    } else {
+                        ""
+                    },
+                    cx,
+                ))
                 .child(
                     div().flex_1().min_h_0().p_4().overflow_hidden().child(
                         TextView::new(text_state)

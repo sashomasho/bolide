@@ -26,6 +26,8 @@ All notable changes to Bolide are listed here. Versions follow
 - find in thread scrolls to the match in long plain-text messages; it could end up far off screen
 - HTML-only mail shown as text keeps bold and italic, the sender's blank lines and full-width
   dividers; paragraphs without margins, as in Outlook signatures, stay together
+- the "Show HTML" / "Show Plain Text" button is a switch with an icon for each; text converted from
+  HTML has its own icon and says so in the tooltip
 
 ## [0.1.0] - 2026-12-21
 

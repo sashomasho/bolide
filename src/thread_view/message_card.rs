@@ -8,11 +8,16 @@ use crate::thread_list::{
     TagBudget, fit_tags, render_more_tags, render_status_icons, render_tag_chip, text_em,
 };
 use crate::toolbar;
-use gpui_kit::component::{ActiveTheme, Sizable, button::Button};
+use gpui_kit::component::{ActiveTheme, tooltip::Tooltip};
 use gpui_kit::prelude::FluentBuilder;
 use jiff::ZonedDateTime;
 
 use super::*;
+
+/// The message as HTML, as its text part, and as text converted from HTML.
+pub(super) const HTML_ICON: &str = "code-xml";
+pub(super) const TEXT_ICON: &str = "text-align-start";
+pub(super) const CONVERTED_ICON: &str = "remove-formatting";
 
 /// The header row's tags, and how the row is laid out to fit them.
 struct CardTags {
@@ -201,14 +206,16 @@ impl ThreadView {
                     .truncate()
                     .child(slot.meta.from.clone()),
             );
-        let toggle = self.render_renderer_toggle(ix, view, window).map(|btn| {
-            div()
-                .flex_shrink_0()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                    cx.stop_propagation();
-                })
-                .child(btn)
-        });
+        let toggle = self
+            .render_renderer_toggle(ix, view, window, cx)
+            .map(|btn| {
+                div()
+                    .flex_shrink_0()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(btn)
+            });
         let date = div()
             .flex_shrink_0()
             .whitespace_nowrap()
@@ -350,7 +357,8 @@ impl ThreadView {
                 let icons = status_slots.iter().filter(|s| s.is_some()).count();
                 let icons_rem = if icons == 0 { 0.0 } else { icons as f32 * 1.25 };
                 let toggle_rem = if can_toggle {
-                    text_em("Show Plain Text") * 0.75 + 1.75
+                    // Two icons, the border and the gap after it.
+                    2.0 * 1.6 + 0.125 + 0.5
                 } else {
                     0.0
                 };
@@ -386,13 +394,15 @@ impl ThreadView {
         CardTags { el, two_lines, any }
     }
 
-    /// Per-message HTML (Blitz) <-> Plain Text (TextView) toggle, when an
-    /// expanded message has both parts.
+    /// Per-message switch between HTML (Blitz) and text (TextView), when an
+    /// expanded message has both: an icon for each, the one shown lit. Text
+    /// converted from the HTML has its own icon.
     fn render_renderer_toggle(
         &self,
         ix: usize,
         view: &Entity<Self>,
         window: &Window,
+        cx: &App,
     ) -> Option<AnyElement> {
         let slot = &self.messages[ix];
         if !slot.expanded {
@@ -404,19 +414,63 @@ impl ThreadView {
         if !loaded.can_toggle() {
             return None;
         }
-        let label = if loaded.show_text {
-            "Show HTML"
+        let theme = cx.theme();
+        let (text_icon, text_tip) = if loaded.text_converted {
+            (CONVERTED_ICON, "Text converted from HTML (no text part)")
         } else {
-            "Show Plain Text"
+            (TEXT_ICON, "Plain text")
+        };
+        let part = |name, icon, tip: &str, text: bool| {
+            let shown = loaded.show_text == text;
+            let tip = if shown {
+                format!("Showing: {tip}")
+            } else {
+                format!("Show: {tip}")
+            };
+            div()
+                .id((name, ix))
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(rems(1.6))
+                .h(rems(1.25))
+                // Inside the border's rounded corners.
+                .map(|el| {
+                    if text {
+                        el.rounded_r(rems(0.3))
+                    } else {
+                        el.rounded_l(rems(0.3))
+                    }
+                })
+                .map(|el| {
+                    if shown {
+                        el.bg(theme.primary.opacity(0.25))
+                            .text_color(theme.foreground)
+                    } else {
+                        el.text_color(theme.muted_foreground)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme.list_hover).text_color(theme.foreground))
+                            .on_click(window.listener_for(view, move |this, _, _, cx| {
+                                this.toggle_message_renderer(ix, cx);
+                            }))
+                    }
+                })
+                .tooltip(move |window, cx| {
+                    Tooltip::new(tip.clone())
+                        .action(&keymap::ThreadToggleHtml, None)
+                        .build(window, cx)
+                })
+                .child(lucide_icon(icon).size_3p5())
         };
         Some(
-            Button::new(("msg-renderer-toggle", ix))
-                .xsmall()
-                .outline()
-                .label(label)
-                .on_click(window.listener_for(view, move |this, _, _, cx| {
-                    this.toggle_message_renderer(ix, cx);
-                }))
+            div()
+                .flex()
+                .flex_row()
+                .rounded_md()
+                .border_1()
+                .border_color(theme.border)
+                .child(part("msg-show-html", HTML_ICON, "HTML", false))
+                .child(part("msg-show-text", text_icon, text_tip, true))
                 .into_any_element(),
         )
     }

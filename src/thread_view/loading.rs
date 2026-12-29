@@ -159,6 +159,7 @@ impl ThreadView {
                     decrypted_subject,
                     inline_pgp: inline_pgp(&email.plain_text),
                     text_state,
+                    text_converted: email.text_converted,
                     plain_text: email.plain_text.into(),
                     text_matches: MatchCache::default(),
                     blitz,
