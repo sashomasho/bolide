@@ -4,6 +4,7 @@ use crate::mail::html2text::{self, Converted, Piece};
 use anyhow::{Context, Result, bail};
 use base64::Engine;
 use mail_parser::{AddressList, HeaderForm, Message, MessageParser, MessagePart, PartId, PartKind};
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -523,15 +524,41 @@ fn group_paragraphs(html: String) -> String {
 /// preserves line breaks, renders `>` reply quotes as `<blockquote>`, and
 /// auto-links `http://` / `https://` URLs.
 pub(crate) fn plain_text_to_rich_html(text: &str) -> String {
-    let mut rich = RichText::default();
+    struct Line<'a> {
+        after_gap: bool,
+        level: usize,
+        content: Cow<'a, str>,
+    }
+
+    let mut lines: Vec<Line<'_>> = Vec::new();
+    let mut after_gap = false;
     for line in text.lines() {
         if RichText::is_blank(line) {
-            rich.blank_line();
+            after_gap = true;
             continue;
         }
-        let (level, content) = RichText::split_quote(line);
-        rich.start_line(level);
-        linkify_and_escape(content.trim_end_matches('\r'), &mut rich.out);
+        let (level, content) = RichText::split_quote(line.trim_end_matches('\r'));
+        match lines.last_mut() {
+            Some(last) if continues_address(&last.content, content) => {
+                let joined = format!("{}{}", last.content.trim_end(), content.trim_start());
+                last.content = joined.into();
+            }
+            _ => lines.push(Line {
+                after_gap,
+                level,
+                content: content.into(),
+            }),
+        }
+        after_gap = false;
+    }
+
+    let mut rich = RichText::default();
+    for line in lines {
+        if line.after_gap {
+            rich.blank_line();
+        }
+        rich.start_line(line.level);
+        linkify_and_escape(&line.content, &mut rich.out);
     }
     let html = rich.finish();
     if html.is_empty() {
@@ -616,38 +643,173 @@ fn converted_to_rich_html(converted: &Converted) -> String {
     rich.finish()
 }
 
+/// Append `line`, escaped, with its web and email addresses as links.
 fn linkify_and_escape(line: &str, out: &mut String) {
     let mut rest = line;
-    while let Some(pos) = find_url_start(rest) {
-        out.push_str(&escape_html(&rest[..pos]));
-        let after = &rest[pos..];
-        let end = after
-            .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\''))
-            .unwrap_or(after.len());
-        let raw_url = &after[..end];
-        let trimmed_url = raw_url.trim_end_matches(['.', ',', ';', ':', ')', ']', '!', '?']);
-        let trailing = &raw_url[trimmed_url.len()..];
-
-        let escaped_url = escape_html(trimmed_url);
+    loop {
+        let link = match (find_url(rest), find_email(rest)) {
+            (Some(url), Some(email)) if email.range.start < url.range.start => email,
+            (Some(url), _) => url,
+            (None, Some(email)) => email,
+            (None, None) => break,
+        };
+        out.push_str(&escape_html(&rest[..link.range.start]));
         out.push_str("<a href=\"");
-        out.push_str(&escaped_url);
+        out.push_str(&escape_html(&link.href));
         out.push_str("\">");
-        out.push_str(&escaped_url);
+        out.push_str(&escape_html(link.text));
         out.push_str("</a>");
-        out.push_str(&escape_html(trailing));
-
-        rest = &after[end..];
+        rest = &rest[link.range.end..];
     }
     out.push_str(&escape_html(rest));
 }
 
-fn find_url_start(s: &str) -> Option<usize> {
-    match (s.find("https://"), s.find("http://")) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (Some(a), None) => Some(a),
-        (None, Some(b)) => Some(b),
-        (None, None) => None,
+/// A link found in plain text: what it replaces, shows and opens.
+struct TextLink<'a> {
+    range: std::ops::Range<usize>,
+    text: &'a str,
+    href: String,
+}
+
+/// Length of the link target `s` starts with, without trailing punctuation.
+fn target_len(s: &str) -> usize {
+    let end = s
+        .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\''))
+        .unwrap_or(s.len());
+    s[..end]
+        .trim_end_matches(['.', ',', ';', ':', ')', ']', '!', '?'])
+        .len()
+}
+
+/// The first `http://` or `https://` URL in `s`.
+fn find_url(s: &str) -> Option<TextLink<'_>> {
+    let start = match (s.find("https://"), s.find("http://")) {
+        (Some(a), Some(b)) => a.min(b),
+        (a, b) => a.or(b)?,
+    };
+    let range = start..start + target_len(&s[start..]);
+    let text = &s[range.clone()];
+    Some(TextLink {
+        range,
+        text,
+        href: text.to_string(),
+    })
+}
+
+const MAILTO: &str = "mailto:";
+
+/// The first email address in `s`, with the `mailto:` before it and the
+/// parameters after that, or the copies of itself some clients add.
+fn find_email(s: &str) -> Option<TextLink<'_>> {
+    let address = s.match_indices('@').find_map(|(at, _)| address_at(s, at))?;
+    let text = &s[address.clone()];
+    let scheme = address.start.checked_sub(MAILTO.len()).filter(|&start| {
+        s.get(start..address.start)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case(MAILTO))
+    });
+    if let Some(start) = scheme {
+        let mut end = address.end;
+        if s[end..].starts_with('?') {
+            end += target_len(&s[end..]);
+        }
+        return Some(TextLink {
+            range: start..end,
+            text: &s[start..end],
+            href: format!("{MAILTO}{}", &s[address.start..end]),
+        });
     }
+    let end = address.end + repeated_address_len(&s[address.end..], text);
+    Some(TextLink {
+        range: address.start..end,
+        text,
+        href: format!("{MAILTO}{text}"),
+    })
+}
+
+/// The address around the `@` at `at`. Its domain needs a dot and a last
+/// part in letters, unlike a `cid:image001.jpg@01DB35B6.3299C5A0`.
+fn address_at(s: &str, at: usize) -> Option<std::ops::Range<usize>> {
+    let local = |c: char| c.is_alphanumeric() || matches!(c, '.' | '_' | '%' | '+' | '-');
+    let start = s[..at].trim_end_matches(local).len();
+    let start = at - s[start..at].trim_start_matches(['.', '%', '-']).len();
+    let after = &s[at + 1..];
+    let domain = after
+        .find(|c: char| !(c.is_alphanumeric() || matches!(c, '.' | '-')))
+        .map_or(after, |end| &after[..end])
+        .trim_end_matches(['.', '-']);
+    let (name, last) = domain.rsplit_once('.')?;
+    let valid = start < at
+        && !name.is_empty()
+        && !name.starts_with(['.', '-'])
+        && last.chars().count() >= 2
+        && last.chars().all(char::is_alphabetic);
+    valid.then_some(start..at + 1 + domain.len())
+}
+
+/// Whether `s` starts with `prefix`, ignoring ASCII case.
+fn starts_with_ignore_case(s: &str, prefix: &str) -> bool {
+    s.get(..prefix.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+}
+
+/// Whether `next` goes on with the copies of the address `line` ends with
+/// (see `repeated_address_len`): `a@b.c<mailto:a@b.c`, then
+/// `<mailto:a@b.c>>`. Clients wrap a quoted line there, and may quote the
+/// rest at another level.
+fn continues_address(line: &str, next: &str) -> bool {
+    let Some(target) = next.trim_start().strip_prefix('<') else {
+        return false;
+    };
+    if !starts_with_ignore_case(target, MAILTO) {
+        return false;
+    }
+    let target = &target[MAILTO.len()..];
+    let last = |s: &str| {
+        let at = s.rfind('@')?;
+        address_at(s, at).filter(|address| address.end == s.len())
+    };
+    let line = line.trim_end().trim_end_matches('>');
+    last(line).is_some_and(|address| {
+        let first = target.find('@').and_then(|at| address_at(target, at));
+        first.is_some_and(|first| {
+            first.start == 0 && target[first].eq_ignore_ascii_case(&line[address])
+        })
+    })
+}
+
+/// Length of the copies of `address` at the start of `s`, as Outlook writes
+/// a linked address, again with each reply:
+/// `a@b.c<mailto:a@b.c<mailto:a@b.c%3cmailto:a@b.c>>`, maybe with spaces
+/// between them. 0 unless all of it is the same address: text and target
+/// that differ must both stay visible.
+fn repeated_address_len(s: &str, address: &str) -> usize {
+    let copy = |s: &str| {
+        (starts_with_ignore_case(s, MAILTO) && starts_with_ignore_case(&s[MAILTO.len()..], address))
+            .then_some(MAILTO.len() + address.len())
+    };
+    let mut rest = s;
+    let mut open = 0;
+    loop {
+        let mut next = rest.trim_start();
+        while let Some(after) = next.strip_prefix("%20").filter(|_| open > 0) {
+            next = after.trim_start();
+        }
+        if let Some(len) = next.strip_prefix('<').and_then(copy) {
+            open += 1;
+            rest = &next[1 + len..];
+        } else if open > 0 && next.starts_with('>') {
+            open -= 1;
+            rest = &next[1..];
+        } else if open > 0
+            && starts_with_ignore_case(next, "%3c")
+            && let Some(len) = copy(&next[3..])
+        {
+            rest = &next[3 + len..];
+        } else {
+            break;
+        }
+    }
+    if open == 0 { s.len() - rest.len() } else { 0 }
 }
 
 pub fn sample_email() -> ParsedEmail {
@@ -844,6 +1006,105 @@ mod tests {
             html,
             "<p>On Monday:</p><blockquote><blockquote><p>Hi,</p><p>bye</p></blockquote><p>A.</p></blockquote><p>Mine</p>"
         );
+    }
+
+    #[test]
+    fn links_email_addresses() {
+        let html = |line: &str| {
+            let mut out = String::new();
+            linkify_and_escape(line, &mut out);
+            out
+        };
+        let a = "<a href=\"mailto:a.b@x.bg\">a.b@x.bg</a>";
+        assert_eq!(html("Write to a.b@x.bg."), format!("Write to {a}."));
+        assert_eq!(html("Ann <a.b@x.bg>, hi"), format!("Ann &lt;{a}&gt;, hi"));
+        assert_eq!(
+            html("mailto:a.b@x.bg?subject=Hi&cc=c@x.bg)"),
+            "<a href=\"mailto:a.b@x.bg?subject=Hi&amp;cc=c@x.bg\">\
+             mailto:a.b@x.bg?subject=Hi&amp;cc=c@x.bg</a>)"
+        );
+        assert_eq!(
+            html("a.b@x.bg or https://x.bg/@me"),
+            format!("{a} or <a href=\"https://x.bg/@me\">https://x.bg/@me</a>")
+        );
+        for text in [
+            "[cid:image001.jpg@01DB35B6.3299C5A0]",
+            "@me",
+            "a@b",
+            "a @ b.bg",
+            "a@.bg",
+        ] {
+            assert_eq!(html(text), text);
+        }
+    }
+
+    #[test]
+    fn repeated_addresses_are_one_link_unless_they_differ() {
+        let html = |line: &str| {
+            let mut out = String::new();
+            linkify_and_escape(line, &mut out);
+            out
+        };
+        let a = "<a href=\"mailto:a.b@x.bg\">a.b@x.bg</a>";
+        assert_eq!(html("a.b@x.bg<mailto:A.B@x.bg>."), format!("{a}."));
+        assert_eq!(
+            html("Ann <a.b@x.bg<mailto:a.b@x.bg<mailto:a.b@x.bg%3cmailto:a.b@x.bg>>> wrote:"),
+            format!("Ann &lt;{a}&gt; wrote:")
+        );
+        assert_eq!(
+            html("<a.b@x.bg <mailto:a.b@x.bg<mailto:a.b@x.bg%20%3cmailto:a.b@x.bg>>> wrote"),
+            format!("&lt;{a}&gt; wrote")
+        );
+        assert_eq!(
+            html("a.b@x.bg<mailto:a.b@x.bg><mailto:evil@y.bg>"),
+            format!("{a}&lt;<a href=\"mailto:evil@y.bg\">mailto:evil@y.bg</a>&gt;")
+        );
+        // Another target, a longer one, parameters, a missing `>`: all shown.
+        for tail in [
+            "<mailto:evil@y.bg>",
+            "<mailto:a.b@x.bg.evil.com>",
+            "<mailto:a.b@x.bg<mailto:evil@y.bg>>",
+            "<mailto:a.b@x.bg?cc=evil@y.bg>",
+            "<mailto:a.b@x.bg",
+        ] {
+            let out = html(&format!("a.b@x.bg{tail}"));
+            assert!(out.starts_with(&format!("{a}&lt;")), "{out}");
+            let shown = out.replace("</a>", "");
+            let shown: String = shown
+                .split("<a href=\"")
+                .map(|part| part.split_once("\">").map_or(part, |(_, text)| text))
+                .collect();
+            assert_eq!(shown, escape_html(&format!("a.b@x.bg{tail}")));
+        }
+    }
+
+    #[test]
+    fn repeated_addresses_wrapped_onto_the_next_line_are_joined() {
+        let a = "<a href=\"mailto:a@x.bg\">a@x.bg</a>";
+        assert_eq!(
+            plain_text_to_rich_html(
+                ">> From: Ann <a@x.bg<mailto:a@x.bg\r\n\r\n>\r\n\r\n\
+                 > <mailto:a@x.bg%3cmailto:a@x.bg>>>\r\n>> Sent: now"
+            ),
+            format!(
+                "<blockquote><blockquote><p>From: Ann &lt;{a}&gt;<br>Sent: now</p>\
+                 </blockquote></blockquote>"
+            )
+        );
+        assert_eq!(
+            plain_text_to_rich_html("a@x.bg<mailto:a@x.bg> \n   <mailto:A@x.bg> wrote:"),
+            format!("<p>{a} wrote:</p>")
+        );
+        // Another address stays on its own line.
+        for next in [
+            "<mailto:b@x.bg>",
+            "<mailto:a@x.bg.evil.com>",
+            "a@x.bg",
+            "<a@x.bg>",
+        ] {
+            let html = plain_text_to_rich_html(&format!("a@x.bg\n{next}"));
+            assert!(html.starts_with(&format!("<p>{a}<br>")), "{html}");
+        }
     }
 
     #[test]

@@ -18,6 +18,11 @@ All notable changes to Bolide are listed here. Versions follow
 - the tab bar has minimize, maximize and close buttons, and drags the window, when there is no
   system title bar; `[display] client-decorations = true` asks for that everywhere
 - the preview pane button moved from the tab bar to the status bar, next to the theme button
+- quotes in plain-text mail have a bar for each level instead of leftover `>`s, without the extra
+  gaps between lines; runs of empty quote lines show as one gap
+- email addresses in plain-text mail are links; an address some clients repeat after itself
+  (`a@b.c<mailto:a@b.c>`) shows once, unless the two differ
+- plain-text messages with very long quotes scroll smoothly
 
 ## [0.1.0] - 2026-12-21
 
