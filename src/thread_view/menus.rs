@@ -26,6 +26,7 @@ impl ThreadView {
             Some(Ok(l)) => (l.can_toggle(), !l.attachments.is_empty()),
             _ => (false, m.tags.iter().any(|t| t == "attachment")),
         };
+        let has_folds = expanded && matches!(&slot.loaded, Some(Ok(l)) if l.has_folds());
         // What the renderer toggle switches to.
         let (other_icon, show_other) = match &slot.loaded {
             Some(Ok(l)) if !l.show_text && l.text_converted => {
@@ -179,6 +180,14 @@ impl ThreadView {
                 show_other.into(),
                 key(&keymap::ThreadToggleHtml),
                 on_msg(|this, ix, _, cx| this.toggle_message_renderer(ix, cx)),
+            ));
+        }
+        if has_folds {
+            items.push(item(
+                "text-quote",
+                "Show / hide long quotes".into(),
+                key(&keymap::ThreadToggleQuotes),
+                on_msg(|this, ix, _, cx| this.toggle_quotes(ix, cx)),
             ));
         }
         items.extend([

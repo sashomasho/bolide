@@ -28,6 +28,8 @@ All notable changes to Bolide are listed here. Versions follow
   dividers; paragraphs without margins, as in Outlook signatures, stay together
 - the "Show HTML" / "Show Plain Text" button is a switch with an icon for each; text converted from
   HTML has its own icon and says so in the tooltip
+- long quotes in plain text are folded to their first lines; click "Show … more lines" to open one,
+  or press `z` for all in the message (`toggle-quotes`)
 
 ## [0.1.0] - 2026-12-21
 

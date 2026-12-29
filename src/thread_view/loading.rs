@@ -75,9 +75,10 @@ impl ThreadView {
                 }
                 let mut subscriptions = Vec::new();
 
-                let text_state = email.text_html.as_deref().map(|text_html| {
+                let text_state = email.rich_text.as_ref().map(|text| {
                     let id = msg_id.clone();
-                    let state = cx.new(|cx| TextViewState::html(text_html, cx));
+                    let state =
+                        cx.new(|cx| TextViewState::html(&text.folded_html(&HashSet::new()), cx));
                     // Large (>4 KiB) bodies finish parsing on a background thread;
                     // re-measure this virtualized list item once the parsed text lands.
                     let last_rendered_len =
@@ -159,6 +160,8 @@ impl ThreadView {
                     decrypted_subject,
                     inline_pgp: inline_pgp(&email.plain_text),
                     text_state,
+                    rich_text: email.rich_text,
+                    open_quotes: HashSet::new(),
                     text_converted: email.text_converted,
                     plain_text: email.plain_text.into(),
                     text_matches: MatchCache::default(),

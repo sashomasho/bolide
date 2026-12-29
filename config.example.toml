@@ -367,6 +367,7 @@ status-icons = ["inbox", "replied|passed", "attachment", "encrypted|signed", "fl
 # toggle-all     = ["shift-o"]
 # remote-images     = ["i"]
 # toggle-html       = ["shift-h"]
+# toggle-quotes     = ["z"]
 # toggle-headers    = ["."]
 # toggle-recipients = [","]
 # archive        = ["a"]

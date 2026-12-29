@@ -129,6 +129,7 @@ actions!(
         ThreadRemoteImages,
         ThreadDecrypt,
         ThreadToggleHtml,
+        ThreadToggleQuotes,
         ThreadToggleHeaders,
         ThreadToggleRecipients,
         ThreadArchive,

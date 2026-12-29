@@ -7,6 +7,7 @@ use mail_parser::{AddressList, HeaderForm, Message, MessageParser, MessagePart, 
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fs;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -24,7 +25,7 @@ pub struct ParsedEmail {
     pub html: Option<String>,
     /// Genuine `text/plain` body formatted as semantic HTML (`<p>`, `<br>`,
     /// `<blockquote>`, auto-linked `<a>`), rendered natively by GPUI `TextView`.
-    pub text_html: Option<String>,
+    pub rich_text: Option<RichBody>,
     /// The text was converted from the HTML: the message has no text part.
     pub text_converted: bool,
     /// Plain-text body (from `text/plain` or converted from HTML via `html2text`),
@@ -196,31 +197,31 @@ pub(crate) fn parse_rfc822_unguarded(raw: &[u8], source_label: String) -> Result
         None
     };
 
-    let (text_html, plain_text) = if !real_text_parts.is_empty() {
+    let (rich_text, plain_text) = if !real_text_parts.is_empty() {
         let joined = real_text_parts.join("\n\n");
-        let rich = plain_text_to_rich_html(&joined);
-        (Some(rich), joined)
+        (Some(RichBody::from_plain(&joined)), joined)
     } else if !real_html_parts.is_empty() {
         // HTML-only email (no text/plain part): convert HTML to clean plain text
         // with preserved links so `TextView` / `H` always has a readable plain view.
-        let mut rich_parts = Vec::new();
-        let mut plain_parts = Vec::new();
+        let mut lines = Vec::new();
+        let mut plain = String::new();
         for part in &real_html_parts {
             let conv = html2text::convert(part);
-            let rich = converted_to_rich_html(&conv);
-            if !rich.is_empty() {
-                rich_parts.push(rich);
+            if conv.text.is_empty() {
+                continue;
             }
-            if !conv.text.is_empty() {
-                plain_parts.push(conv.text);
+            if !plain.is_empty() {
+                plain.push_str("\n\n");
             }
+            let part_start = lines.len();
+            lines.extend(converted_lines(&conv, plain.len()));
+            if let Some(first) = lines.get_mut(part_start) {
+                first.after_gap = true;
+            }
+            plain.push_str(&conv.text);
         }
-        let text_html = if rich_parts.is_empty() {
-            None
-        } else {
-            Some(rich_parts.join("\n"))
-        };
-        (text_html, plain_parts.join("\n\n"))
+        let rich = (!lines.is_empty()).then(|| RichBody::new(lines));
+        (rich, plain)
     } else {
         (None, String::new())
     };
@@ -237,7 +238,7 @@ pub(crate) fn parse_rfc822_unguarded(raw: &[u8], source_label: String) -> Result
         date,
         headers,
         html,
-        text_html,
+        rich_text,
         text_converted: real_text_parts.is_empty() && !real_html_parts.is_empty(),
         plain_text,
         attachments,
@@ -423,6 +424,152 @@ fn escape_html(input: &str) -> String {
         .replace('>', "&gt;")
 }
 
+/// A plain-text body, formatted line by line, and its long quotes, which can
+/// be folded.
+#[derive(Clone, Debug, Default)]
+pub struct RichBody {
+    lines: Vec<RichLine>,
+    folds: Vec<Fold>,
+}
+
+#[derive(Clone, Debug)]
+struct RichLine {
+    /// Where the line starts in the message's plain text.
+    at: usize,
+    /// Blank lines come before it.
+    after_gap: bool,
+    /// Quote level.
+    level: usize,
+    /// About how many rows it takes.
+    rows: usize,
+    /// `None`: a rule across the text.
+    html: Option<String>,
+}
+
+/// The part of a long quote hidden while it is folded.
+#[derive(Clone, Debug)]
+struct Fold {
+    lines: Range<usize>,
+    /// The same in the message's plain text.
+    text: Range<usize>,
+}
+
+/// Quotes longer than this many rows can be folded...
+const LONG_QUOTE_ROWS: usize = 20;
+/// ...to about this many.
+const FOLDED_ROWS: usize = 5;
+/// About how many characters fit on a row.
+const ROW_CHARS: usize = 100;
+
+/// The target of the link that folds or unfolds a quote, before its number.
+/// Links in mail only get http(s) and `mailto:` targets.
+pub const FOLD_SCHEME: &str = "bolide-quote:";
+
+impl RichBody {
+    pub fn from_plain(text: &str) -> Self {
+        Self::new(plain_text_lines(text))
+    }
+
+    fn new(lines: Vec<RichLine>) -> Self {
+        let mut folds = Vec::new();
+        // A message that is all quote stays open.
+        if lines.iter().any(|l| l.level == 0) {
+            let mut start = 0;
+            for quote in lines.chunk_by(|a, b| (a.level > 0) == (b.level > 0)) {
+                let end = start + quote.len();
+                let rows: usize = quote.iter().map(|l| l.rows).sum();
+                if quote[0].level > 0 && rows > LONG_QUOTE_ROWS {
+                    let mut shown = 0;
+                    let first_hidden = quote.iter().position(|l| {
+                        let hide = shown >= FOLDED_ROWS;
+                        shown += l.rows;
+                        hide
+                    });
+                    if let Some(first) = first_hidden.map(|ix| start + ix) {
+                        let text_end = lines.get(end).map_or(usize::MAX, |l| l.at);
+                        folds.push(Fold {
+                            lines: first..end,
+                            text: lines[first].at..text_end,
+                        });
+                    }
+                }
+                start = end;
+            }
+        }
+        Self { lines, folds }
+    }
+
+    /// How many quotes can be folded.
+    pub fn folds(&self) -> usize {
+        self.folds.len()
+    }
+
+    /// The fold that hides byte `at` of the message's plain text.
+    pub fn fold_at(&self, at: usize) -> Option<usize> {
+        self.folds.iter().position(|f| f.text.contains(&at))
+    }
+
+    /// Semantic HTML for `TextView`, all of it.
+    pub fn html(&self) -> String {
+        self.build(None)
+    }
+
+    /// The same with the long quotes folded, except the ones in `open`. Each
+    /// has a link that folds or unfolds it.
+    pub fn folded_html(&self, open: &HashSet<usize>) -> String {
+        self.build(Some(open))
+    }
+
+    fn build(&self, open: Option<&HashSet<usize>>) -> String {
+        if self.lines.is_empty() {
+            return "<p><em>(Empty email body)</em></p>".to_string();
+        }
+        let mut rich = RichText::default();
+        let mut folds = self
+            .folds
+            .iter()
+            .enumerate()
+            .filter(|_| open.is_some())
+            .peekable();
+        let mut ix = 0;
+        while let Some(line) = self.lines.get(ix) {
+            if let Some((n, fold)) = folds.next_if(|(_, f)| f.lines.start == ix) {
+                let is_open = open.is_some_and(|open| open.contains(&n));
+                rich.blank_line();
+                rich.start_line(1);
+                rich.out.push_str(&format!(
+                    "<a href=\"{FOLD_SCHEME}{n}\"><i>{} {} {}</i></a>",
+                    if is_open { "▾ Hide" } else { "▸ Show" },
+                    fold.lines.len(),
+                    match (fold.lines.len(), is_open) {
+                        (1, true) => "line",
+                        (1, false) => "more line",
+                        (_, true) => "lines",
+                        (_, false) => "more lines",
+                    },
+                ));
+                rich.blank_line();
+                if !is_open {
+                    ix = fold.lines.end;
+                    continue;
+                }
+            }
+            if line.after_gap {
+                rich.blank_line();
+            }
+            match &line.html {
+                Some(html) => {
+                    rich.start_line(line.level);
+                    rich.out.push_str(html);
+                }
+                None => rich.rule(line.level),
+            }
+            ix += 1;
+        }
+        rich.finish()
+    }
+}
+
 /// Builds the HTML of a plain-text body for `TextView`, line by line:
 /// paragraphs, and reply quotes as a `<blockquote>` per level.
 ///
@@ -537,9 +684,14 @@ fn group_paragraphs(html: String) -> String {
 
 /// Format a plain-text email into clean semantic HTML for native GPUI `TextView`:
 /// preserves line breaks, renders `>` reply quotes as `<blockquote>`, and
-/// auto-links `http://` / `https://` URLs.
+/// auto-links web and email addresses.
 pub(crate) fn plain_text_to_rich_html(text: &str) -> String {
+    RichBody::from_plain(text).html()
+}
+
+fn plain_text_lines(text: &str) -> Vec<RichLine> {
     struct Line<'a> {
+        at: usize,
         after_gap: bool,
         level: usize,
         content: Cow<'a, str>,
@@ -547,18 +699,22 @@ pub(crate) fn plain_text_to_rich_html(text: &str) -> String {
 
     let mut lines: Vec<Line<'_>> = Vec::new();
     let mut after_gap = false;
-    for line in text.lines() {
+    let mut next = 0;
+    for line in text.split_inclusive('\n') {
+        let at = next;
+        next += line.len();
         if RichText::is_blank(line) {
             after_gap = true;
             continue;
         }
-        let (level, content) = RichText::split_quote(line.trim_end_matches('\r'));
+        let (level, content) = RichText::split_quote(line.trim_end_matches(['\r', '\n']));
         match lines.last_mut() {
             Some(last) if continues_address(&last.content, content) => {
                 let joined = format!("{}{}", last.content.trim_end(), content.trim_start());
                 last.content = joined.into();
             }
             _ => lines.push(Line {
+                at,
                 after_gap,
                 level,
                 content: content.into(),
@@ -567,27 +723,27 @@ pub(crate) fn plain_text_to_rich_html(text: &str) -> String {
         after_gap = false;
     }
 
-    let mut rich = RichText::default();
-    for line in lines {
-        if line.after_gap {
-            rich.blank_line();
-        }
-        rich.start_line(line.level);
-        linkify_and_escape(&line.content, &mut rich.out);
-    }
-    let html = rich.finish();
-    if html.is_empty() {
-        "<p><em>(Empty email body)</em></p>".to_string()
-    } else {
-        html
-    }
+    lines
+        .into_iter()
+        .map(|line| {
+            let mut html = String::new();
+            linkify_and_escape(&line.content, &mut html);
+            RichLine {
+                at: line.at,
+                after_gap: line.after_gap,
+                level: line.level,
+                rows: line.content.chars().count() / ROW_CHARS + 1,
+                html: Some(html),
+            }
+        })
+        .collect()
 }
 
-/// Format an `html2text::Converted` document into semantic HTML (`<p>`, `<br>`,
-/// `<blockquote>`, `<b>`, `<i>`, clickable `<a>`, rules) for native GPUI
-/// `TextView`, keeping link targets visible (`text [short-target]`) just like
-/// `notmuch-tauri`.
-fn converted_to_rich_html(converted: &Converted) -> String {
+/// The lines of an `html2text::Converted` document, with `<b>`, `<i>`,
+/// clickable `<a>` and rules, keeping link targets visible
+/// (`text [short-target]`) just like `notmuch-tauri`. Its text starts at
+/// `base` in the message's plain text.
+fn converted_lines(converted: &Converted, base: usize) -> Vec<RichLine> {
     // First split the piece stream into logical lines, preserving links inline.
     let mut lines: Vec<Vec<Piece<'_>>> = vec![Vec::new()];
     for piece in converted.pieces() {
@@ -608,17 +764,20 @@ fn converted_to_rich_html(converted: &Converted) -> String {
         }
     }
 
-    let mut rich = RichText::default();
+    let mut rich = Vec::new();
+    let mut after_gap = false;
     for mut line in lines {
         let is_blank = line.iter().all(|piece| match piece.href {
             None => RichText::is_blank(piece.text),
             Some(_) => piece.text.trim().is_empty(),
         });
         if is_blank {
-            rich.blank_line();
+            after_gap = true;
             continue;
         }
 
+        let at = base + line[0].start;
+        let after_gap = std::mem::take(&mut after_gap);
         let mut level = 0;
         if let Some(first) = line.first_mut().filter(|first| first.href.is_none()) {
             let (quotes, rest) = RichText::split_quote(first.text);
@@ -633,12 +792,19 @@ fn converted_to_rich_html(converted: &Converted) -> String {
                 ..
             }]
         ) {
-            rich.rule(level);
+            rich.push(RichLine {
+                at,
+                after_gap,
+                level,
+                rows: 1,
+                html: None,
+            });
             continue;
         }
-        rich.start_line(level);
 
-        let out = &mut rich.out;
+        let chars: usize = line.iter().map(|p| p.text.chars().count()).sum();
+        let mut html = String::new();
+        let out = &mut html;
         for piece in line {
             let runs = converted.runs(piece.start..piece.start + piece.text.len());
             let Some(href) = piece.href else {
@@ -661,8 +827,15 @@ fn converted_to_rich_html(converted: &Converted) -> String {
                 out.push_str("]</a>");
             }
         }
+        rich.push(RichLine {
+            at,
+            after_gap,
+            level,
+            rows: chars / ROW_CHARS + 1,
+            html: Some(html),
+        });
     }
-    rich.finish()
+    rich
 }
 
 /// Append `(text, bold, italic)` runs, each written by `push`.
@@ -878,7 +1051,7 @@ pub fn sample_email() -> ParsedEmail {
             raw: value.into(),
         })
         .collect(),
-        text_html: Some(plain_text_to_rich_html(sample_plain)),
+        rich_text: Some(RichBody::from_plain(sample_plain)),
         text_converted: false,
         plain_text: sample_plain.to_string(),
         html: Some(
@@ -1019,9 +1192,9 @@ mod tests {
         assert!(html.contains("data:image/png;base64,iVBORw0KGgo="));
         // HTML-only emails still provide a converted plain-text view for TextView.
         let text_html = parsed
-            .text_html
-            .as_deref()
-            .expect("expected HTML-to-text fallback");
+            .rich_text
+            .expect("expected HTML-to-text fallback")
+            .html();
         assert!(text_html.contains("Hi!"));
         assert!(!text_html.contains("<h1>"));
     }
@@ -1155,13 +1328,75 @@ mod tests {
             <div><b>From:</b> Bo &lt;b@x.bg&gt;</div><blockquote>q<hr>r</blockquote>";
         let rule = format!("<table><tr><td>{}</td></tr></table>", html2text::RULE);
         assert_eq!(
-            converted_to_rich_html(&html2text::convert(html)),
+            RichBody::new(converted_lines(&html2text::convert(html), 0)).html(),
             format!(
                 "<p>Hi</p><p><b>Ann &amp; co</b><br><a href=\"https://x.bg\"><i>x.bg</i></a></p>\
                  {rule}<p><b>From:</b> Bo &lt;<a href=\"mailto:b@x.bg\">b@x.bg</a>&gt;</p>\
                  <blockquote><p>q</p>{rule}<p>r</p></blockquote>"
             )
         );
+    }
+
+    #[test]
+    fn long_quotes_fold() {
+        let quote: String = (1..=30).map(|i| format!("> line {i}\n")).collect();
+        let text = format!("Hi\n{quote}\nmine\n> short\n");
+        let body = RichBody::from_plain(&text);
+        assert_eq!(body.folds(), 1);
+        assert!(!body.html().contains(FOLD_SCHEME));
+
+        let folded = body.folded_html(&HashSet::new());
+        assert!(
+            folded.contains(
+                "line 5</p><p><a href=\"bolide-quote:0\"><i>▸ Show 25 more lines</i></a></p>\
+                 </blockquote><p>mine</p><blockquote><p>short</p></blockquote>"
+            ),
+            "{folded}"
+        );
+        assert!(!folded.contains("line 6"));
+
+        let open = body.folded_html(&HashSet::from([0]));
+        assert!(
+            open.contains(
+                "line 5</p><p><a href=\"bolide-quote:0\"><i>▾ Hide 25 lines</i></a></p><p>line 6"
+            ),
+            "{open}"
+        );
+        assert!(open.contains("line 30</p></blockquote><p>mine</p>"));
+
+        let at = |s: &str| text.find(s).unwrap();
+        assert_eq!(body.fold_at(at("line 5\n")), None);
+        assert_eq!(body.fold_at(at("line 6\n")), Some(0));
+        assert_eq!(body.fold_at(at("line 30")), Some(0));
+        assert_eq!(body.fold_at(at("mine")), None);
+
+        // All quote, or short: nothing to fold.
+        assert_eq!(RichBody::from_plain(&quote).folds(), 0);
+        assert_eq!(RichBody::from_plain("Hi\n> a\n> b").folds(), 0);
+        // A few very long lines count as the rows they take.
+        let long = format!("Hi\n{}", format!("> {}\n", "word ".repeat(200)).repeat(4));
+        assert_eq!(RichBody::from_plain(&long).folds(), 1);
+        // One quote in several levels is one fold; in converted HTML too.
+        let levels: String = (0..30)
+            .map(|i| format!("{} x\n", ">".repeat(i % 3 + 1)))
+            .collect();
+        assert_eq!(RichBody::from_plain(&format!("Hi\n{levels}")).folds(), 1);
+        let html = format!(
+            "<p>Hi</p><blockquote>{}</blockquote>",
+            "<div>q</div>".repeat(30)
+        );
+        let conv = html2text::convert(&html);
+        let body = RichBody::new(converted_lines(&conv, 10));
+        assert_eq!(body.folds(), 1);
+        assert_eq!(body.fold_at(10 + conv.text.len() - 1), Some(0));
+    }
+
+    #[test]
+    fn a_mail_link_cannot_fold_quotes() {
+        let html = "<p><a href=\"bolide-quote:0\">x</a> bolide-quote:0</p>";
+        let body = RichBody::new(converted_lines(&html2text::convert(html), 0));
+        assert!(!body.html().contains("href"));
+        assert!(!plain_text_to_rich_html("<a href=\"bolide-quote:0\">").contains("<a "));
     }
 
     #[test]
@@ -1221,7 +1456,7 @@ mod tests {
             parsed.html.is_none(),
             "plain-text-only email must not expose an HTML part"
         );
-        let text_html = parsed.text_html.as_deref().expect("expected text part");
+        let text_html = parsed.rich_text.expect("expected text part").html();
         assert!(text_html.contains("<blockquote><p>Quoted line</p></blockquote>"));
         assert!(text_html.contains("<a href=\"https://gpui.rs\">https://gpui.rs</a>"));
     }
@@ -1249,7 +1484,7 @@ mod tests {
 
         let parsed = parse_rfc822(raw.as_bytes(), "alt.eml".into()).unwrap();
         let html = parsed.html.as_deref().expect("expected HTML part");
-        let text_html = parsed.text_html.as_deref().expect("expected text part");
+        let text_html = parsed.rich_text.expect("expected text part").html();
         assert!(html.contains("<h1>HTML version here</h1>"));
         assert!(!parsed.text_converted);
         assert!(text_html.contains("Plain version here"));
@@ -1274,9 +1509,9 @@ mod tests {
         let parsed = parse_rfc822(raw.as_bytes(), "alert.eml".into()).unwrap();
         assert!(parsed.html.is_some());
         let text_html = parsed
-            .text_html
-            .as_deref()
-            .expect("expected converted plain-text fallback");
+            .rich_text
+            .expect("expected converted plain-text fallback")
+            .html();
         assert!(parsed.text_converted);
         assert!(!text_html.contains("secret preheader"));
         assert!(text_html.contains(

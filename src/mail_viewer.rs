@@ -70,9 +70,9 @@ impl MailViewer {
         cx: &mut Context<Self>,
     ) -> Self {
         let text_state = email
-            .text_html
-            .as_deref()
-            .map(|text_html| cx.new(|cx| TextViewState::html(text_html, cx)));
+            .rich_text
+            .as_ref()
+            .map(|text| cx.new(|cx| TextViewState::html(&text.html(), cx)));
         let blitz = email.html.clone().map(|blitz_html| {
             cx.new(|cx| {
                 BlitzMailView::new(

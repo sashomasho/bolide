@@ -5,6 +5,7 @@ use crate::icons::lucide_icon;
 use crate::mail::attachments::{
     self, AttachmentMeta, AttachmentOp, attachment_icon, attachment_kind, format_size,
 };
+use crate::mail::message::FOLD_SCHEME;
 use crate::text_style::message_text_style;
 use gpui_kit::component::{
     ActiveTheme,
@@ -337,7 +338,7 @@ impl ThreadView {
                     .into_any_element();
             }
         }
-        Self::render_textview_body(text_state, border)
+        Self::render_textview_body(msg_ix, text_state, border, view)
     }
 
     pub(super) fn render_empty_body(border: Hsla, muted_fg: Hsla) -> AnyElement {
@@ -405,7 +406,13 @@ impl ThreadView {
             .into_any_element()
     }
 
-    fn render_textview_body(state: &Entity<TextViewState>, border: Hsla) -> AnyElement {
+    fn render_textview_body(
+        msg_ix: usize,
+        state: &Entity<TextViewState>,
+        border: Hsla,
+        view: &Entity<Self>,
+    ) -> AnyElement {
+        let view = view.clone();
         div()
             .w_full()
             .p_4()
@@ -416,15 +423,27 @@ impl ThreadView {
                     .style(message_text_style())
                     .scrollable(false)
                     .selectable(true)
-                    .on_link_click(|url, _event, _window, cx| {
-                        if url.starts_with("http://")
+                    .on_link_click(move |url, _event, _window, cx| {
+                        if let Some(quote) = url.strip_prefix(FOLD_SCHEME) {
+                            if let Ok(quote) = quote.parse() {
+                                view.update(cx, |this, cx| this.toggle_quote(msg_ix, quote, cx));
+                            }
+                        } else if url.starts_with("http://")
                             || url.starts_with("https://")
                             || url.starts_with("mailto:")
                         {
                             cx.open_url(url);
                         }
                     })
-                    .link_tooltip(|url, window, cx| Tooltip::new(url.clone()).build(window, cx)),
+                    .link_tooltip(|url, window, cx| {
+                        let tip = if url.starts_with(FOLD_SCHEME) {
+                            Tooltip::new("Show / hide this part of the quote")
+                                .action(&keymap::ThreadToggleQuotes, None)
+                        } else {
+                            Tooltip::new(url.clone())
+                        };
+                        tip.build(window, cx)
+                    }),
             )
             .into_any_element()
     }

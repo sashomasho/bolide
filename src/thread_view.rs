@@ -16,7 +16,7 @@ use crate::mail::compose::ComposeStart;
 use crate::mail::crypto::{InlinePgp, Signatures};
 use crate::mail::filters::FilteredPart;
 use crate::mail::find::{MatchCache, Matches};
-use crate::mail::message::HeaderField;
+use crate::mail::message::{HeaderField, RichBody};
 use crate::mail::notmuch_db::{
     DbRevision, TagUpdate, ThreadDetail, ThreadMessageMeta, from_sender_query,
 };
@@ -146,6 +146,10 @@ struct LoadedMessage {
     /// Persistent `TextViewState` entity built strictly from the email's genuine
     /// `text/plain` part (or `html2text` conversion for HTML-only emails).
     text_state: Option<Entity<TextViewState>>,
+    /// What `text_state` shows, to fold its long quotes and open them.
+    rich_text: Option<RichBody>,
+    /// The long quotes not folded, by number.
+    open_quotes: HashSet<usize>,
     /// `text_state` was converted from the HTML: there is no text part.
     text_converted: bool,
     /// Plain-text body string used for smart-case in-thread find and
@@ -191,6 +195,11 @@ impl LoadedMessage {
     /// Matches of the find `query` in the plain-text body.
     fn find_in_text(&self, query: &str) -> Matches {
         self.text_matches.matches(&self.plain_text, query)
+    }
+
+    /// Whether the text, with quotes that can be folded, is what shows.
+    fn has_folds(&self) -> bool {
+        !self.uses_blitz() && self.rich_text.as_ref().is_some_and(|t| t.folds() > 0)
     }
 
     fn uses_blitz(&self) -> bool {
@@ -580,6 +589,47 @@ impl ThreadView {
         }
     }
 
+    /// Fold or unfold long quote number `quote` of a plain-text message.
+    fn toggle_quote(&mut self, index: usize, quote: usize, cx: &mut Context<Self>) {
+        if let Some(Some(Ok(loaded))) = self.messages.get_mut(index).map(|s| s.loaded.as_mut()) {
+            if !loaded.open_quotes.remove(&quote) {
+                loaded.open_quotes.insert(quote);
+            }
+            self.show_quotes(index, cx);
+        }
+    }
+
+    /// Unfold all long quotes of a plain-text message, or fold them if none
+    /// is folded.
+    fn toggle_quotes(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(Some(Ok(loaded))) = self.messages.get_mut(index).map(|s| s.loaded.as_mut()) else {
+            return;
+        };
+        if !loaded.has_folds() {
+            return;
+        }
+        let folds = loaded.rich_text.as_ref().map_or(0, RichBody::folds);
+        if loaded.open_quotes.len() == folds {
+            loaded.open_quotes.clear();
+        } else {
+            loaded.open_quotes = (0..folds).collect();
+        }
+        self.show_quotes(index, cx);
+    }
+
+    /// Show a message's text again after its `open_quotes` changed.
+    fn show_quotes(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(Some(Ok(loaded))) = self.messages.get(index).map(|s| s.loaded.as_ref()) else {
+            return;
+        };
+        if let (Some(rich), Some(state)) = (&loaded.rich_text, &loaded.text_state) {
+            let html = rich.folded_html(&loaded.open_quotes);
+            state.update(cx, |state, cx| state.set_text(&html, cx));
+        }
+        self.list_state.remeasure_items(index..index + 1);
+        cx.notify();
+    }
+
     /// Notes a card element focused inside this view (one clicked in a body or
     /// selected text in) and checks it again once the next frame is drawn.
     fn watch_inner_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -957,6 +1007,10 @@ impl Render for ThreadView {
             .on_action(cx.listener(|this, _: &keymap::ThreadToggleHtml, _, cx| {
                 let ix = this.focused_index;
                 this.toggle_message_renderer(ix, cx);
+            }))
+            .on_action(cx.listener(|this, _: &keymap::ThreadToggleQuotes, _, cx| {
+                let ix = this.focused_index;
+                this.toggle_quotes(ix, cx);
             }))
             .on_action(cx.listener(|this, _: &keymap::ThreadToggleHeaders, _, cx| {
                 let ix = this.focused_index;

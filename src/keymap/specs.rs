@@ -279,6 +279,13 @@ pub(super) fn configurable_specs() -> Vec<BindSpec> {
         ),
         spec!(
             "thread",
+            "toggle-quotes",
+            THREAD,
+            &["z"],
+            ThreadToggleQuotes
+        ),
+        spec!(
+            "thread",
             "toggle-headers",
             THREAD,
             &["."],

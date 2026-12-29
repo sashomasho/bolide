@@ -23,6 +23,7 @@ impl ThreadView {
     }
 
     pub(super) fn clear_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.unfold_current_match(cx);
         self.find_open = false;
         self.find_debounce_task = None;
         self.find_generation = self.find_generation.wrapping_add(1);
@@ -45,6 +46,30 @@ impl ThreadView {
         }
         window.focus(&self.focus_handle, cx);
         cx.notify();
+    }
+
+    /// Before the find ends: matches show in the whole text, so open the
+    /// quote the current one is in, or it would vanish.
+    fn unfold_current_match(&mut self, cx: &mut Context<Self>) {
+        let Some(&(msg_ix, local_ix)) = self.find_matches.get(self.find_cursor) else {
+            return;
+        };
+        let Some(Some(Ok(loaded))) = self.messages.get_mut(msg_ix).map(|s| s.loaded.as_mut())
+        else {
+            return;
+        };
+        if loaded.uses_blitz() {
+            return;
+        }
+        let fold = loaded
+            .find_in_text(&self.find_query)
+            .get(local_ix)
+            .and_then(|range| loaded.rich_text.as_ref()?.fold_at(range.start));
+        if let Some(fold) = fold
+            && loaded.open_quotes.insert(fold)
+        {
+            self.show_quotes(msg_ix, cx);
+        }
     }
 
     pub(super) fn schedule_find_query(
@@ -77,6 +102,9 @@ impl ThreadView {
     ) {
         if self.find_query == query {
             return;
+        }
+        if query.is_empty() {
+            self.unfold_current_match(cx);
         }
         self.find_query = query;
         self.find_cursor = 0;
@@ -126,7 +154,7 @@ impl ThreadView {
                         .filter_map(|(ix, path)| {
                             let email = load_email(&path).ok()?;
                             let use_blitz = email.html.is_some()
-                                && !(email.text_html.is_some() && default_use_text);
+                                && !(email.rich_text.is_some() && default_use_text);
                             let count = if use_blitz {
                                 let html = email.html.as_deref().unwrap_or("");
                                 highlight_html_matches(html, &query, None).1

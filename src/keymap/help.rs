@@ -154,6 +154,10 @@ pub const HELP_SECTIONS: &[HelpSection] = &[
                 description: "Toggle HTML / plain text",
             },
             HelpEntry {
+                keys: "z",
+                description: "Show / hide long quotes in plain text",
+            },
+            HelpEntry {
                 keys: ".",
                 description: "Show / hide all header fields of focused message",
             },

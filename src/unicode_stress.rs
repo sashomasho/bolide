@@ -111,6 +111,9 @@ fn text_functions_survive_unicode() {
         let _ = crate::mail::html2text::short_target(s);
         let _ = crate::mail::html2text::shows_target(s, s);
         let _ = crate::mail::message::plain_text_to_rich_html(s);
+        let quoted = format!("Hi\n{}", format!("> {s}\n").repeat(30));
+        let _ = crate::mail::message::RichBody::from_plain(&quoted)
+            .folded_html(&std::collections::HashSet::new());
         let _ = crate::mail::tag_complete::bare_address(s);
         let _ = crate::mail::tag_complete::toggle_remove_tag_token(s, "ä");
         let _ = crate::mail::tag_complete::complete_query_tags(s, &tags);
