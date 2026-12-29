@@ -5,6 +5,7 @@ use crate::icons::lucide_icon;
 use crate::mail::attachments::{
     self, AttachmentMeta, AttachmentOp, attachment_icon, attachment_kind, format_size,
 };
+use crate::text_style::message_text_style;
 use gpui_kit::component::{
     ActiveTheme,
     text::{TextView, TextViewState},
@@ -412,6 +413,7 @@ impl ThreadView {
             .border_color(border)
             .child(
                 TextView::new(state)
+                    .style(message_text_style())
                     .scrollable(false)
                     .selectable(true)
                     .on_link_click(|url, _event, _window, cx| {

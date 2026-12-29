@@ -24,6 +24,8 @@ All notable changes to Bolide are listed here. Versions follow
   (`a@b.c<mailto:a@b.c>`) shows once, unless the two differ
 - plain-text messages with very long quotes scroll smoothly
 - find in thread scrolls to the match in long plain-text messages; it could end up far off screen
+- HTML-only mail shown as text keeps bold and italic, the sender's blank lines and full-width
+  dividers; paragraphs without margins, as in Outlook signatures, stay together
 
 ## [0.1.0] - 2026-12-21
 

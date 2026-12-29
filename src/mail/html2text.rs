@@ -5,11 +5,14 @@
 //! One pass over html5ever's tokens, no tree: whitespace collapses as in a
 //! browser, blocks start new lines (paragraphs and headings a blank one),
 //! list items get bullets or numbers, table cells are spaced on one line,
-//! blockquotes are prefixed with `> `. Hidden elements (`display:none`,
+//! blockquotes are prefixed with `> `. Bold and italic text is kept as ranges.
+//! Blocks holding only `&nbsp;` are blank lines, and paragraphs without
+//! margins stay together, both as Outlook writes them. Hidden elements (`display:none`,
 //! newsletter preheaders), styles, scripts and invisible padding characters
 //! are dropped.
 
 use std::cell::RefCell;
+use std::ops::Range;
 
 use html5ever::tendril::StrTendril;
 use html5ever::tokenizer::states::RawKind;
@@ -23,18 +26,27 @@ pub struct Link {
     pub href: String,
 }
 
+/// The line an `<hr>` becomes.
+pub const RULE: &str = "────────────────────";
+
 #[derive(Debug, Default)]
 pub struct Converted {
     pub text: String,
     /// In order, never overlapping.
     pub links: Vec<Link>,
+    /// Parts of the text in bold, in order, never overlapping.
+    pub bold: Vec<Range<usize>>,
+    /// The same for italic.
+    pub italic: Vec<Range<usize>>,
 }
 
-/// A run of [`Converted`] text, or a link with its text.
+/// A run of [`Converted`] text, with its target if it is a link.
 #[derive(Debug, PartialEq)]
-pub enum Piece<'a> {
-    Text(&'a str),
-    Link { text: &'a str, href: &'a str },
+pub struct Piece<'a> {
+    /// Where `text` starts in [`Converted::text`].
+    pub start: usize,
+    pub text: &'a str,
+    pub href: Option<&'a str>,
 }
 
 impl Converted {
@@ -55,19 +67,52 @@ impl Converted {
                 continue;
             }
             if !between.is_empty() {
-                out.push(Piece::Text(between));
+                out.push(Piece {
+                    start: at,
+                    text: between,
+                    href: None,
+                });
             }
-            out.push(Piece::Link {
+            out.push(Piece {
+                start: l.start,
                 text,
-                href: &l.href,
+                href: Some(&l.href),
             });
             prev = Some(l);
             at = l.end;
         }
         if at < self.text.len() {
-            out.push(Piece::Text(&self.text[at..]));
+            out.push(Piece {
+                start: at,
+                text: &self.text[at..],
+                href: None,
+            });
         }
         out
+    }
+
+    /// `text[range]` cut where bold or italic changes: `(run, bold, italic)`.
+    pub fn runs(&self, range: Range<usize>) -> impl Iterator<Item = (&str, bool, bool)> {
+        // The mark `at` is in, and where that next changes.
+        fn at(marks: &[Range<usize>], at: usize) -> (bool, usize) {
+            match marks.get(marks.partition_point(|m| m.end <= at)) {
+                Some(m) if m.start <= at => (true, m.end),
+                Some(m) => (false, m.start),
+                None => (false, usize::MAX),
+            }
+        }
+        let mut start = range.start;
+        std::iter::from_fn(move || {
+            if start >= range.end {
+                return None;
+            }
+            let (bold, bold_end) = at(&self.bold, start);
+            let (italic, italic_end) = at(&self.italic, start);
+            let end = range.end.min(bold_end).min(italic_end);
+            let run = &self.text[start..end];
+            start = end;
+            Some((run, bold, italic))
+        })
     }
 
     /// Plain text with each link's target after its text: `text [url]`
@@ -76,15 +121,11 @@ impl Converted {
     pub fn with_urls(&self) -> String {
         let mut out = String::with_capacity(self.text.len() + self.links.len() * 48);
         for p in self.pieces() {
-            match p {
-                Piece::Text(t) => out.push_str(t),
-                Piece::Link { text, href } if shows_target(text, href) => out.push_str(text),
-                Piece::Link { text, href } => {
-                    out.push_str(text);
-                    out.push_str(" [");
-                    out.push_str(href.strip_prefix("mailto:").unwrap_or(href));
-                    out.push(']');
-                }
+            out.push_str(p.text);
+            if let Some(href) = p.href.filter(|href| !shows_target(p.text, href)) {
+                out.push_str(" [");
+                out.push_str(href.strip_prefix("mailto:").unwrap_or(href));
+                out.push(']');
             }
         }
         out
@@ -168,6 +209,11 @@ pub fn convert(html: &str) -> Converted {
     let tokens = std::mem::take(&mut *tok.sink.0.borrow_mut());
 
     let mut w = Writer::default();
+    // Outlook on the web: `<style>P {margin-top:0;margin-bottom:0;}</style>`.
+    let tight_paragraphs = tokens.iter().any(|token| match token {
+        Token::CharacterTokens(s) => tightens_paragraphs(s),
+        _ => false,
+    });
     for token in tokens {
         match token {
             Token::CharacterTokens(s) => w.text(&s),
@@ -194,12 +240,28 @@ pub fn convert(html: &str) -> Converted {
                         // counts on void elements), so it is pushed as well.
                         let hide = hidden || SKIPPED.contains(&name);
                         let started = !hide && !w.hidden();
+                        let style = attr("style").unwrap_or_default();
+                        let (bold, italic) = emphasis(name, &style, w.open.last());
+                        let (above, below) = if name == "p" {
+                            let class = attr("class").unwrap_or_default();
+                            // Word's stylesheet leaves these without margins.
+                            let tight = tight_paragraphs
+                                || class.split_whitespace().any(|c| c.ends_with("MsoNormal"));
+                            paragraph_margins(&style, !tight)
+                        } else {
+                            (true, true)
+                        };
                         w.open.push(Open {
                             name: name.to_string(),
                             hidden: hide,
                             started,
+                            bold,
+                            italic,
+                            gap_below: below,
                         });
-                        if started {
+                        if started && name == "p" {
+                            w.block(if above { 2 } else { 1 });
+                        } else if started {
                             w.start(name, &attr);
                         }
                     }
@@ -210,7 +272,9 @@ pub fn convert(html: &str) -> Converted {
                         // not carry on after it.
                         if let Some(i) = w.open.iter().rposition(|o| o.name == name) {
                             for o in w.open.split_off(i).into_iter().rev() {
-                                if o.started {
+                                if o.started && o.name == "p" {
+                                    w.block(if o.gap_below { 2 } else { 1 });
+                                } else if o.started {
                                     w.end(&o.name);
                                 }
                             }
@@ -242,6 +306,83 @@ fn hides(style: &str) -> bool {
             && s.contains("overflow:hidden"))
 }
 
+/// The declarations of a `style` attribute, lowercase, in order.
+fn declarations(style: &str) -> impl Iterator<Item = (String, String)> {
+    style.split(';').filter_map(|d| {
+        let (name, value) = d.split_once(':')?;
+        let value = value.trim().to_ascii_lowercase();
+        let value = value.strip_suffix("!important").unwrap_or(&value).trim();
+        Some((name.trim().to_ascii_lowercase(), value.to_string()))
+    })
+}
+
+/// Whether the text of an element is bold and italic: its own style, else
+/// what the element means, else as around it. Google Docs wraps a whole
+/// document in `<b style="font-weight:normal">`.
+fn emphasis(name: &str, style: &str, parent: Option<&Open>) -> (bool, bool) {
+    let mut bold = parent.is_some_and(|p| p.bold)
+        || matches!(
+            name,
+            "b" | "strong" | "th" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
+        );
+    let mut italic = parent.is_some_and(|p| p.italic) || matches!(name, "i" | "em");
+    for (name, value) in declarations(style) {
+        match (name.as_str(), value.as_str()) {
+            ("font-weight", "bold" | "bolder") => bold = true,
+            ("font-weight", "normal" | "lighter") => bold = false,
+            ("font-weight", weight) => {
+                if let Ok(weight) = weight.parse::<f32>() {
+                    bold = weight >= 600.;
+                }
+            }
+            ("font-style", "italic" | "oblique") => italic = true,
+            ("font-style", "normal") => italic = false,
+            _ => {}
+        }
+    }
+    (bold, italic)
+}
+
+/// Whether a paragraph has a gap above and below it: `default`, unless its
+/// style sets the margins.
+fn paragraph_margins(style: &str, default: bool) -> (bool, bool) {
+    // Word writes no margin as `0.0001pt` too.
+    let gap = |value: &str| {
+        let number = value.trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '%');
+        number.parse::<f32>().map_or(default, |n| n > 0.01)
+    };
+    let (mut above, mut below) = (default, default);
+    for (name, value) in declarations(style) {
+        match name.as_str() {
+            "margin" => {
+                let sides: Vec<&str> = value.split_whitespace().collect();
+                if let Some(top) = sides.first() {
+                    above = gap(top);
+                    below = gap(sides.get(2).unwrap_or(top));
+                }
+            }
+            "margin-top" => above = gap(&value),
+            "margin-bottom" => below = gap(&value),
+            _ => {}
+        }
+    }
+    (above, below)
+}
+
+/// A stylesheet that takes the margins off every `<p>`.
+fn tightens_paragraphs(css: &str) -> bool {
+    const RULE: &str = "p{margin-top:0;margin-bottom:0";
+    if !css.contains("margin-bottom") {
+        return false;
+    }
+    let css: String = css.chars().filter(|c| !c.is_whitespace()).collect();
+    let css = css.to_ascii_lowercase();
+    css.match_indices(RULE).any(|(at, _)| {
+        // not `.p{`, `#p{` or `.top{`
+        !css[..at].ends_with(|c: char| c.is_alphanumeric() || matches!(c, '.' | '#' | '-' | '_'))
+    })
+}
+
 fn link_target(href: &str) -> Option<String> {
     let h = href.trim();
     let lower = h.get(..8).unwrap_or(h).to_ascii_lowercase();
@@ -261,6 +402,10 @@ struct Open {
     hidden: bool,
     /// `start` ran for it, so `end` must too.
     started: bool,
+    bold: bool,
+    italic: bool,
+    /// For a `<p>`: a blank line follows it.
+    gap_below: bool,
 }
 
 #[derive(Default)]
@@ -271,6 +416,11 @@ struct Writer {
     open: Vec<Open>,
     /// Line breaks owed before the next text (1: new line, 2: blank line).
     pending_nl: usize,
+    /// The line being written has only `&nbsp;` so far: a blank line, if the
+    /// block ends there.
+    blank: bool,
+    bold: Vec<Range<usize>>,
+    italic: Vec<Range<usize>>,
     /// Collapsed whitespace owed before the next text on this line.
     pending_space: bool,
     /// List item marker owed at the start of the next text.
@@ -294,6 +444,11 @@ impl Writer {
     }
 
     fn block(&mut self, lines: usize) {
+        let lines = if std::mem::take(&mut self.blank) {
+            2
+        } else {
+            lines
+        };
         self.pending_nl = self.pending_nl.max(lines);
         self.pending_space = false;
     }
@@ -337,8 +492,23 @@ impl Writer {
     }
 
     fn push_char(&mut self, c: char) {
+        self.blank = false;
         self.flush();
+        let start = self.out.len();
         self.out.push(c);
+        if let Some(o) = self.open.last() {
+            for (on, marks) in [(o.bold, &mut self.bold), (o.italic, &mut self.italic)] {
+                if !on {
+                    continue;
+                }
+                match marks.last_mut() {
+                    Some(m) if matches!(&self.out[m.end..start], "" | " ") => {
+                        m.end = self.out.len();
+                    }
+                    _ => marks.push(start..self.out.len()),
+                }
+            }
+        }
         if self.link.is_some() {
             self.link_has_text = true;
         }
@@ -360,7 +530,11 @@ impl Writer {
                     self.push_char(c);
                 }
             } else if c.is_whitespace() {
-                // \u{a0} too: padding, not layout, in mail
+                // \u{a0} too: padding, not layout, in mail, except alone
+                // in a block
+                if c == '\u{a0}' && self.pending_nl > 0 {
+                    self.blank = true;
+                }
                 self.pending_space = !(self.out.is_empty() || self.out.ends_with('\n'));
             } else {
                 self.push_char(c);
@@ -394,9 +568,7 @@ impl Writer {
                     self.pending_space = false;
                 }
             }
-            "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "table" | "dl" | "figure" => {
-                self.block(2)
-            }
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "table" | "dl" | "figure" => self.block(2),
             "pre" => {
                 self.block(2);
                 self.pre += 1;
@@ -429,7 +601,7 @@ impl Writer {
             "hr" => {
                 self.block(1);
                 self.flush();
-                self.out.push_str("────────────────────");
+                self.out.push_str(RULE);
                 self.block(1);
             }
             "td" | "th" => self.pending_space = !(self.out.is_empty() || self.out.ends_with('\n')),
@@ -457,9 +629,7 @@ impl Writer {
 
     fn end(&mut self, name: &str) {
         match name {
-            "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "table" | "dl" | "figure" => {
-                self.block(2)
-            }
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "table" | "dl" | "figure" => self.block(2),
             "pre" => {
                 self.pre = self.pre.saturating_sub(1);
                 self.block(2);
@@ -501,6 +671,8 @@ impl Writer {
         Converted {
             text: self.out,
             links: self.links,
+            bold: self.bold,
+            italic: self.italic,
         }
     }
 }
@@ -598,6 +770,77 @@ mod tests {
             "said:\n\n> one\n>\n> two\n\nme"
         );
         assert_eq!(text("<pre>a  b\n\n  c</pre>after"), "a  b\n\n  c\n\nafter");
+    }
+
+    #[test]
+    fn nbsp_blocks_are_blank_lines() {
+        assert_eq!(
+            text("<div>Hi,&nbsp;</div><div>&nbsp;</div><div>body<br></div><div>\n&nbsp;</div>bye"),
+            "Hi,\n\nbody\n\nbye"
+        );
+        assert_eq!(
+            text("<div>a</div><div>&nbsp;b</div><div>&nbsp;</div>"),
+            "a\nb"
+        );
+        assert_eq!(
+            text("<table><tr><td>a</td></tr><tr><td>&nbsp;</td><td>b</td></tr></table>"),
+            "a\nb"
+        );
+    }
+
+    #[test]
+    fn paragraphs_without_margins_stay_together() {
+        let p = |attrs: &str| text(&format!("<p {attrs}>a</p><p {attrs}>b</p>"));
+        assert_eq!(p(""), "a\n\nb");
+        assert_eq!(p("style=\"margin: 0cm;\""), "a\nb");
+        assert_eq!(p("style=\"MARGIN:0in 0in 0.0001pt\""), "a\nb");
+        assert_eq!(
+            p("style=\"margin-top:0;margin-bottom:0 !important\""),
+            "a\nb"
+        );
+        assert_eq!(p("class=\"x_MsoNormal\""), "a\nb");
+        assert_eq!(p("style=\"margin:0 0 12px\""), "a\n\nb");
+        assert_eq!(
+            p("class=\"MsoNormal\" style=\"margin-bottom:12pt\""),
+            "a\n\nb"
+        );
+        assert_eq!(p("style=\"margin-left:0\""), "a\n\nb");
+        let css = "<style> P {margin-top:0;margin-bottom:0;} </style><p>a</p><p>b</p>";
+        assert_eq!(text(css), "a\nb");
+        assert_eq!(text(&css.replace("P {", ".p {")), "a\n\nb");
+    }
+
+    #[test]
+    fn keeps_bold_and_italic() {
+        let runs = |html: &str| {
+            let c = convert(html);
+            c.runs(0..c.text.len())
+                .map(|(t, bold, italic)| {
+                    let mark = match (bold, italic) {
+                        (true, true) => "*/",
+                        (true, false) => "*",
+                        (false, true) => "/",
+                        (false, false) => "",
+                    };
+                    format!("{mark}{t}")
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(runs("<b>От:</b> Ann<br>x"), ["*От:", " Ann\nx"]);
+        assert_eq!(
+            runs("a <strong>b <em>c</em></strong> <i>d</i>"),
+            ["a ", "*b ", "*/c", "/ d"]
+        );
+        assert_eq!(runs("<h2>T</h2><p>x</p>"), ["*T", "\n\nx"]);
+        assert_eq!(
+            runs("<b style=\"font-weight:normal\">a <span style=\"font-weight: 700\">b</span></b>"),
+            ["a ", "*b"]
+        );
+        // Quote prefixes and line breaks are not part of it.
+        assert_eq!(
+            runs("<blockquote><b>a<br>b</b></blockquote>"),
+            ["> ", "*a", "\n> ", "*b"]
+        );
     }
 
     #[test]

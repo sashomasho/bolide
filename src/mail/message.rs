@@ -428,8 +428,10 @@ fn escape_html(input: &str) -> String {
 #[derive(Default)]
 struct RichText {
     out: String,
-    /// The open paragraph's quote level (0: not quoted).
-    level: Option<usize>,
+    /// How many `<blockquote>`s are open.
+    level: usize,
+    /// Whether a `<p>` is open.
+    paragraph: bool,
     gap: bool,
 }
 
@@ -457,7 +459,7 @@ impl RichText {
 
     /// Start a line; its content then goes to `out`.
     fn start_line(&mut self, level: usize) {
-        if self.level == Some(level) {
+        if self.paragraph && self.level == level {
             self.out
                 .push_str(if self.gap { PARAGRAPH_BREAK } else { "<br>" });
         } else {
@@ -465,24 +467,34 @@ impl RichText {
             // The lines go in a `<p>` in quotes too: straight in the
             // `<blockquote>`, each line and each `<br>` becomes a block.
             self.out.push_str("<p>");
-            self.level = Some(level);
+            self.paragraph = true;
         }
+        self.gap = false;
+    }
+
+    /// A line across the text. `TextView` draws nothing for an `<hr>`, so it
+    /// is a table, which nothing else here is, and the view styles it as a line.
+    fn rule(&mut self, level: usize) {
+        self.go_to_level(level);
+        self.out.push_str("<table><tr><td>");
+        self.out.push_str(html2text::RULE);
+        self.out.push_str("</td></tr></table>");
         self.gap = false;
     }
 
     /// End the open paragraph, then open or close quotes up to `level`,
     /// leaving the ones around both open.
     fn go_to_level(&mut self, level: usize) {
-        let open = self.level.take().map_or(0, |open| {
+        if std::mem::take(&mut self.paragraph) {
             self.out.push_str("</p>");
-            open
-        });
-        for _ in level..open {
+        }
+        for _ in level..self.level {
             self.out.push_str("</blockquote>");
         }
-        for _ in open..level {
+        for _ in self.level..level {
             self.out.push_str("<blockquote>");
         }
+        self.level = level;
     }
 
     fn finish(mut self) -> String {
@@ -569,43 +581,35 @@ pub(crate) fn plain_text_to_rich_html(text: &str) -> String {
 }
 
 /// Format an `html2text::Converted` document into semantic HTML (`<p>`, `<br>`,
-/// `<blockquote>`, clickable `<a>`) for native GPUI `TextView`, keeping link
-/// targets visible (`text [short-target]`) just like `notmuch-tauri`.
+/// `<blockquote>`, `<b>`, `<i>`, clickable `<a>`, rules) for native GPUI
+/// `TextView`, keeping link targets visible (`text [short-target]`) just like
+/// `notmuch-tauri`.
 fn converted_to_rich_html(converted: &Converted) -> String {
     // First split the piece stream into logical lines, preserving links inline.
-    enum Segment<'a> {
-        Text(&'a str),
-        Link { text: &'a str, href: &'a str },
-    }
-
-    let mut lines: Vec<Vec<Segment<'_>>> = vec![Vec::new()];
+    let mut lines: Vec<Vec<Piece<'_>>> = vec![Vec::new()];
     for piece in converted.pieces() {
-        match piece {
-            Piece::Text(t) => {
-                let mut parts = t.split('\n');
-                if let Some(first) = parts.next()
-                    && !first.is_empty()
-                {
-                    lines.last_mut().unwrap().push(Segment::Text(first));
-                }
-                for rest in parts {
-                    lines.push(Vec::new());
-                    if !rest.is_empty() {
-                        lines.last_mut().unwrap().push(Segment::Text(rest));
-                    }
-                }
+        if piece.href.is_some() {
+            lines.last_mut().unwrap().push(piece);
+            continue;
+        }
+        let mut start = piece.start;
+        for (ix, text) in piece.text.split('\n').enumerate() {
+            if ix > 0 {
+                lines.push(Vec::new());
             }
-            Piece::Link { text, href } => {
-                lines.last_mut().unwrap().push(Segment::Link { text, href });
+            if !text.is_empty() {
+                let href = None;
+                lines.last_mut().unwrap().push(Piece { start, text, href });
             }
+            start += text.len() + 1;
         }
     }
 
     let mut rich = RichText::default();
     for mut line in lines {
-        let is_blank = line.iter().all(|seg| match seg {
-            Segment::Text(t) => RichText::is_blank(t),
-            Segment::Link { text, .. } => text.trim().is_empty(),
+        let is_blank = line.iter().all(|piece| match piece.href {
+            None => RichText::is_blank(piece.text),
+            Some(_) => piece.text.trim().is_empty(),
         });
         if is_blank {
             rich.blank_line();
@@ -613,34 +617,67 @@ fn converted_to_rich_html(converted: &Converted) -> String {
         }
 
         let mut level = 0;
-        if let Some(Segment::Text(first)) = line.first_mut() {
-            (level, *first) = RichText::split_quote(first);
+        if let Some(first) = line.first_mut().filter(|first| first.href.is_none()) {
+            let (quotes, rest) = RichText::split_quote(first.text);
+            level = quotes;
+            first.start += first.text.len() - rest.len();
+            first.text = rest;
+        }
+        if matches!(
+            line[..],
+            [Piece {
+                text: html2text::RULE,
+                ..
+            }]
+        ) {
+            rich.rule(level);
+            continue;
         }
         rich.start_line(level);
 
         let out = &mut rich.out;
-        for seg in line {
-            match seg {
-                Segment::Text(t) => linkify_and_escape(t, out),
-                Segment::Link { text, href } if html2text::shows_target(text, href) => {
-                    out.push_str("<a href=\"");
-                    out.push_str(&escape_html(href));
-                    out.push_str("\">");
-                    out.push_str(&escape_html(text));
-                    out.push_str("</a>");
-                }
-                Segment::Link { text, href } => {
-                    out.push_str(&escape_html(text));
-                    out.push_str(" <a href=\"");
-                    out.push_str(&escape_html(href));
-                    out.push_str("\">[");
-                    out.push_str(&escape_html(&html2text::short_target(href)));
-                    out.push_str("]</a>");
-                }
+        for piece in line {
+            let runs = converted.runs(piece.start..piece.start + piece.text.len());
+            let Some(href) = piece.href else {
+                push_runs(runs, linkify_and_escape, out);
+                continue;
+            };
+            let escape = |text: &str, out: &mut String| out.push_str(&escape_html(text));
+            if html2text::shows_target(piece.text, href) {
+                out.push_str("<a href=\"");
+                out.push_str(&escape_html(href));
+                out.push_str("\">");
+                push_runs(runs, escape, out);
+                out.push_str("</a>");
+            } else {
+                push_runs(runs, escape, out);
+                out.push_str(" <a href=\"");
+                out.push_str(&escape_html(href));
+                out.push_str("\">[");
+                out.push_str(&escape_html(&html2text::short_target(href)));
+                out.push_str("]</a>");
             }
         }
     }
     rich.finish()
+}
+
+/// Append `(text, bold, italic)` runs, each written by `push`.
+fn push_runs<'a>(
+    runs: impl Iterator<Item = (&'a str, bool, bool)>,
+    push: impl Fn(&str, &mut String),
+    out: &mut String,
+) {
+    for (text, bold, italic) in runs {
+        let tags = [(bold, "<b>", "</b>"), (italic, "<i>", "</i>")];
+        for (_, open, _) in tags.iter().filter(|(on, ..)| *on) {
+            out.push_str(open);
+        }
+        push(text, out);
+        for (_, _, close) in tags.iter().rev().filter(|(on, ..)| *on) {
+            out.push_str(close);
+        }
+    }
 }
 
 /// Append `line`, escaped, with its web and email addresses as links.
@@ -1105,6 +1142,22 @@ mod tests {
             let html = plain_text_to_rich_html(&format!("a@x.bg\n{next}"));
             assert!(html.starts_with(&format!("<p>{a}<br>")), "{html}");
         }
+    }
+
+    #[test]
+    fn converted_html_keeps_emphasis_rules_and_gaps() {
+        let html = "<div>Hi</div><div>&nbsp;</div><p style=\"margin:0\"><b>Ann &amp; co</b></p>\
+            <p style=\"margin:0\"><a href=\"https://x.bg\"><i>x.bg</i></a></p><hr>\
+            <div><b>From:</b> Bo &lt;b@x.bg&gt;</div><blockquote>q<hr>r</blockquote>";
+        let rule = format!("<table><tr><td>{}</td></tr></table>", html2text::RULE);
+        assert_eq!(
+            converted_to_rich_html(&html2text::convert(html)),
+            format!(
+                "<p>Hi</p><p><b>Ann &amp; co</b><br><a href=\"https://x.bg\"><i>x.bg</i></a></p>\
+                 {rule}<p><b>From:</b> Bo &lt;<a href=\"mailto:b@x.bg\">b@x.bg</a>&gt;</p>\
+                 <blockquote><p>q</p>{rule}<p>r</p></blockquote>"
+            )
+        );
     }
 
     #[test]

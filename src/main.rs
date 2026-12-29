@@ -14,6 +14,7 @@ mod mail_viewer;
 mod menu;
 mod perf;
 mod sidebar;
+mod text_style;
 mod themes;
 mod thread_list;
 mod thread_view;
