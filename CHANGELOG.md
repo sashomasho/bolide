@@ -41,6 +41,8 @@ All notable changes to Bolide are listed here. Versions follow
   signatures
 - mail with separate plain-text and HTML pieces, such as some forwards, shows all of them in both
   views; each view left out the pieces of the other kind
+- attached emails without a file name are named by their subject instead of "attachment", and all of
+  them end in `.eml`
 - replies in a thread are indented up to 12 levels instead of 5, in smaller steps, so long exchanges
   keep their shape
 

@@ -462,7 +462,7 @@ pub fn forward_draft(message_id: &str, attached: bool) -> Result<Draft, String> 
         .enumerate()
         .map(|(idx, p)| Carried {
             index: idx,
-            name: attachments::safe_name(p.attachment_name().unwrap_or("")),
+            name: attachments::part_name(&p),
             mime: part_mime(&p),
             size: p.decoded().len(),
         })
@@ -508,7 +508,7 @@ pub fn open_draft(message_id: &str) -> Result<Draft, String> {
         .enumerate()
         .map(|(idx, p)| Carried {
             index: idx,
-            name: attachments::safe_name(p.attachment_name().unwrap_or("")),
+            name: attachments::part_name(&p),
             mime: part_mime(&p),
             size: p.decoded().len(),
         })

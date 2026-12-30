@@ -59,7 +59,7 @@ pub fn load_attachment_bytes(path: &Path, index: usize) -> Result<(String, Strin
     let part = attachment_parts(&msg)
         .nth(index)
         .ok_or_else(|| anyhow!("no attachment #{index}"))?;
-    let name = safe_name(part.attachment_name().unwrap_or(""));
+    let name = part_name(&part);
     let mime = crate::mail::message::part_mime(&part);
     let bytes = part.decoded().into_owned();
     Ok((name, mime, bytes))
@@ -99,7 +99,7 @@ pub fn save_all_attachments(message_path: &Path, save_dir: &Path) -> Result<Vec<
         .with_context(|| format!("failed to create save directory: {}", save_dir.display()))?;
     let mut written = Vec::new();
     for part in attachment_parts(&msg) {
-        let name = safe_name(part.attachment_name().unwrap_or(""));
+        let name = part_name(&part);
         let path = write_unique(save_dir, &name, part.decoded().as_ref(), false)?;
         written.push(path);
     }
@@ -209,6 +209,21 @@ pub fn write_unique(dir: &Path, name: &str, bytes: &[u8], private: bool) -> Resu
 fn write_all(f: &mut File, bytes: &[u8], path: &Path) -> Result<()> {
     f.write_all(bytes)
         .with_context(|| format!("failed to write {}", path.display()))
+}
+
+/// The file name of an attachment, safe to save under. An attached email
+/// often has none, or its subject alone: it gets a `.eml` name, from its
+/// subject if need be.
+pub fn part_name(part: &mail_parser::MessagePart<'_>) -> String {
+    let given = part.attachment_name().unwrap_or("").trim();
+    if crate::mail::message::part_mime(part) != "message/rfc822" {
+        return safe_name(given);
+    }
+    let subject = match part.kind() {
+        mail_parser::PartKind::Message(email) if given.is_empty() => email.subject(),
+        _ => None,
+    };
+    safe_name(&crate::mail::compose::eml_name(subject.unwrap_or(given)))
 }
 
 /// Sanitize an untrusted MIME filename so it stays inside the target folder:

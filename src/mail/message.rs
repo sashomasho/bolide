@@ -1,4 +1,4 @@
-use crate::mail::attachments::{AttachmentMeta, safe_name};
+use crate::mail::attachments::{AttachmentMeta, part_name};
 use crate::mail::calendar::{self, CalendarEvent};
 use crate::mail::html2text::{self, Converted, Piece};
 use anyhow::{Context, Result, bail};
@@ -412,7 +412,7 @@ pub fn extract_attachments(msg: &Message<'_>) -> Vec<AttachmentMeta> {
     attachment_parts(msg)
         .enumerate()
         .map(|(index, part)| {
-            let name = safe_name(part.attachment_name().unwrap_or(""));
+            let name = part_name(&part);
             let mime = part_mime(&part);
             let size = part.decoded().len();
             AttachmentMeta {
@@ -1972,6 +1972,35 @@ mod tests {
         let email = mail("mixed", &[("text/plain", "The letter"), letter]);
         assert_eq!(email.html.as_deref(), Some(letter.1));
         assert_eq!(email.plain_text, "The letter");
+    }
+
+    #[test]
+    fn attached_emails_are_named_by_their_subject() {
+        let name = |headers: &str, inner: &str| {
+            let raw = format!(
+                "From: a@x.bg\r\nMIME-Version: 1.0\r\n\
+                 Content-Type: multipart/mixed; boundary=\"B\"\r\n\r\n\
+                 --B\r\nContent-Type: text/plain\r\n\r\nSee below\r\n\
+                 --B\r\nContent-Type: message/rfc822{headers}\r\n\r\n\
+                 From: b@x.bg\r\n{inner}\r\nHi\r\n--B--\r\n"
+            );
+            let attachments = parse_rfc822(raw.as_bytes(), String::new())
+                .unwrap()
+                .attachments;
+            assert_eq!(attachments.len(), 1);
+            attachments[0].name.clone()
+        };
+        let subject = "Subject: =?utf-8?B?0J7RidC1IDI0Lzc=?=\r\n";
+        assert_eq!(name("", subject), "Още 24_7.eml");
+        let given =
+            |name: &str| format!("\r\nContent-Disposition: attachment; filename=\"{name}\"");
+        assert_eq!(name(&given("Invoice 5"), subject), "Invoice 5.eml");
+        assert_eq!(name(&given("Mail.eml"), subject), "Mail.eml");
+        assert_eq!(
+            name(&given("../../x.desktop"), subject),
+            "_.._x.desktop.eml"
+        );
+        assert_eq!(name("", ""), "message.eml");
     }
 
     #[test]
