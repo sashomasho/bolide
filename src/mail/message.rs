@@ -179,53 +179,71 @@ pub(crate) fn parse_rfc822_unguarded(raw: &[u8], source_label: String) -> Result
     // `mail-parser 1.0` includes `PartKind::Text` stand-ins in `html_body()`
     // and auto-converts them with `text_to_html`, which would falsely mark
     // plain-text-only emails as HTML.
-    let real_html_parts: Vec<_> = message
-        .html_body()
-        .filter(|part| matches!(part.kind(), PartKind::Html))
-        .filter_map(|part| part.text())
-        .filter(|s| !s.trim().is_empty())
-        .collect();
+    let is_html = |part: &MessagePart<'_>| matches!(part.kind(), PartKind::Html);
+    let html_parts = body_pieces(&message, message.html_body(), is_html);
+    let mut text_parts = body_pieces(&message, message.text_body(), |part| !is_html(part));
+    // No text of its own, or a blank one: converted from the HTML.
+    if text_parts.iter().all(is_html) {
+        text_parts.clone_from(&html_parts);
+    }
 
-    let real_text_parts: Vec<_> = message
-        .text_body()
-        .filter(|part| matches!(part.kind(), PartKind::Text))
-        .filter_map(|part| part.text())
-        .filter(|s| !s.trim().is_empty())
-        .collect();
+    let html = html_parts.iter().any(is_html).then(|| {
+        let pieces: Vec<Cow<'_, str>> = html_parts
+            .iter()
+            .filter_map(|part| {
+                let text = part.text()?;
+                Some(if is_html(part) {
+                    text
+                } else {
+                    format!("<div>{}</div>", plain_text_to_rich_html(&text)).into()
+                })
+            })
+            .collect();
+        inline_cid_images(&message, pieces.join("\n"))
+    });
 
-    let html = if !real_html_parts.is_empty() {
-        Some(inline_cid_images(&message, real_html_parts.join("\n")))
-    } else {
-        None
-    };
-
-    let (rich_text, plain_text) = if !real_text_parts.is_empty() {
-        let joined = real_text_parts.join("\n\n");
+    let text_converted = !text_parts.is_empty() && text_parts.iter().all(is_html);
+    let (rich_text, plain_text) = if text_parts.is_empty() {
+        (None, String::new())
+    } else if !text_parts.iter().any(is_html) {
+        let texts: Vec<_> = text_parts.iter().filter_map(|part| part.text()).collect();
+        let joined = texts.join("\n\n");
         (Some(RichBody::from_plain(&joined)), joined)
-    } else if !real_html_parts.is_empty() {
-        // HTML-only email (no text/plain part): convert HTML to clean plain text
-        // with preserved links so `TextView` / `H` always has a readable plain view.
+    } else {
+        // HTML is converted to clean plain text with preserved links, so
+        // `TextView` / `H` always has a readable plain view.
         let mut lines = Vec::new();
         let mut plain = String::new();
-        for part in &real_html_parts {
-            let conv = html2text::convert(part);
-            if conv.text.is_empty() {
+        for part in &text_parts {
+            let Some(text) = part.text() else {
+                continue;
+            };
+            let conv = is_html(part).then(|| html2text::convert(&text));
+            let shown = conv.as_ref().map_or(text.as_ref(), |conv| &conv.text);
+            if shown.is_empty() {
                 continue;
             }
             if !plain.is_empty() {
                 plain.push_str("\n\n");
             }
-            let part_start = lines.len();
-            lines.extend(converted_lines(&conv, plain.len()));
-            if let Some(first) = lines.get_mut(part_start) {
+            let base = plain.len();
+            let mut piece = match &conv {
+                Some(conv) => converted_lines(conv, base),
+                None => plain_text_lines(shown),
+            };
+            if conv.is_none() {
+                for line in &mut piece {
+                    line.at += base;
+                }
+            }
+            if let Some(first) = piece.first_mut() {
                 first.after_gap = true;
             }
-            plain.push_str(&conv.text);
+            lines.extend(piece);
+            plain.push_str(shown);
         }
         let rich = (!lines.is_empty()).then(|| RichBody::new(lines));
         (rich, plain)
-    } else {
-        (None, String::new())
     };
 
     // A forwarded message is what the mail is about: only fold history in others.
@@ -248,7 +266,7 @@ pub(crate) fn parse_rfc822_unguarded(raw: &[u8], source_label: String) -> Result
         headers,
         html,
         rich_text,
-        text_converted: real_text_parts.is_empty() && !real_html_parts.is_empty(),
+        text_converted,
         plain_text,
         attachments,
         inline_images: inline_image_parts(&message).next().is_some(),
@@ -314,6 +332,38 @@ fn is_crypto_wrapper_mime(mime: &str) -> bool {
             | "application/x-pkcs7-signature"
             | "application/pgp-encrypted"
     )
+}
+
+/// The text and HTML parts among `parts`, the body as `mail-parser` lists it
+/// for one view. It may have separate pieces of the kind that is not `own` to
+/// the view, as when a mail program forwards an HTML message below its own
+/// plain text: those stay, unless they repeat what the others say or are
+/// listed as attachments.
+fn body_pieces<'a>(
+    message: &'a Message<'a>,
+    parts: impl Iterator<Item = MessagePart<'a>>,
+    own: impl Fn(&MessagePart<'a>) -> bool,
+) -> Vec<MessagePart<'a>> {
+    let mut parts: Vec<_> = parts
+        .filter(|p| matches!(p.kind(), PartKind::Html | PartKind::Text))
+        .filter(|p| p.text().is_some_and(|text| !text.trim().is_empty()))
+        .collect();
+    let own_count = parts.iter().filter(|p| own(p)).count();
+    if own_count == 0 || own_count == parts.len() {
+        return parts;
+    }
+    let letters = |part: &MessagePart<'_>| -> String {
+        let text = part.text().unwrap_or_default();
+        let text = match part.kind() {
+            PartKind::Html => html2text::convert(&text).text,
+            _ => text.into_owned(),
+        };
+        text.chars().filter(|c| c.is_alphanumeric()).collect()
+    };
+    let shown: String = parts.iter().filter(|p| own(p)).map(letters).collect();
+    let attached: HashSet<PartId> = attachment_parts(message).map(|p| p.id()).collect();
+    parts.retain(|p| own(p) || !(attached.contains(&p.id()) || shown.contains(&letters(p))));
+    parts
 }
 
 /// Every file in the message, in document order: the parts `mail-parser`
@@ -1871,6 +1921,57 @@ mod tests {
         assert_eq!(parsed.attachments[0].name, "report.pdf");
         assert_eq!(parsed.attachments[0].mime, "application/pdf");
         assert_eq!(parsed.attachments[0].size, 9);
+    }
+
+    #[test]
+    fn separate_pieces_of_both_kinds_show_in_both_views() {
+        let mail = |kind: &str, parts: &[(&str, &str)]| {
+            let parts: String = parts
+                .iter()
+                .map(|(mime, text)| format!("--B\r\nContent-Type: {mime}\r\n\r\n{text}\r\n"))
+                .collect();
+            let raw = format!(
+                "From: a@x.bg\r\nMIME-Version: 1.0\r\n\
+                 Content-Type: multipart/{kind}; boundary=\"B\"\r\n\r\n{parts}--B--\r\n"
+            );
+            parse_rfc822(raw.as_bytes(), String::new()).unwrap()
+        };
+        let (note, letter) = (
+            ("text/plain", "My <note>"),
+            ("text/html", "<p>The <b>letter</b></p>"),
+        );
+
+        let email = mail("mixed", &[note, letter, ("text/plain", "> Footer")]);
+        let html = email.html.unwrap();
+        let at = |s: &str| html.find(s).unwrap_or_else(|| panic!("no {s} in {html}"));
+        assert!(at("<p>My &lt;note&gt;</p>") < at("<p>The <b>letter</b></p>"));
+        assert!(at("letter") < at("<blockquote><p>Footer</p></blockquote>"));
+        assert_eq!(email.plain_text, "My <note>\n\nThe letter\n\n> Footer");
+        assert!(!email.text_converted);
+        let rich = email.rich_text.unwrap();
+        assert_eq!(
+            rich.html(),
+            "<p>My &lt;note&gt;</p><p>The <b>letter</b></p><blockquote><p>Footer</p></blockquote>"
+        );
+        let starts: Vec<&str> = rich
+            .lines
+            .iter()
+            .map(|l| &email.plain_text[l.at..])
+            .collect();
+        assert!(starts[1].starts_with("The letter") && starts[2].starts_with("> Footer"));
+
+        // A blank text version: the text comes from the HTML.
+        let email = mail("alternative", &[("text/plain", " "), letter]);
+        assert_eq!(email.plain_text, "The letter");
+        assert!(email.text_converted);
+
+        // Two versions of one text, or a piece that repeats the other: once.
+        let email = mail("alternative", &[("text/plain", "Plain"), letter]);
+        assert_eq!(email.html.as_deref(), Some(letter.1));
+        assert_eq!(email.plain_text, "Plain");
+        let email = mail("mixed", &[("text/plain", "The letter"), letter]);
+        assert_eq!(email.html.as_deref(), Some(letter.1));
+        assert_eq!(email.plain_text, "The letter");
     }
 
     #[test]

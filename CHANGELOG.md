@@ -39,6 +39,8 @@ All notable changes to Bolide are listed here. Versions follow
 - images inside a message, like photos and screenshots, show under its plain text too; a
   "+3 small images" link or `I` (`toggle-small-images`) shows the small ones, mostly logos in
   signatures
+- mail with separate plain-text and HTML pieces, such as some forwards, shows all of them in both
+  views; each view left out the pieces of the other kind
 - replies in a thread are indented up to 12 levels instead of 5, in smaller steps, so long exchanges
   keep their shape
 
