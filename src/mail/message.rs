@@ -814,6 +814,12 @@ fn plain_text_lines(text: &str) -> Vec<RichLine> {
                 let joined = format!("{}{}", last.content.trim_end(), content.trim_start());
                 last.content = joined.into();
             }
+            Some(last)
+                if last.level == level && !after_gap && continues_link(&last.content, content) =>
+            {
+                let joined = format!("{} {}", last.content.trim_end(), content.trim_start());
+                last.content = joined.into();
+            }
             _ => lines.push(Line {
                 at,
                 after_gap,
@@ -999,19 +1005,82 @@ fn target_len(s: &str) -> usize {
         .len()
 }
 
-/// The first `http://` or `https://` URL in `s`.
+/// The first `http://` or `https://` URL in `s`, with the copy of itself or
+/// the bare name (`x.bg<https://x.bg>`) that HTML turned into text often has.
 fn find_url(s: &str) -> Option<TextLink<'_>> {
     let start = match (s.find("https://"), s.find("http://")) {
         (Some(a), Some(b)) => a.min(b),
         (a, b) => a.or(b)?,
     };
     let range = start..start + target_len(&s[start..]);
-    let text = &s[range.clone()];
-    Some(TextLink {
+    let url = &s[range.clone()];
+    let mut link = TextLink {
         range,
-        text,
-        href: text.to_string(),
-    })
+        text: url,
+        href: url.to_string(),
+    };
+    if let Some(name) = s[..start].trim_end().strip_suffix(['<', '(', '['])
+        && let Some((target, len)) = bracketed_url(&s[name.len()..])
+        && same_link(last_word(name), target)
+    {
+        let end = name.trim_end().len();
+        link.text = last_word(name);
+        link.range = end - link.text.len()..name.len() + len;
+    } else if let Some((target, len)) = bracketed_url(&s[link.range.end..])
+        && same_link(url, target)
+    {
+        link.range.end += len;
+    }
+    Some(link)
+}
+
+/// The URL in brackets `s` starts with, and the length up to the closing one.
+fn bracketed_url(s: &str) -> Option<(&str, usize)> {
+    let open = s.trim_start();
+    let close = match open.chars().next()? {
+        '<' => '>',
+        '(' => ')',
+        '[' => ']',
+        _ => return None,
+    };
+    let url = open[1..].trim_start();
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return None;
+    }
+    let (url, rest) = url.split_at(target_len(url));
+    let rest = rest.trim_start().strip_prefix(close)?;
+    Some((url, s.len() - rest.len()))
+}
+
+/// The end of `s` that could be a link's text, up to a space or bracket.
+fn last_word(s: &str) -> &str {
+    s.trim_end()
+        .rsplit(|c: char| c.is_whitespace() || "<>()[]\"'".contains(c))
+        .next()
+        .unwrap_or_default()
+}
+
+/// Whether `text` says all there is to know about the link to `url`: it may
+/// lack the scheme or a final `/`, and the host's case doesn't matter.
+fn same_link(text: &str, url: &str) -> bool {
+    let Some((scheme, target)) = url.split_once("://") else {
+        return false;
+    };
+    let text = match text.split_once("://") {
+        Some((s, text)) if s == scheme => text,
+        _ => text,
+    };
+    let split = |s: &'_ str| s.find(['/', '?', '#']).unwrap_or(s.len());
+    let trim = |s| str::strip_suffix(s, '/').unwrap_or(s);
+    let (text, target) = (trim(text), trim(target));
+    let (host, path) = text.split_at(split(text));
+    let (target_host, target_path) = target.split_at(split(target));
+    !host.is_empty() && host.eq_ignore_ascii_case(target_host) && path == target_path
+}
+
+/// Whether `next` starts with the copy of the link `line` ends with.
+fn continues_link(line: &str, next: &str) -> bool {
+    bracketed_url(next).is_some_and(|(url, _)| same_link(last_word(line), url))
 }
 
 const MAILTO: &str = "mailto:";
@@ -1395,6 +1464,77 @@ mod tests {
                 .collect();
             assert_eq!(shown, escape_html(&format!("a.b@x.bg{tail}")));
         }
+    }
+
+    #[test]
+    fn repeated_web_links_are_one_link_unless_they_differ() {
+        let html = |line: &str| {
+            let mut out = String::new();
+            linkify_and_escape(line, &mut out);
+            out
+        };
+        let link = |href: &str, text: &str| format!("<a href=\"{href}\">{text}</a>");
+        for (line, href, text) in [
+            ("x.bg<https://x.bg>", "https://x.bg", "x.bg"),
+            (
+                "www.X.bg <http://www.x.bg/>",
+                "http://www.x.bg/",
+                "www.X.bg",
+            ),
+            (
+                "x.bg/a?b (https://x.bg/a?b)",
+                "https://x.bg/a?b",
+                "x.bg/a?b",
+            ),
+            (
+                "https://x.bg/a [ https://x.bg/a/ ]",
+                "https://x.bg/a",
+                "https://x.bg/a",
+            ),
+            ("https://x.bg<https://x.bg>", "https://x.bg", "https://x.bg"),
+        ] {
+            assert_eq!(
+                html(&format!("(Виж {line}, y.")),
+                format!("(Виж {}, y.", link(href, text))
+            );
+        }
+        assert_eq!(
+            html("x.bg<https://x.bg> y.bg<https://y.bg>"),
+            format!(
+                "{} {}",
+                link("https://x.bg", "x.bg"),
+                link("https://y.bg", "y.bg")
+            )
+        );
+        // Another host, path or scheme, more of a name, no closing bracket:
+        // all shown.
+        for line in [
+            "x.bg<https://evil.com>",
+            "x.bg<https://x.bg.evil.com>",
+            "x.bg<https://x.bg@evil.com>",
+            "x.bg<https://www.x.bg>",
+            "x.bg/A<https://x.bg/a>",
+            "x.bg<https://x.bg/?utm=1>",
+            "https://x.bg<http://x.bg>",
+            "ax.bg<https://x.bg>",
+            "a@x.bg<https://x.bg>",
+            "x.bg<https://x.bg",
+            "x.bg<https://x.bg and more>",
+            "x.bg, <https://x.bg>",
+        ] {
+            let out = html(line).replace("</a>", "");
+            let shown: String = out
+                .split("<a href=\"")
+                .map(|part| part.split_once("\">").map_or(part, |(_, text)| text))
+                .collect();
+            assert_eq!(shown, escape_html(line));
+        }
+
+        let joined = plain_text_to_rich_html("> https://x.bg/a \r\n> <https://x.bg/a> ok");
+        let a = link("https://x.bg/a", "https://x.bg/a");
+        assert_eq!(joined, format!("<blockquote><p>{a} ok</p></blockquote>"));
+        let apart = plain_text_to_rich_html("x.bg\n<https://y.bg>");
+        assert!(apart.contains("x.bg<br>&lt;<a"), "{apart}");
     }
 
     #[test]

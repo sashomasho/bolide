@@ -22,6 +22,8 @@ All notable changes to Bolide are listed here. Versions follow
   gaps between lines; runs of empty quote lines show as one gap
 - email addresses in plain-text mail are links; an address some clients repeat after itself
   (`a@b.c<mailto:a@b.c>`) shows once, unless the two differ
+- web links in plain-text mail that repeat their own text (`b.c<https://b.c>`) show once, unless the
+  two differ
 - email links open a new message in Bolide, with the link's recipients, subject and text filled in,
   instead of the system's mail program; a link can't attach files or set the sender
 - plain-text messages with very long quotes scroll smoothly
