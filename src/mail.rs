@@ -19,3 +19,4 @@ pub mod query_history;
 pub mod recipients;
 pub mod subject;
 pub mod tag_complete;
+pub mod uuencode;

@@ -360,7 +360,7 @@ pub fn reply_draft(message_id: &str, reply_all: bool) -> Result<Draft, String> {
     let parsed: NotmuchReply =
         serde_json::from_slice(&out.stdout).map_err(|e| format!("notmuch reply JSON: {e}"))?;
 
-    let raw = read_message_file(message_id)?;
+    let raw = read_message_parts(message_id)?;
     let msg = crate::mail::message::parse_message(&raw)
         .ok_or_else(|| "could not parse original message".to_string())?;
 
@@ -404,7 +404,7 @@ pub fn reply_draft(message_id: &str, reply_all: bool) -> Result<Draft, String> {
 /// Build a forward draft for `message_id`, either inline (with carried attachments)
 /// or with the original attached whole as `message/rfc822`.
 pub fn forward_draft(message_id: &str, attached: bool) -> Result<Draft, String> {
-    let raw = read_message_file(message_id)?;
+    let raw = read_message_parts(message_id)?;
     let msg = crate::mail::message::parse_message(&raw)
         .ok_or_else(|| "could not parse original message".to_string())?;
 
@@ -489,7 +489,7 @@ pub fn open_draft(message_id: &str) -> Result<Draft, String> {
     if !is_draft(message_id)? {
         return Err("this message is not tagged draft".to_string());
     }
-    let raw = read_message_file(message_id)?;
+    let raw = read_message_parts(message_id)?;
     let msg = crate::mail::message::parse_message(&raw)
         .ok_or_else(|| "could not parse draft message".to_string())?;
 
@@ -730,7 +730,7 @@ fn guess_mime(path: &Path) -> String {
         .to_string()
 }
 
-fn mime_from_extension(path: &Path) -> Option<&'static str> {
+pub(super) fn mime_from_extension(path: &Path) -> Option<&'static str> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     Some(match ext.as_str() {
         "txt" | "log" | "rs" | "toml" | "yaml" | "yml" | "ini" | "conf" | "sh" | "py" | "js"
@@ -824,6 +824,14 @@ fn read_message_file(message_id: &str) -> Result<Vec<u8>, String> {
     let path = notmuch_db::message_path(&msg)
         .ok_or_else(|| format!("the file name of {message_id} is not valid UTF-8"))?;
     fs::read(&path).map_err(|e| format!("could not read {}: {e}", path.display()))
+}
+
+/// The message for quoting its text and carrying its attachments: files
+/// written into its text are attachments too (`uuencode.rs`), numbered as in
+/// the thread view.
+fn read_message_parts(message_id: &str) -> Result<Vec<u8>, String> {
+    let raw = read_message_file(message_id)?;
+    Ok(crate::mail::uuencode::to_attachments(&raw).unwrap_or(raw))
 }
 
 fn extract_plain_text(msg: &MpMessage<'_>) -> String {
@@ -1095,7 +1103,7 @@ fn load_carried(d: &Draft) -> Result<Vec<FilePart>, String> {
         .attachments_from
         .as_deref()
         .ok_or("attachments without a source message")?;
-    let raw = read_message_file(from).map_err(|e| format!("attachments: {e}"))?;
+    let raw = read_message_parts(from).map_err(|e| format!("attachments: {e}"))?;
     let msg = crate::mail::message::parse_message(&raw)
         .ok_or("attachments: could not parse original message")?;
     let parts: Vec<_> = attachment_parts(&msg).collect();

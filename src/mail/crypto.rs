@@ -231,8 +231,15 @@ pub fn decrypted(path: &Path) -> Option<Arc<Decrypted>> {
 }
 
 /// The message in `path` as the app reads it: the decrypted version when
-/// there is one, else the file.
+/// there is one, else the file, with files written into its text as
+/// attachments (`uuencode.rs`).
 pub fn read_message(path: &Path) -> std::io::Result<Vec<u8>> {
+    let raw = read_unsplit(path)?;
+    Ok(crate::mail::uuencode::to_attachments(&raw).unwrap_or(raw))
+}
+
+/// [`read_message`] with the files still in the text.
+pub fn read_unsplit(path: &Path) -> std::io::Result<Vec<u8>> {
     match decrypted(path) {
         Some(d) => Ok(d.raw.as_ref().clone()),
         None => std::fs::read(path),
@@ -435,7 +442,7 @@ fn splice(original: &[u8], plain: &[Vec<u8>]) -> Result<Vec<u8>, String> {
 
 /// The header fields of a header block, each with its continuation lines
 /// and line breaks; stops at the blank line.
-fn header_fields(block: &[u8]) -> Vec<&[u8]> {
+pub(super) fn header_fields(block: &[u8]) -> Vec<&[u8]> {
     let mut fields: Vec<&[u8]> = Vec::new();
     let mut pos = 0;
     let mut start = 0;
@@ -455,7 +462,7 @@ fn header_fields(block: &[u8]) -> Vec<&[u8]> {
     fields
 }
 
-fn field_name(field: &[u8]) -> String {
+pub(super) fn field_name(field: &[u8]) -> String {
     let end = field.iter().position(|&b| b == b':').unwrap_or(0);
     String::from_utf8_lossy(&field[..end])
         .trim()
@@ -463,7 +470,7 @@ fn field_name(field: &[u8]) -> String {
 }
 
 /// Base64 in 76-character CRLF lines.
-fn base64_lines(data: &[u8]) -> Vec<u8> {
+pub(super) fn base64_lines(data: &[u8]) -> Vec<u8> {
     const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = Vec::with_capacity(data.len() * 4 / 3 + data.len() / 38 + 4);
     for (i, c) in data.chunks(3).enumerate() {

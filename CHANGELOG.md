@@ -50,6 +50,8 @@ All notable changes to Bolide are listed here. Versions follow
 - plain-text messages keep their indents, tabs and runs of spaces, so tables, patches and drawings
   line up; copied text has ordinary spaces
 - starting a second Bolide no longer removes the attachments opened in the first
+- files that old mail programs wrote into the message text (uuencoded, `begin 644 name.pdf`) are
+  attachments instead of pages of gibberish
 - replies in a thread are indented up to 12 levels instead of 5, in smaller steps, so long exchanges
   keep their shape
 

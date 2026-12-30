@@ -66,9 +66,17 @@ pub struct ParsedEmail {
 /// contains an HTML body (falling back to the newest parseable message).
 pub fn load_email(path: &Path) -> Result<ParsedEmail> {
     if path.is_file() {
-        let raw = crate::mail::crypto::read_message(path)
+        let raw = crate::mail::crypto::read_unsplit(path)
             .with_context(|| format!("failed to read email file: {}", path.display()))?;
-        let mut email = parse_rfc822(&raw, path.display().to_string())?;
+        let rebuilt = crate::mail::uuencode::to_attachments(&raw);
+        let shown = rebuilt.as_deref().unwrap_or(&raw);
+        let mut email = parse_rfc822(shown, path.display().to_string())?;
+        // Show the header as it came, not as rebuilt.
+        if rebuilt.is_some()
+            && let Some(original) = parse_headers(&raw)
+        {
+            email.headers = extract_headers(&original);
+        }
         if let Some(d) = crate::mail::crypto::decrypted(path) {
             email.decrypted = true;
             email.partly_encrypted = d.partial;
