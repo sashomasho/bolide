@@ -15,7 +15,7 @@ use crate::zoom::{AppZoom, ZOOM_STEP};
 use crate::{
     BackToList,
     blitz_view::{BlitzMailView, BlitzSizing},
-    keymap,
+    keymap, links,
     mail::message::ParsedEmail,
     text_style::message_text_style,
 };
@@ -323,14 +323,7 @@ impl Render for MailViewer {
                             .style(message_text_style())
                             .scrollable(true)
                             .selectable(true)
-                            .on_link_click(|url, _event, _window, cx| {
-                                if url.starts_with("http://")
-                                    || url.starts_with("https://")
-                                    || url.starts_with("mailto:")
-                                {
-                                    cx.open_url(url);
-                                }
-                            })
+                            .on_link_click(|url, _event, _window, cx| links::open(url, cx))
                             .link_tooltip(|url, window, cx| {
                                 Tooltip::new(url.clone()).build(window, cx)
                             }),

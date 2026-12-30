@@ -2,6 +2,7 @@
 
 use crate::attachment_label::render_attachment_name;
 use crate::icons::lucide_icon;
+use crate::links;
 use crate::mail::attachments::{
     self, AttachmentMeta, AttachmentOp, attachment_icon, attachment_kind, format_size,
 };
@@ -428,11 +429,8 @@ impl ThreadView {
                             if let Ok(quote) = quote.parse() {
                                 view.update(cx, |this, cx| this.toggle_quote(msg_ix, quote, cx));
                             }
-                        } else if url.starts_with("http://")
-                            || url.starts_with("https://")
-                            || url.starts_with("mailto:")
-                        {
-                            cx.open_url(url);
+                        } else {
+                            links::open(url, cx);
                         }
                     })
                     .link_tooltip(|url, window, cx| {

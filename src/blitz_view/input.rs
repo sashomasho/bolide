@@ -162,11 +162,8 @@ impl BlitzMailView {
                     self.doc.scroll_to_fragment(fragment);
                     self.dirty = true;
                 }
-            } else if url.starts_with("http://")
-                || url.starts_with("https://")
-                || url.starts_with("mailto:")
-            {
-                cx.open_url(&url);
+            } else {
+                crate::links::open(&url, cx);
             }
         }
 

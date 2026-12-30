@@ -5,6 +5,7 @@
 
 use crate::dates::{TimeFormat, time_of_day};
 use crate::icons::lucide_icon;
+use crate::links;
 use crate::mail::calendar::{CalendarEvent, EventTime, Person};
 use crate::mail::html2text::short_target;
 use gpui_kit::component::{
@@ -368,7 +369,11 @@ fn linked(text: &str, phones: bool, key: usize, part: &str, cx: &App) -> Div {
                             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                 cx.stop_propagation();
-                                cx.open_url(&url);
+                                if phone {
+                                    cx.open_url(&url);
+                                } else {
+                                    links::open(&url, cx);
+                                }
                             })
                             .child(label),
                     )
@@ -721,14 +726,7 @@ pub fn render(
                         TextView::new(&state)
                             .scrollable(false)
                             .selectable(true)
-                            .on_link_click(|url, _event, _window, cx| {
-                                if url.starts_with("http://")
-                                    || url.starts_with("https://")
-                                    || url.starts_with("mailto:")
-                                {
-                                    cx.open_url(url);
-                                }
-                            })
+                            .on_link_click(|url, _event, _window, cx| links::open(url, cx))
                             .link_tooltip(|url, window, cx| {
                                 Tooltip::new(url.clone()).build(window, cx)
                             }),

@@ -9,6 +9,7 @@ mod event_card;
 mod icons;
 mod keymap;
 mod lightbox;
+mod links;
 mod mail;
 mod mail_viewer;
 mod menu;

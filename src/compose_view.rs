@@ -259,6 +259,7 @@ impl ComposeView {
                     } else {
                         match &start {
                             ComposeStart::New => compose::new_draft(),
+                            ComposeStart::Mailto { href } => compose::mailto_draft(href),
                             ComposeStart::Reply {
                                 message_id, all, ..
                             } => compose::reply_draft(message_id, *all),
@@ -306,7 +307,19 @@ impl ComposeView {
         ) {
             self.body_input.update(cx, |s, cx| s.focus(window, cx));
         } else {
-            self.to_input.update(cx, |s, cx| s.focus(window, cx));
+            self.focus_first_empty(window, cx);
+        }
+    }
+
+    /// In a new message: `To`, or what a `mailto:` link left to fill in.
+    fn focus_first_empty(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let filled = matches!(self.start, ComposeStart::Mailto { .. });
+        if !filled || self.draft.to.is_empty() {
+            self.focus_to(window, cx);
+        } else if self.draft.subject.is_empty() {
+            self.subject_input.update(cx, |s, cx| s.focus(window, cx));
+        } else {
+            self.focus_body(window, cx);
         }
     }
 
@@ -348,7 +361,7 @@ impl ComposeView {
             return s.to_string();
         }
         match start {
-            ComposeStart::New => "New message".to_string(),
+            ComposeStart::New | ComposeStart::Mailto { .. } => "New message".to_string(),
             ComposeStart::Reply { all: true, .. } => "Reply all".to_string(),
             ComposeStart::Reply { all: false, .. } => "Reply".to_string(),
             ComposeStart::Forward { .. } => "Forward".to_string(),

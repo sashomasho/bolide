@@ -1,6 +1,7 @@
 //! The message and link context menus.
 
 use crate::keymap;
+use crate::links;
 use crate::mail::notmuch_db::from_sender_query;
 use crate::menu::{self, MenuItem, MenuRequest, MenuRun};
 
@@ -381,18 +382,36 @@ impl ThreadView {
             .filter(|s| s.eq_ignore_ascii_case("mailto:"))
             .map(|_| href[7..].split('?').next().unwrap_or_default().to_string())
             .filter(|a| !a.is_empty());
-        let (label, what, text) = match mail {
-            Some(addr) => ("Copy email address", "address", addr),
-            None => ("Copy link address", "link", href.clone()),
+        let (open_icon, open_label, label, what, text) = match mail {
+            Some(addr) => (
+                "pencil",
+                "Write to this address",
+                "Copy email address",
+                "address",
+                addr,
+            ),
+            None => (
+                "external-link",
+                "Open link",
+                "Copy link address",
+                "link",
+                href.clone(),
+            ),
         };
         let open_url = href.clone();
         let items = vec![
             MenuItem::Item {
-                icon: "external-link",
-                label: "Open link".into(),
+                icon: open_icon,
+                label: open_label.into(),
                 shortcut: None,
                 enabled: true,
-                run: MenuRun::new(move |_, cx| cx.open_url(&open_url)),
+                run: MenuRun::new(move |_, cx| {
+                    if open_url.starts_with("tel:") {
+                        cx.open_url(&open_url);
+                    } else {
+                        links::open(&open_url, cx);
+                    }
+                }),
             },
             MenuItem::Item {
                 icon: "copy",

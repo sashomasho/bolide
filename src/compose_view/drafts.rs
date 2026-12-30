@@ -145,6 +145,12 @@ impl ComposeView {
     ) {
         let compose_cfg = AppConfig::global(cx).compose.clone();
         if !self.recovered && !matches!(self.start, ComposeStart::Draft { .. }) {
+            // The text of a `mailto:` link goes above the signature, a quote below.
+            let text = if matches!(self.start, ComposeStart::Mailto { .. }) {
+                std::mem::take(&mut draft.body)
+            } else {
+                String::new()
+            };
             self.tail = compose::quoted_part(&draft.body);
             self.signs = true;
             if compose_cfg.signature_on {
@@ -157,6 +163,7 @@ impl ComposeView {
             } else {
                 self.sig_off = true;
             }
+            draft.body.insert_str(0, &text);
         }
 
         self.unaddressed = matches!(
@@ -207,7 +214,7 @@ impl ComposeView {
         } else if matches!(self.start, ComposeStart::Draft { .. }) {
             self.body_input.update(cx, |s, cx| s.focus(window, cx));
         } else {
-            self.to_input.update(cx, |s, cx| s.focus(window, cx));
+            self.focus_first_empty(window, cx);
         }
         cx.notify();
     }

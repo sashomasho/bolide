@@ -11,6 +11,7 @@ use crate::keymap;
 use crate::{
     config::{self, AppConfig},
     lightbox::{self},
+    links,
     mail::compose::ComposeStart,
     mail::notmuch_db::{self, DbRevision},
     mail_viewer::ViewMode,
@@ -243,6 +244,17 @@ impl AppView {
             _activation_sub: activation_sub,
             _quit_sub: quit_sub,
         };
+        let (app, window_handle) = (cx.weak_entity(), window.window_handle());
+        links::handle_mailto(cx, move |href, cx| {
+            let start = ComposeStart::Mailto {
+                href: href.to_string(),
+            };
+            window_handle
+                .update(cx, |_, window, cx| {
+                    app.update(cx, |this, cx| this.open_compose_tab(start, window, cx))
+                })
+                .is_ok_and(|opened| opened.is_ok())
+        });
         this.open_search_tab(initial_query, false, window, cx);
         this.check_db_revision(cx);
         this.recover_autosaved_drafts(window, cx);

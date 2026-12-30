@@ -67,6 +67,10 @@ pub const DEFAULT_SENDMAIL: &str = "msmtp --read-envelope-from";
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ComposeStart {
     New,
+    /// From a `mailto:` link.
+    Mailto {
+        href: String,
+    },
     Reply {
         message_id: String,
         thread_id: String,
@@ -204,6 +208,81 @@ pub fn new_draft() -> Result<Draft, String> {
         from,
         ..Draft::default()
     })
+}
+
+/// A draft for a `mailto:` link, from the primary identity (if any).
+pub fn mailto_draft(href: &str) -> Result<Draft, String> {
+    let from = new_draft()?.from;
+    Ok(Draft {
+        from,
+        ..parse_mailto(href)
+    })
+}
+
+/// The fields of a `mailto:` link (RFC 6068). The link may be from anyone:
+/// only recipients, subject and text are taken, so it can't attach files or
+/// set the sender.
+fn parse_mailto(href: &str) -> Draft {
+    let rest = href.split_once(':').map_or("", |(_, rest)| rest);
+    let rest = rest.split('#').next().unwrap_or_default();
+    let (to, fields) = rest.split_once('?').unwrap_or((rest, ""));
+    let mut draft = Draft::default();
+    let add = |list: &mut String, addresses: &str| {
+        for address in addresses.split(',') {
+            let address = header_text(&percent_decode(address));
+            if !address.is_empty() {
+                if !list.is_empty() {
+                    list.push_str(", ");
+                }
+                list.push_str(&address);
+            }
+        }
+    };
+    add(&mut draft.to, to);
+    // Links in plain text may have `&amp;`, copied from HTML.
+    for field in fields.replace("&amp;", "&").split('&') {
+        let (name, value) = field.split_once('=').unwrap_or((field, ""));
+        match percent_decode(name).to_ascii_lowercase().as_str() {
+            "to" => add(&mut draft.to, value),
+            "cc" => add(&mut draft.cc, value),
+            "bcc" => add(&mut draft.bcc, value),
+            "subject" => draft.subject = header_text(&percent_decode(value)),
+            "body" => {
+                draft.body = percent_decode(value)
+                    .replace("\r\n", "\n")
+                    .replace('\r', "\n")
+                    .replace(|c: char| c.is_control() && !matches!(c, '\n' | '\t'), "");
+            }
+            _ => {}
+        }
+    }
+    draft
+}
+
+/// `text` for a one-line field: line breaks and other control characters
+/// become spaces.
+fn header_text(text: &str) -> String {
+    text.replace(char::is_control, " ").trim().to_string()
+}
+
+/// Decodes `%41`; a `%` that starts no such code stays, and `+` is a plus.
+fn percent_decode(text: &str) -> String {
+    let hex = |b: Option<&u8>| b.and_then(|&b| (b as char).to_digit(16));
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && let (Some(high), Some(low)) = (hex(bytes.get(i + 1)), hex(bytes.get(i + 2)))
+        {
+            out.push((high * 16 + low) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 #[derive(Deserialize)]
@@ -1558,5 +1637,36 @@ mod tests {
             &big,
         )
         .unwrap();
+    }
+
+    #[test]
+    fn mailto_links_fill_the_draft() {
+        let d = parse_mailto("mailto:a.b@x.bg");
+        assert_eq!((d.to.as_str(), d.subject.as_str()), ("a.b@x.bg", ""));
+        let d = parse_mailto(
+            "MAILTO:a+tag@x.bg,%22Doe%2C%20Jo%22%20%3Cjo@x.bg%3E?cc=c@x.bg&Subject=Re%3A%20%D0%90%D0%B7%20100%25&\
+             body=Hi%0D%0Athere+you&amp;bcc=d@x.bg&to=e@x.bg",
+        );
+        assert_eq!(d.to, "a+tag@x.bg, \"Doe, Jo\" <jo@x.bg>, e@x.bg");
+        assert_eq!((d.cc.as_str(), d.bcc.as_str()), ("c@x.bg", "d@x.bg"));
+        assert_eq!(d.subject, "Re: Аз 100%");
+        assert_eq!(d.body, "Hi\nthere+you");
+        assert_eq!(parse_mailto("mailto:?subject=x").to, "");
+    }
+
+    #[test]
+    fn mailto_links_cannot_attach_files_or_add_headers() {
+        let d = parse_mailto(
+            "mailto:a@x.bg?attach=/etc/passwd&attachment=/etc/passwd&from=boss@x.bg&\
+             subject=x%0D%0ABcc:%20evil@y.bg&in-reply-to=%3Cz@y%3E",
+        );
+        assert_eq!(
+            d,
+            Draft {
+                to: "a@x.bg".into(),
+                subject: "x  Bcc: evil@y.bg".into(),
+                ..Draft::default()
+            }
+        );
     }
 }

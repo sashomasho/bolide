@@ -98,6 +98,8 @@ fn text_functions_survive_unicode() {
         let _ = crate::mail::compose::eml_name(s);
         let _ = crate::mail::compose::quote(s);
         let _ = crate::mail::compose::address_of(s);
+        let _ =
+            crate::mail::compose::mailto_draft(&format!("mailto:{s}?subject=%{s}&{s}&body={s}%"));
         let _ = crate::mail::compose::signature_block(s);
         let _ = crate::mail::compose::quoted_part(s);
         let _ = crate::mail::compose::insert_signature(s, "-- \nä", "ж");
