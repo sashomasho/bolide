@@ -176,6 +176,19 @@ struct LoadedMessage {
     parse_ms: f32,
     /// Thumbnails of the image attachments, while expanded (see `request_thumbnails`).
     thumbs: Thumbs,
+    /// Has inline images to show under the text.
+    has_inline_images: bool,
+    /// Those images, once the text shows (see `request_inline_images`).
+    inline_images: InlineThumbs,
+    /// The small ones among them show too, not just how many there are.
+    show_small_images: bool,
+}
+
+/// A message's inline images, handled like `Thumbs`.
+enum InlineThumbs {
+    Idle,
+    Pending,
+    Ready(attachments::InlineImages<Arc<RenderImage>>),
 }
 
 /// A message's attachment thumbnails: made in the background once it is
@@ -188,6 +201,11 @@ enum Thumbs {
 }
 
 impl LoadedMessage {
+    /// Whether the text is what shows, not the HTML.
+    fn shows_text(&self) -> bool {
+        self.text_state.is_some() && !self.uses_blitz()
+    }
+
     fn can_toggle(&self) -> bool {
         self.blitz.is_some() && self.text_state.is_some()
     }
@@ -578,6 +596,7 @@ impl ThreadView {
             && loaded.can_toggle()
         {
             loaded.show_text = !loaded.show_text;
+            Self::request_inline_images(slot, cx);
             toggled = true;
         }
         if toggled {
@@ -585,6 +604,20 @@ impl ThreadView {
             if !self.find_query.is_empty() {
                 self.rebuild_find_matches(cx);
             }
+            cx.notify();
+        }
+    }
+
+    /// Show or hide the small inline images under a message's text.
+    fn toggle_small_images(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(Some(Ok(loaded))) = self.messages.get_mut(index).map(|s| s.loaded.as_mut()) {
+            let has_small = matches!(&loaded.inline_images,
+                InlineThumbs::Ready(images) if !images.small.is_empty());
+            if !loaded.shows_text() || !has_small {
+                return;
+            }
+            loaded.show_small_images = !loaded.show_small_images;
+            self.list_state.remeasure_items(index..index + 1);
             cx.notify();
         }
     }
@@ -1012,6 +1045,12 @@ impl Render for ThreadView {
                 let ix = this.focused_index;
                 this.toggle_quotes(ix, cx);
             }))
+            .on_action(
+                cx.listener(|this, _: &keymap::ThreadToggleSmallImages, _, cx| {
+                    let ix = this.focused_index;
+                    this.toggle_small_images(ix, cx);
+                }),
+            )
             .on_action(cx.listener(|this, _: &keymap::ThreadToggleHeaders, _, cx| {
                 let ix = this.focused_index;
                 this.toggle_headers_at(ix, cx);

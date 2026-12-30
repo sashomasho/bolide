@@ -475,9 +475,13 @@ pub const THUMB_MAX: (u32, u32) = (480, 240);
 /// Bigger image attachments get a plain chip (decoding them costs too much).
 const THUMB_MAX_BYTES: usize = 25 * 1024 * 1024;
 
-/// An image attachment we draw a thumbnail of: a common raster format, by
-/// MIME type or, for generic types, by extension.
+/// An image attachment we draw a thumbnail of.
 pub fn wants_thumbnail(att: &AttachmentMeta) -> bool {
+    att.size > 0 && att.size <= THUMB_MAX_BYTES && is_raster_image(&att.mime, &att.name)
+}
+
+/// A common raster format, by MIME type or, for generic types, by extension.
+pub fn is_raster_image(mime: &str, name: &str) -> bool {
     const MIMES: &[&str] = &[
         "image/png",
         "image/jpeg",
@@ -490,18 +494,16 @@ pub fn wants_thumbnail(att: &AttachmentMeta) -> bool {
     ];
     const EXTS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp"];
     let generic = matches!(
-        att.mime.as_str(),
+        mime,
         "application/octet-stream" | "binary/octet-stream" | ""
     );
     let by_ext = || {
-        Path::new(&att.name)
+        Path::new(name)
             .extension()
             .and_then(|e| e.to_str())
             .is_some_and(|e| EXTS.contains(&e.to_ascii_lowercase().as_str()))
     };
-    att.size > 0
-        && att.size <= THUMB_MAX_BYTES
-        && (MIMES.contains(&att.mime.as_str()) || (generic && by_ext()))
+    MIMES.contains(&mime) || (generic && by_ext())
 }
 
 /// Thumbnails of attachments `indices` of a message (decrypted if it was),
@@ -519,6 +521,69 @@ pub fn thumbnails(path: &Path, indices: &[usize]) -> Vec<(usize, image::RgbaImag
         .filter(|(ix, _)| indices.contains(ix))
         .filter_map(|(ix, part)| Some((ix, thumbnail(&part.decoded())?)))
         .collect()
+}
+
+/// Inline images under the text are at most this big (physical px).
+pub const INLINE_MAX: (u32, u32) = (1280, 960);
+
+/// A message's inline images, in order.
+#[derive(Default)]
+pub struct InlineImages<T> {
+    pub large: Vec<T>,
+    /// Mostly logos and icons in signatures (see `is_small`).
+    pub small: Vec<T>,
+}
+
+/// The images to show under a message's text (`inline_image_parts`), like
+/// `thumbnails` but within `INLINE_MAX`.
+pub fn inline_images(path: &Path) -> InlineImages<image::RgbaImage> {
+    const MAX_EACH: usize = 20;
+    let mut out = InlineImages::default();
+    let Ok(raw) = crate::mail::crypto::read_message(path) else {
+        return out;
+    };
+    let Some(msg) = crate::mail::message::parse_message(&raw) else {
+        return out;
+    };
+    for part in crate::mail::message::inline_image_parts(&msg) {
+        let bytes = part.decoded();
+        let Some(size) = dimensions(&bytes).filter(|_| bytes.len() <= THUMB_MAX_BYTES) else {
+            continue;
+        };
+        // Spacers and tracking pixels.
+        if size.0.min(size.1) < 8 {
+            continue;
+        }
+        let list = if is_small(bytes.len(), size) {
+            &mut out.small
+        } else {
+            &mut out.large
+        };
+        if list.len() < MAX_EACH {
+            list.extend(decode_fitted(&bytes, INLINE_MAX));
+        }
+    }
+    out
+}
+
+/// Whether an inline image is a small file, or as low or narrow as the logos
+/// and banners in signatures, which can be large files too.
+fn is_small(bytes: usize, (w, h): (u32, u32)) -> bool {
+    bytes < 20_000 || w.min(h) < 150
+}
+
+/// The size of an image in pixels, without decoding it.
+fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    // Decoders may panic, see `decode_fitted`.
+    std::panic::catch_unwind(|| {
+        image::ImageReader::new(std::io::Cursor::new(bytes))
+            .with_guessed_format()
+            .ok()?
+            .into_dimensions()
+            .ok()
+    })
+    .ok()
+    .flatten()
 }
 
 /// `bytes` decoded for the thumbnail: see `decode_fitted`.
@@ -591,6 +656,19 @@ mod tests {
         assert_eq!(t.dimensions(), (480, 120), "aspect kept");
         assert_eq!(t.get_pixel(0, 0).0, [0, 0, 255, 255], "red, as BGRA");
         assert!(thumbnail(b"not an image").is_none());
+    }
+
+    #[::core::prelude::v1::test]
+    fn small_images_are_told_by_file_size_and_shorter_side() {
+        let mut png = Vec::new();
+        image::RgbaImage::new(600, 94)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        assert_eq!(dimensions(&png), Some((600, 94)));
+        assert_eq!(dimensions(b"not an image"), None);
+        assert!(is_small(90_000, (600, 94)));
+        assert!(is_small(5_000, (600, 400)));
+        assert!(!is_small(20_000, (320, 150)));
     }
 
     #[::core::prelude::v1::test]

@@ -584,6 +584,22 @@ impl ThreadView {
         }
         if !loaded.encrypted || loaded.partly_encrypted {
             out.push(self.render_card_body(ix, view, cx));
+            if loaded.shows_text()
+                && let InlineThumbs::Ready(images) = &loaded.inline_images
+                && !(images.large.is_empty() && images.small.is_empty())
+            {
+                out.push(
+                    Self::render_inline_images(
+                        ix,
+                        images,
+                        loaded.show_small_images,
+                        view,
+                        window,
+                        cx,
+                    )
+                    .into_any_element(),
+                );
+            }
         }
         for (fx, f) in loaded.filtered.iter().enumerate() {
             out.push(Self::render_filtered_part(ix, fx, f, cx));

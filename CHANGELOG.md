@@ -36,6 +36,9 @@ All notable changes to Bolide are listed here. Versions follow
   or press `z` for all in the message (`toggle-quotes`). The same goes for the older messages
   Outlook leaves below a reply, except in forwarded mail
 - paragraphs in plain-text messages have slightly larger gaps between them
+- images inside a message, like photos and screenshots, show under its plain text too; a
+  "+3 small images" link or `I` (`toggle-small-images`) shows the small ones, mostly logos in
+  signatures
 - replies in a thread are indented up to 12 levels instead of 5, in smaller steps, so long exchanges
   keep their shape
 

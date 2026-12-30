@@ -130,6 +130,7 @@ actions!(
         ThreadDecrypt,
         ThreadToggleHtml,
         ThreadToggleQuotes,
+        ThreadToggleSmallImages,
         ThreadToggleHeaders,
         ThreadToggleRecipients,
         ThreadArchive,

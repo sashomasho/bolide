@@ -158,6 +158,10 @@ pub const HELP_SECTIONS: &[HelpSection] = &[
                 description: "Show / hide long quotes and earlier messages in plain text",
             },
             HelpEntry {
+                keys: "I",
+                description: "Show / hide small images (logos, icons) under plain text",
+            },
+            HelpEntry {
                 keys: ".",
                 description: "Show / hide all header fields of focused message",
             },

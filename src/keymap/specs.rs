@@ -286,6 +286,13 @@ pub(super) fn configurable_specs() -> Vec<BindSpec> {
         ),
         spec!(
             "thread",
+            "toggle-small-images",
+            THREAD,
+            &["shift-i"],
+            ThreadToggleSmallImages
+        ),
+        spec!(
+            "thread",
             "toggle-headers",
             THREAD,
             &["."],

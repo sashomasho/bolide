@@ -39,6 +39,7 @@ impl ThreadView {
             && loaded.text_state.is_some()
         {
             loaded.show_text = true;
+            Self::request_inline_images(&mut self.messages[ix], cx);
         }
         self.remeasure_message(id, cx);
     }
@@ -174,6 +175,9 @@ impl ThreadView {
                     _subscriptions: subscriptions,
                     parse_ms,
                     thumbs: Thumbs::Idle,
+                    has_inline_images: email.inline_images,
+                    inline_images: InlineThumbs::Idle,
+                    show_small_images: false,
                 }
             })
             .map_err(|err| format!("Failed to load {}: {err:#}", slot.meta.path.display()));
@@ -202,8 +206,10 @@ impl ThreadView {
     }
 
     /// Start making the thumbnails of an expanded message's image attachments
-    /// (`[display] attachment-thumbnails`), unless they are made or being made.
+    /// (`[display] attachment-thumbnails`), unless they are made or being made,
+    /// and of its inline images.
     pub(super) fn request_thumbnails(slot: &mut MessageSlot, cx: &mut Context<Self>) {
+        Self::request_inline_images(slot, cx);
         if !slot.expanded || !AppConfig::global(cx).attachment_thumbnails {
             return;
         }
@@ -253,10 +259,64 @@ impl ThreadView {
         .detach();
     }
 
-    /// Free a collapsed message's thumbnails (GPU textures included).
+    /// Start decoding the inline images of an expanded message that shows its
+    /// text, unless they are decoded or being decoded. The HTML has its own.
+    pub(super) fn request_inline_images(slot: &mut MessageSlot, cx: &mut Context<Self>) {
+        let Some(Ok(loaded)) = slot.loaded.as_mut() else {
+            return;
+        };
+        if !slot.expanded
+            || !loaded.has_inline_images
+            || !loaded.shows_text()
+            || !matches!(loaded.inline_images, InlineThumbs::Idle)
+        {
+            return;
+        }
+        loaded.inline_images = InlineThumbs::Pending;
+        let (id, path) = (slot.meta.id.clone(), slot.meta.path.clone());
+        cx.spawn(async move |this, cx| {
+            let made = cx
+                .background_executor()
+                .spawn(async move { attachments::inline_images(&path) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(slot) = this.messages.iter_mut().find(|s| s.meta.id == id) else {
+                    return;
+                };
+                let Some(Ok(loaded)) = slot.loaded.as_mut() else {
+                    return;
+                };
+                // Collapsed (or reloaded) meanwhile: not wanted now.
+                if !slot.expanded || !matches!(loaded.inline_images, InlineThumbs::Pending) {
+                    return;
+                }
+                let textures = |images: Vec<image::RgbaImage>| {
+                    images
+                        .into_iter()
+                        .map(|img| Arc::new(RenderImage::new(smallvec![Frame::new(img)])))
+                        .collect()
+                };
+                loaded.inline_images = InlineThumbs::Ready(attachments::InlineImages {
+                    large: textures(made.large),
+                    small: textures(made.small),
+                });
+                this.remeasure_message(&id, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Free a collapsed message's thumbnails and inline images (GPU textures
+    /// included).
     pub(super) fn drop_thumbnails(loaded: &mut LoadedMessage, window: &mut Window) {
         if let Thumbs::Ready(map) = std::mem::replace(&mut loaded.thumbs, Thumbs::Idle) {
             for img in map.into_values() {
+                let _ = window.drop_image(img);
+            }
+        }
+        let inline = std::mem::replace(&mut loaded.inline_images, InlineThumbs::Idle);
+        if let InlineThumbs::Ready(images) = inline {
+            for img in images.large.into_iter().chain(images.small) {
                 let _ = window.drop_image(img);
             }
         }

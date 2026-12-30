@@ -33,6 +33,8 @@ pub struct ParsedEmail {
     pub plain_text: String,
     /// Downloadable/openable MIME attachments (excluding `cid:` inline images and signatures).
     pub attachments: Vec<AttachmentMeta>,
+    /// Has inline images to show with the text (`inline_image_parts`).
+    pub inline_images: bool,
     /// Calendar invites among the parts (`calendar.rs`), shown as event cards.
     pub events: Vec<CalendarEvent>,
     /// Has a `multipart/signed` part (verified separately, `crypto.rs`).
@@ -249,6 +251,7 @@ pub(crate) fn parse_rfc822_unguarded(raw: &[u8], source_label: String) -> Result
         text_converted: real_text_parts.is_empty() && !real_html_parts.is_empty(),
         plain_text,
         attachments,
+        inline_images: inline_image_parts(&message).next().is_some(),
         events,
         signed: crate::mail::crypto::has_signature(&message),
         encrypted: crate::mail::crypto::is_encrypted(&message),
@@ -313,11 +316,10 @@ fn is_crypto_wrapper_mime(mime: &str) -> bool {
     )
 }
 
-/// All downloadable/openable attachment parts in document order: every part
-/// `mail-parser` classifies as an attachment plus inline/binary parts embedded
-/// in body lists (e.g. Apple Mail inline photos), excluding `cid:` inline
-/// parts (rendered inside the HTML body) and PGP/S/MIME signature parts.
-pub fn attachment_parts<'a>(msg: &'a Message<'a>) -> impl Iterator<Item = MessagePart<'a>> {
+/// Every file in the message, in document order: the parts `mail-parser`
+/// classifies as attachments plus inline/binary parts embedded in body lists
+/// (e.g. Apple Mail inline photos), without PGP/S/MIME signature parts.
+fn file_parts<'a>(msg: &'a Message<'a>) -> impl Iterator<Item = MessagePart<'a>> {
     let mut parts: Vec<MessagePart<'a>> = msg.attachments().collect();
     let mut seen: HashSet<PartId> = parts.iter().map(|p| p.id()).collect();
     for p in msg.text_body().chain(msg.html_body()) {
@@ -328,12 +330,31 @@ pub fn attachment_parts<'a>(msg: &'a Message<'a>) -> impl Iterator<Item = Messag
     parts.sort_by_key(|p| p.id());
     parts
         .into_iter()
-        .filter(|p| {
-            !p.content_disposition().is_some_and(|d| d.is_inline()) || p.content_id().is_none()
-        })
         .filter(|p| !is_crypto_wrapper_mime(&part_mime(p)))
         // The ciphertext and its control part are nothing to open.
         .filter(|p| !crate::mail::crypto::inside_encrypted(p))
+}
+
+/// Whether the HTML body shows this part, by its `cid:`.
+fn is_inline_cid(part: &MessagePart<'_>) -> bool {
+    part.content_disposition().is_some_and(|d| d.is_inline()) && part.content_id().is_some()
+}
+
+/// The downloadable/openable parts: all files but `cid:` inline ones.
+pub fn attachment_parts<'a>(msg: &'a Message<'a>) -> impl Iterator<Item = MessagePart<'a>> {
+    file_parts(msg).filter(|p| !is_inline_cid(p))
+}
+
+/// The `cid:` inline images, to show with the text, which has no place for
+/// them.
+pub fn inline_image_parts<'a>(msg: &'a Message<'a>) -> impl Iterator<Item = MessagePart<'a>> {
+    file_parts(msg).filter(|p| {
+        is_inline_cid(p)
+            && crate::mail::attachments::is_raster_image(
+                &part_mime(p),
+                p.attachment_name().unwrap_or(""),
+            )
+    })
 }
 
 /// Extract attachment metadata in the exact index order used by [`attachment_parts`].
@@ -1323,6 +1344,7 @@ pub fn sample_email() -> ParsedEmail {
                 .to_string(),
         ),
         attachments: Vec::new(),
+        inline_images: false,
         events: Vec::new(),
         signed: false,
         encrypted: false,
@@ -1849,6 +1871,52 @@ mod tests {
         assert_eq!(parsed.attachments[0].name, "report.pdf");
         assert_eq!(parsed.attachments[0].mime, "application/pdf");
         assert_eq!(parsed.attachments[0].size, 9);
+    }
+
+    #[test]
+    fn inline_images_go_with_the_text() {
+        let b64 = |len: usize| base64::engine::general_purpose::STANDARD.encode(vec![7u8; len]);
+        let part = |mime: &str, how: &str, len: usize| {
+            format!(
+                "--B\r\nContent-Type: {mime}\r\nContent-Disposition: {how}\r\n\
+                 Content-ID: <i{len}>\r\nContent-Transfer-Encoding: base64\r\n\r\n{}\r\n",
+                b64(len)
+            )
+        };
+        let mail = |parts: &str| {
+            format!(
+                "From: a@x.bg\r\nMIME-Version: 1.0\r\n\
+                 Content-Type: multipart/related; boundary=\"B\"\r\n\r\n\
+                 --B\r\nContent-Type: text/html\r\n\r\n<p>Hi <img src=\"cid:i30000\"></p>\r\n\
+                 {parts}--B--\r\n"
+            )
+        };
+        let raw = mail(&format!(
+            "{}{}{}{}",
+            part("image/png", "inline", 500),
+            part("image/png", "inline", 30_000),
+            part("application/pdf", "inline", 30_001),
+            part("image/jpeg", "attachment", 30_002),
+        ));
+        let msg = parse_message(raw.as_bytes()).unwrap();
+        let sizes: Vec<usize> = inline_image_parts(&msg)
+            .map(|p| p.decoded().len())
+            .collect();
+        assert_eq!(sizes, [500, 30_000]);
+        let email = parse_rfc822(raw.as_bytes(), String::new()).unwrap();
+        assert!(email.inline_images);
+        assert_eq!(
+            email.attachments.len(),
+            1,
+            "the images shown aren't attachments"
+        );
+
+        let raw = mail(&part("image/png", "attachment", 500));
+        assert!(
+            !parse_rfc822(raw.as_bytes(), String::new())
+                .unwrap()
+                .inline_images
+        );
     }
 
     #[test]

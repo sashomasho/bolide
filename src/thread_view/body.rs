@@ -238,6 +238,86 @@ impl ThreadView {
         strip
     }
 
+    /// The message's inline images, under its text: the large ones, then how
+    /// many small ones there are, which a click shows.
+    pub(super) fn render_inline_images(
+        msg_ix: usize,
+        images: &attachments::InlineImages<Arc<RenderImage>>,
+        show_small: bool,
+        view: &Entity<Self>,
+        window: &mut Window,
+        cx: &App,
+    ) -> Div {
+        // `width` from the image's pixels; narrower if the message is.
+        let row = |images: &[Arc<RenderImage>], width: fn(f32) -> f32| {
+            div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_start()
+                .gap_2()
+                .children(images.iter().map(|image| {
+                    let size = image.size(0);
+                    let (w, h) = (size.width.0 as f32, size.height.0 as f32);
+                    div()
+                        .w(px(width(w)))
+                        .max_w_full()
+                        .aspect_ratio(w / h)
+                        .child(img(image.clone()).size_full().rounded_md())
+                }))
+        };
+        let count = images.small.len();
+        let label = match (show_small, count) {
+            (true, _) => "▾ Hide small images".to_string(),
+            (false, 1) => "▸ +1 small image".to_string(),
+            (false, _) => format!("▸ +{count} small images"),
+        };
+        div()
+            .w_full()
+            .px_4()
+            .pb_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            // Half its pixels: sharp on HiDPI.
+            .when(!images.large.is_empty(), |el| {
+                el.child(row(&images.large, |w| w / 2.0))
+            })
+            .when(count > 0, |el| {
+                el.child(
+                    div().flex().child(
+                        div()
+                            .id(("small-images", msg_ix))
+                            .text_sm()
+                            .italic()
+                            .text_color(cx.theme().link)
+                            .cursor_pointer()
+                            .hover(|s| s.underline())
+                            .tooltip(|window, cx| {
+                                Tooltip::new("Show / hide small images")
+                                    .action(&keymap::ThreadToggleSmallImages, None)
+                                    .build(window, cx)
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                window.listener_for(
+                                    view,
+                                    move |this, _: &MouseDownEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        this.toggle_small_images(msg_ix, cx);
+                                    },
+                                ),
+                            )
+                            .child(label),
+                    ),
+                )
+            })
+            .when(show_small && count > 0, |el| {
+                el.child(row(&images.small, |w| w.min(320.0)))
+            })
+    }
+
     /// Open the lightbox on an attachment; it steps through the message's
     /// images that have a thumbnail.
     fn preview_attachment(&self, msg_ix: usize, att_index: usize, cx: &mut Context<Self>) {
