@@ -115,6 +115,29 @@ pub enum ThreadViewEvent {
     OpenCompose(ComposeStart),
 }
 
+impl ThreadViewEvent {
+    /// Whether it acts on messages of the mailbox, by their id or by their
+    /// place in a list. An email that is only an attachment is in neither.
+    /// Every event is named, so that a new one has to choose.
+    fn needs_mailbox(&self) -> bool {
+        match self {
+            Self::StepThread(_)
+            | Self::MutateThreadTags { .. }
+            | Self::MutateMessagesTags { .. }
+            | Self::PromptMessagesTags { .. }
+            | Self::OpenCompose(_) => true,
+            Self::Close
+            | Self::OpenSearchNewTab(_)
+            | Self::OpenContextMenu(_)
+            | Self::Toast(..)
+            | Self::PreviewAttachments { .. }
+            | Self::AttachmentAction { .. }
+            | Self::OpenAttachmentMenu { .. }
+            | Self::OpenAttachments { .. } => false,
+        }
+    }
+}
+
 /// A filtered part as shown: its output as selectable text (none if it failed).
 struct FilteredView {
     part: FilteredPart,
@@ -123,6 +146,8 @@ struct FilteredView {
 
 /// The signature check of a loaded message (`crypto::verify_message`).
 enum SigCheck {
+    /// notmuch checks messages of the mailbox, by id; this is an attachment.
+    NotInMailbox,
     Checking,
     Done(Option<Signatures>),
     Failed(String),
@@ -235,6 +260,8 @@ struct PanelText {
 
 struct MessageSlot {
     meta: ThreadMessageMeta,
+    /// Only an attachment of another message (see `ThreadView::attached_to`).
+    attached: bool,
     expanded: bool,
     /// Show all RFC 5322 headers of this message (`.` toggle).
     show_headers: bool,
@@ -263,6 +290,7 @@ struct MessageSlot {
 impl MessageSlot {
     fn new(meta: ThreadMessageMeta, expanded: bool) -> Self {
         Self {
+            attached: false,
             recipients: Rc::new(Recipients::parse(&meta.to, &meta.cc)),
             meta,
             expanded,
@@ -371,6 +399,9 @@ pub struct ThreadView {
     /// Shown in the preview pane beside the list: no back button, and it
     /// leaves focus with the list when it opens.
     preview: bool,
+    /// The subject of the message this email is attached to, when it is not
+    /// in the mailbox itself. It is read-only then: see `refuses`.
+    attached_to: Option<String>,
     /// Width of the header row at the last layout, to fit its buttons.
     toolbar_width: Rc<Cell<Option<Pixels>>>,
 }
@@ -387,8 +418,57 @@ impl Focusable for ThreadView {
 }
 
 impl ThreadView {
+    /// A read-only view of an email (`attached_thread`) that came attached to
+    /// the message with subject `attached_to`. Its remote images stay blocked
+    /// until asked for, whatever the setting: it may not be what it claims.
+    #[allow(dead_code, reason = "used once attached emails open in a tab")]
+    pub fn attached(
+        detail: ThreadDetail,
+        attached_to: String,
+        default_use_textview: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let attached_to = Some(attached_to);
+        Self::build(
+            detail,
+            attached_to,
+            false,
+            default_use_textview,
+            false,
+            window,
+            cx,
+        )
+    }
+
     pub fn new(
         detail: ThreadDetail,
+        allow_remote_images: bool,
+        default_use_textview: bool,
+        preview: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::build(
+            detail,
+            None,
+            allow_remote_images,
+            default_use_textview,
+            preview,
+            window,
+            cx,
+        )
+    }
+
+    /// Whether `event` can't be carried out as this email is only an
+    /// attachment. The app asks before it handles any event.
+    pub fn refuses(&self, event: &ThreadViewEvent) -> bool {
+        self.attached_to.is_some() && event.needs_mailbox()
+    }
+
+    fn build(
+        detail: ThreadDetail,
+        attached_to: Option<String>,
         allow_remote_images: bool,
         default_use_textview: bool,
         preview: bool,
@@ -419,7 +499,9 @@ impl ThreadView {
                 } else {
                     ix == last_ix
                 };
-                MessageSlot::new(meta, expanded)
+                let mut slot = MessageSlot::new(meta, expanded);
+                slot.attached = attached_to.is_some();
+                slot
             })
             .collect();
 
@@ -469,6 +551,7 @@ impl ThreadView {
         Self {
             focus_handle,
             preview,
+            attached_to,
             toolbar_width: Rc::default(),
             inner_focus: None,
             hovered_link: None,
@@ -1149,6 +1232,7 @@ impl Render for ThreadView {
             .bg(bg)
             .text_color(fg)
             .child(self.render_header(window, cx))
+            .children(self.render_attached_note(cx))
             .when(self.find_open || !self.find_query.is_empty(), |el| {
                 el.child(self.render_find_bar(cx))
             })

@@ -1,6 +1,7 @@
 use crate::mail::attachments::{AttachmentMeta, part_name};
 use crate::mail::calendar::{self, CalendarEvent};
 use crate::mail::html2text::{self, Converted, Piece};
+use crate::mail::notmuch_db::{DbRevision, ThreadDetail, ThreadMessageMeta};
 use anyhow::{Context, Result, bail};
 use base64::Engine;
 use mail_parser::{AddressList, HeaderForm, Message, MessageParser, MessagePart, PartId, PartKind};
@@ -9,6 +10,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 #[derive(Clone, Debug)]
@@ -442,6 +444,40 @@ fn format_address(addr: Option<AddressList<'_>>) -> Option<String> {
     } else {
         Some(formatted.join(", "))
     }
+}
+
+/// The one-message "thread" of an email that came attached to another, from
+/// its file. Its id is made up: the `Message-ID` it claims may be that of a
+/// message in the mailbox, which must not be taken for this one.
+#[allow(dead_code, reason = "used once attached emails open in a tab")]
+pub fn attached_thread(path: &Path) -> Result<ThreadDetail> {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let raw = fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
+    let msg = parse_headers(&raw).context("failed to parse RFC 5322 / MIME email")?;
+    // Spaces: never the id of a message notmuch knows.
+    let id = format!("attached email {}", NEXT.fetch_add(1, Ordering::Relaxed));
+    let subject = msg.subject().unwrap_or("(No subject)").trim().to_string();
+    let meta = ThreadMessageMeta {
+        id: id.clone(),
+        path: path.to_path_buf(),
+        depth: 0,
+        from: format_address(msg.from()).unwrap_or_else(|| "(Unknown sender)".into()),
+        to: format_address(msg.to()).unwrap_or_default(),
+        cc: format_address(msg.cc()).unwrap_or_default(),
+        date: msg.date().map_or(0, |d| d.to_timestamp()),
+        subject: subject.clone(),
+        tags: Vec::new(),
+        unread: false,
+    };
+    Ok(ThreadDetail {
+        thread_id: id,
+        subject,
+        messages: vec![meta],
+        revision: DbRevision {
+            uuid: String::new(),
+            revision: 0,
+        },
+    })
 }
 
 /// Replace `cid:...` references (case-insensitively, including percent-encoded `@`)
@@ -1972,6 +2008,29 @@ mod tests {
         let email = mail("mixed", &[("text/plain", "The letter"), letter]);
         assert_eq!(email.html.as_deref(), Some(letter.1));
         assert_eq!(email.plain_text, "The letter");
+    }
+
+    #[test]
+    fn an_attached_email_never_has_the_id_it_claims() {
+        let path = std::env::temp_dir().join(format!("bolide-attached-{}.eml", std::process::id()));
+        let raw = "From: Ann <a@x.bg>\r\nTo: b@x.bg\r\nSubject: Hi\r\n\
+                   Date: Fri, 11 Dec 2026 01:00:00 +0000\r\nMessage-ID: <real@x.bg>\r\n\r\nText\r\n";
+        fs::write(&path, raw).unwrap();
+        let (one, two) = (
+            attached_thread(&path).unwrap(),
+            attached_thread(&path).unwrap(),
+        );
+        fs::remove_file(&path).unwrap();
+
+        let m = &one.messages[0];
+        assert_eq!(
+            (m.from.as_str(), m.subject.as_str()),
+            ("Ann <a@x.bg>", "Hi")
+        );
+        assert_eq!(m.date, 1_796_950_800);
+        assert!(m.id.contains(' ') && !m.id.contains("real"), "{}", m.id);
+        assert_eq!(m.id, one.thread_id);
+        assert_ne!(one.thread_id, two.thread_id, "each has its own");
     }
 
     #[test]

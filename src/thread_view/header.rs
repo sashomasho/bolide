@@ -118,6 +118,34 @@ impl ThreadView {
         self.toggle_panel_at(ix, false, cx);
     }
 
+    /// Under the header of an attached email: where it came from.
+    pub(super) fn render_attached_note(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let outer = self.attached_to.as_ref()?;
+        let theme = cx.theme();
+        Some(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_1p5()
+                .bg(theme.secondary)
+                .border_b_1()
+                .border_color(theme.border)
+                .text_xs()
+                .child(
+                    lucide_icon("paperclip")
+                        .size_3p5()
+                        .flex_shrink_0()
+                        .text_color(theme.warning),
+                )
+                .child(div().min_w_0().truncate().child(format!(
+                    "Attached to: {outer} · not in your mailbox, so its sender and date are unconfirmed"
+                ))),
+        )
+    }
+
     pub(super) fn render_header(
         &self,
         window: &Window,
@@ -365,6 +393,12 @@ impl ThreadView {
             Tool::Sep,
         ]);
 
+        // All of the above act on messages of the mailbox.
+        let attached = self.attached_to.is_some();
+        if attached {
+            tools.clear();
+        }
+
         let focused_has_att = self.focused_has_attachments();
         let any_has_att = focused_has_att
             || self.messages.iter().any(|m| {
@@ -424,19 +458,25 @@ impl ThreadView {
                 on(|this, window, cx| this.toggle_expand_all(window, cx)),
             ));
         }
-        tools.push(Tool::button(
-            "tv-undo",
-            "undo-2",
-            "Undo last tag change (u)",
-            false,
-            true,
-            MenuRun::new(|window, cx| window.dispatch_action(Box::new(keymap::UndoTag), cx)),
-        ));
+        if !attached {
+            tools.push(Tool::button(
+                "tv-undo",
+                "undo-2",
+                "Undo last tag change (u)",
+                false,
+                true,
+                MenuRun::new(|window, cx| window.dispatch_action(Box::new(keymap::UndoTag), cx)),
+            ));
+        }
 
         // Room left for the buttons: the row less its padding, the nav
         // buttons, the subject's least width, the position badge, the marks
         // pill, and the gaps between them.
-        let nav_buttons = if self.preview { 2.0 } else { 3.0 };
+        let nav_buttons = match (self.preview, attached) {
+            (_, true) => 1.0,
+            (true, _) => 2.0,
+            _ => 3.0,
+        };
         let fixed_rem = 1.5
             + nav_buttons * 1.75
             + (nav_buttons - 1.0) * 0.125
@@ -472,30 +512,32 @@ impl ThreadView {
                     })),
                 )
             })
-            .child(
-                tool_btn(
-                    "tv-prev-thread",
-                    "chevron-up",
-                    "Previous thread (K)".to_string(),
-                    false,
-                    true,
+            .when(!attached, |el| {
+                el.child(
+                    tool_btn(
+                        "tv-prev-thread",
+                        "chevron-up",
+                        "Previous thread (K)".to_string(),
+                        false,
+                        true,
+                    )
+                    .on_click(cx.listener(|_this, _, _, cx| {
+                        cx.emit(ThreadViewEvent::StepThread(-1));
+                    })),
                 )
-                .on_click(cx.listener(|_this, _, _, cx| {
-                    cx.emit(ThreadViewEvent::StepThread(-1));
-                })),
-            )
-            .child(
-                tool_btn(
-                    "tv-next-thread",
-                    "chevron-down",
-                    "Next thread (J)".to_string(),
-                    false,
-                    true,
+                .child(
+                    tool_btn(
+                        "tv-next-thread",
+                        "chevron-down",
+                        "Next thread (J)".to_string(),
+                        false,
+                        true,
+                    )
+                    .on_click(cx.listener(|_this, _, _, cx| {
+                        cx.emit(ThreadViewEvent::StepThread(1));
+                    })),
                 )
-                .on_click(cx.listener(|_this, _, _, cx| {
-                    cx.emit(ThreadViewEvent::StepThread(1));
-                })),
-            );
+            });
 
         let pos_badge = if total > 0 {
             let cur = self.focused_index.min(total - 1) + 1;

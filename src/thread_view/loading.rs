@@ -55,7 +55,7 @@ impl ThreadView {
         }
         // Built from the previous load, if any (the file moved).
         slot.headers_panel = None;
-        let msg_id = slot.meta.id.clone();
+        let (msg_id, attached) = (slot.meta.id.clone(), slot.attached);
         let mut parsed_cc: Option<String> = None;
         let t0 = std::time::Instant::now();
         let result = load_email(&slot.meta.path)
@@ -154,7 +154,11 @@ impl ThreadView {
                     || (text_state.is_some() && (default_use_textview || blitz_failed));
                 LoadedMessage {
                     signed,
-                    sigs: SigCheck::Checking,
+                    sigs: if attached {
+                        SigCheck::NotInMailbox
+                    } else {
+                        SigCheck::Checking
+                    },
                     encrypted,
                     partly_encrypted,
                     decrypted,
@@ -193,10 +197,11 @@ impl ThreadView {
         if run_filters {
             Self::run_part_filters(msg_id.clone(), slot.meta.path.clone(), cx);
         }
-        if signed {
+        if signed && !attached {
             Self::run_verify(msg_id, slot.meta.path.clone(), cx);
         }
         if encrypted
+            && !attached
             && (slot.decrypt_asked || AppConfig::global(cx).auto_decrypt)
             && slot.decrypt_error.is_none()
         {
@@ -368,6 +373,10 @@ impl ThreadView {
     /// Incrementally refresh this thread if external changes touched any of its
     /// messages (e.g. a new reply arrived or another client changed tags).
     pub fn on_db_revision(&mut self, rev: DbRevision, cx: &mut Context<Self>) {
+        // Not in the database.
+        if self.attached_to.is_some() {
+            return;
+        }
         if self.seen_rev.uuid == rev.uuid && self.seen_rev.revision >= rev.revision {
             return;
         }

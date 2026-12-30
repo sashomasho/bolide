@@ -130,7 +130,10 @@ impl ThreadView {
             .messages
             .get(ix)
             .is_some_and(|s| matches!(&s.loaded, Some(Ok(l)) if l.encrypted));
-        if encrypted {
+        // Not for an email that is only an attachment: what acts on messages
+        // of the mailbox.
+        let in_mailbox = self.attached_to.is_none();
+        if encrypted && in_mailbox {
             items.push(item(
                 "lock-open",
                 "Decrypt".into(),
@@ -138,43 +141,45 @@ impl ThreadView {
                 on_msg(|this, _, _, cx| this.decrypt_focused(cx)),
             ));
         }
-        items.extend([
-            item(
-                "reply",
-                "Reply".into(),
-                key(&keymap::ThreadReply),
-                on_msg(|this, _, _, cx| this.reply_focused(false, cx)),
-            ),
-            item(
-                "reply-all",
-                "Reply all".into(),
-                key(&keymap::ThreadReplyAll),
-                on_msg(|this, _, _, cx| this.reply_focused(true, cx)),
-            ),
-            item(
-                "forward",
-                "Forward".into(),
-                key(&keymap::ThreadForward),
-                on_msg(|this, _, _, cx| this.forward_focused(false, cx)),
-            ),
-            item(
-                "paperclip",
-                "Forward as attachment".into(),
-                key(&keymap::ThreadForwardAttached),
-                on_msg(|this, _, _, cx| this.forward_focused(true, cx)),
-            ),
-            MenuItem::Separator,
-            item(
-                if expanded {
-                    "fold-vertical"
-                } else {
-                    "unfold-vertical"
-                },
-                if expanded { "Collapse" } else { "Expand" }.into(),
-                key(&keymap::ThreadToggleMessage),
-                on_msg(|this, ix, window, cx| this.toggle_message(ix, window, cx)),
-            ),
-        ]);
+        if in_mailbox {
+            items.extend([
+                item(
+                    "reply",
+                    "Reply".into(),
+                    key(&keymap::ThreadReply),
+                    on_msg(|this, _, _, cx| this.reply_focused(false, cx)),
+                ),
+                item(
+                    "reply-all",
+                    "Reply all".into(),
+                    key(&keymap::ThreadReplyAll),
+                    on_msg(|this, _, _, cx| this.reply_focused(true, cx)),
+                ),
+                item(
+                    "forward",
+                    "Forward".into(),
+                    key(&keymap::ThreadForward),
+                    on_msg(|this, _, _, cx| this.forward_focused(false, cx)),
+                ),
+                item(
+                    "paperclip",
+                    "Forward as attachment".into(),
+                    key(&keymap::ThreadForwardAttached),
+                    on_msg(|this, _, _, cx| this.forward_focused(true, cx)),
+                ),
+                MenuItem::Separator,
+            ]);
+        }
+        items.extend([item(
+            if expanded {
+                "fold-vertical"
+            } else {
+                "unfold-vertical"
+            },
+            if expanded { "Collapse" } else { "Expand" }.into(),
+            key(&keymap::ThreadToggleMessage),
+            on_msg(|this, ix, window, cx| this.toggle_message(ix, window, cx)),
+        )]);
         if can_toggle_html {
             items.push(item(
                 other_icon,
@@ -232,40 +237,44 @@ impl ThreadView {
                 enabled: has_attachments,
                 run: on_msg(|this, _, _, cx| this.open_attachments_modal(cx)),
             },
-            MenuItem::Separator,
-            item(
-                if has("unread") { "mail-open" } else { "mail" },
-                format!(
-                    "{}{n}",
-                    if has("unread") {
-                        "Mark read"
-                    } else {
-                        "Mark unread"
-                    }
-                ),
-                key(&keymap::ThreadToggleUnread),
-                run(Self::toggle_unread_targets),
-            ),
-            item(
-                "star",
-                format!("{}{n}", if has("flagged") { "Unflag" } else { "Flag" }),
-                key(&keymap::ThreadToggleFlag),
-                run(Self::toggle_flag_targets),
-            ),
-            item(
-                "tag",
-                format!("Edit tags…{n}"),
-                key(&keymap::ThreadEditTags),
-                run(Self::edit_tags_on_target_messages),
-            ),
-            MenuItem::Separator,
-            item(
-                if on_marked { "square-check" } else { "square" },
-                if on_marked { "Unmark" } else { "Mark" }.into(),
-                key(&keymap::ThreadToggleMark),
-                on_msg(|this, ix, _, cx| this.toggle_mark_at(ix, false, cx)),
-            ),
         ]);
+        if in_mailbox {
+            items.extend([
+                MenuItem::Separator,
+                item(
+                    if has("unread") { "mail-open" } else { "mail" },
+                    format!(
+                        "{}{n}",
+                        if has("unread") {
+                            "Mark read"
+                        } else {
+                            "Mark unread"
+                        }
+                    ),
+                    key(&keymap::ThreadToggleUnread),
+                    run(Self::toggle_unread_targets),
+                ),
+                item(
+                    "star",
+                    format!("{}{n}", if has("flagged") { "Unflag" } else { "Flag" }),
+                    key(&keymap::ThreadToggleFlag),
+                    run(Self::toggle_flag_targets),
+                ),
+                item(
+                    "tag",
+                    format!("Edit tags…{n}"),
+                    key(&keymap::ThreadEditTags),
+                    run(Self::edit_tags_on_target_messages),
+                ),
+                MenuItem::Separator,
+                item(
+                    if on_marked { "square-check" } else { "square" },
+                    if on_marked { "Unmark" } else { "Mark" }.into(),
+                    key(&keymap::ThreadToggleMark),
+                    on_msg(|this, ix, _, cx| this.toggle_mark_at(ix, false, cx)),
+                ),
+            ]);
+        }
         if !self.marked.is_empty() {
             items.push(item(
                 "x",
@@ -304,57 +313,63 @@ impl ThreadView {
                 None,
                 copy("subject", m.subject.clone()),
             ),
-            item(
+        ]);
+        if in_mailbox {
+            items.push(item(
                 "fingerprint-pattern",
                 "Copy message query".into(),
                 None,
                 copy("query", format!("id:{}", m.id)),
-            ),
-            item(
-                "file-code",
-                "View source".into(),
-                None,
-                on_msg(|this, ix, _, cx| this.view_source(ix, cx)),
-            ),
-            MenuItem::Separator,
-            item(
-                if thread_has("inbox") {
-                    "archive"
-                } else {
-                    "inbox"
-                },
-                if thread_has("inbox") {
-                    "Archive thread"
-                } else {
-                    "Thread back to inbox"
-                }
-                .into(),
-                key(&keymap::ThreadArchive),
-                run(Self::toggle_archive_thread),
-            ),
-            item(
-                "shield-alert",
-                if thread_has("spam") {
-                    "Thread not spam"
-                } else {
-                    "Spam thread"
-                }
-                .into(),
-                key(&keymap::ThreadSpam),
-                run(Self::spam_thread),
-            ),
-            item(
-                "trash",
-                if thread_has("deleted") {
-                    "Undelete thread"
-                } else {
-                    "Delete thread"
-                }
-                .into(),
-                key(&keymap::ThreadDelete),
-                run(Self::delete_thread),
-            ),
-        ]);
+            ));
+        }
+        items.push(item(
+            "file-code",
+            "View source".into(),
+            None,
+            on_msg(|this, ix, _, cx| this.view_source(ix, cx)),
+        ));
+        if in_mailbox {
+            items.extend([
+                MenuItem::Separator,
+                item(
+                    if thread_has("inbox") {
+                        "archive"
+                    } else {
+                        "inbox"
+                    },
+                    if thread_has("inbox") {
+                        "Archive thread"
+                    } else {
+                        "Thread back to inbox"
+                    }
+                    .into(),
+                    key(&keymap::ThreadArchive),
+                    run(Self::toggle_archive_thread),
+                ),
+                item(
+                    "shield-alert",
+                    if thread_has("spam") {
+                        "Thread not spam"
+                    } else {
+                        "Spam thread"
+                    }
+                    .into(),
+                    key(&keymap::ThreadSpam),
+                    run(Self::spam_thread),
+                ),
+                item(
+                    "trash",
+                    if thread_has("deleted") {
+                        "Undelete thread"
+                    } else {
+                        "Delete thread"
+                    }
+                    .into(),
+                    key(&keymap::ThreadDelete),
+                    run(Self::delete_thread),
+                ),
+            ]);
+        }
 
         let header = if on_marked && targets.len() > 1 {
             format!("{} messages marked", targets.len())

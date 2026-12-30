@@ -39,7 +39,8 @@ impl ThreadView {
     /// Decrypt the message of `slot` in the background (GnuPG may ask for
     /// the passphrase), then show it again from the plaintext.
     pub(super) fn start_decrypt(slot: &mut MessageSlot, cx: &mut Context<Self>) {
-        if slot.decrypting {
+        // By its id, notmuch would decrypt another message, if any.
+        if slot.decrypting || slot.attached {
             return;
         }
         slot.decrypt_asked = true;
@@ -80,6 +81,13 @@ impl ThreadView {
             return;
         };
         if !matches!(&slot.loaded, Some(Ok(l)) if l.encrypted) {
+            return;
+        }
+        if slot.attached {
+            cx.emit(ThreadViewEvent::Toast(
+                "Attached emails can't be decrypted here".into(),
+                false,
+            ));
             return;
         }
         Self::start_decrypt(slot, cx);
@@ -190,6 +198,13 @@ impl ThreadView {
         }
         if loaded.signed {
             let banner = match &loaded.sigs {
+                SigCheck::NotInMailbox => Some((
+                    "shield-alert",
+                    theme.warning,
+                    "Signature not checked: this email is only an attachment".to_string(),
+                    false,
+                    None,
+                )),
                 SigCheck::Checking => Some((
                     "shield",
                     theme.muted_foreground,
@@ -268,6 +283,9 @@ impl ThreadView {
         } else {
             let message = match &slot.decrypt_error {
                 Some(e) => e.clone(),
+                None if slot.attached => {
+                    "This email is encrypted. Attached emails can't be decrypted here.".to_string()
+                }
                 None if loaded.partly_encrypted => {
                     "Part of this message is encrypted (shown after decrypting).".to_string()
                 }
@@ -288,23 +306,25 @@ impl ThreadView {
                         })
                         .child(message),
                 )
-                .child(
-                    Button::new(("decrypt-msg", ix))
-                        .xsmall()
-                        .primary()
-                        .label(format!(
-                            "{}{key}",
-                            if slot.decrypt_error.is_some() {
-                                "Try again"
-                            } else {
-                                "Decrypt"
-                            }
-                        ))
-                        .on_click(window.listener_for(&view, move |this, _, _, cx| {
-                            this.focused_index = ix;
-                            this.decrypt_focused(cx);
-                        })),
-                )
+                .when(!slot.attached, |el| {
+                    el.child(
+                        Button::new(("decrypt-msg", ix))
+                            .xsmall()
+                            .primary()
+                            .label(format!(
+                                "{}{key}",
+                                if slot.decrypt_error.is_some() {
+                                    "Try again"
+                                } else {
+                                    "Decrypt"
+                                }
+                            ))
+                            .on_click(window.listener_for(&view, move |this, _, _, cx| {
+                                this.focused_index = ix;
+                                this.decrypt_focused(cx);
+                            })),
+                    )
+                })
                 .into_any_element()
         };
         div()

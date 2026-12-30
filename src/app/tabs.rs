@@ -586,7 +586,12 @@ impl AppView {
         cx.subscribe_in(
             view,
             window,
-            move |this, _view, event: &ThreadViewEvent, window, cx| match event {
+            move |this, view, event: &ThreadViewEvent, window, cx| match event {
+                _ if view.read(cx).refuses(event) => this.show_toast(
+                    "This email is only an attachment, not in your mailbox".into(),
+                    false,
+                    cx,
+                ),
                 ThreadViewEvent::Close if preview => this.focus_preview_list(tab_id, window, cx),
                 ThreadViewEvent::Close => this.close_tab_by_id(tab_id, window, cx),
                 ThreadViewEvent::StepThread(delta) if preview => {

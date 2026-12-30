@@ -1,5 +1,46 @@
-use super::same_maildir_file;
+use super::{ThreadViewEvent, same_maildir_file};
+use crate::mail::compose::ComposeStart;
 use std::path::Path;
+
+#[::core::prelude::v1::test]
+fn an_attached_email_cannot_act_on_the_mailbox() {
+    let id = || "real@x.bg".to_string();
+    let refused = [
+        ThreadViewEvent::StepThread(1),
+        ThreadViewEvent::MutateThreadTags {
+            thread_id: id(),
+            add: vec!["deleted".into()],
+            remove: Vec::new(),
+            label: String::new(),
+        },
+        ThreadViewEvent::MutateMessagesTags {
+            thread_id: id(),
+            message_ids: vec![id()],
+            add: vec!["deleted".into()],
+            remove: Vec::new(),
+            label: String::new(),
+        },
+        ThreadViewEvent::PromptMessagesTags {
+            thread_id: id(),
+            message_ids: vec![id()],
+            title: String::new(),
+            subtitle: String::new(),
+            current_tags: Vec::new(),
+        },
+        ThreadViewEvent::OpenCompose(ComposeStart::Reply {
+            message_id: id(),
+            thread_id: id(),
+            all: false,
+        }),
+    ];
+    assert!(refused.iter().all(ThreadViewEvent::needs_mailbox));
+    let allowed = [
+        ThreadViewEvent::Close,
+        ThreadViewEvent::Toast(String::new(), false),
+        ThreadViewEvent::OpenSearchNewTab(String::new()),
+    ];
+    assert!(!allowed.iter().any(ThreadViewEvent::needs_mailbox));
+}
 
 #[::core::prelude::v1::test]
 fn a_flag_rename_is_the_same_file() {
