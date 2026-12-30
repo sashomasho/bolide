@@ -16,7 +16,7 @@ use crate::mail::compose::ComposeStart;
 use crate::mail::crypto::{InlinePgp, Signatures};
 use crate::mail::filters::FilteredPart;
 use crate::mail::find::{MatchCache, Matches};
-use crate::mail::message::{HeaderField, RichBody};
+use crate::mail::message::{HeaderField, RichBody, TextSource};
 use crate::mail::notmuch_db::{
     DbRevision, TagUpdate, ThreadDetail, ThreadMessageMeta, from_sender_query,
 };
@@ -740,8 +740,10 @@ impl ThreadView {
             return;
         };
         if let (Some(rich), Some(state)) = (&loaded.rich_text, &loaded.text_state) {
-            let html = rich.folded_html(&loaded.open_quotes);
-            state.update(cx, |state, cx| state.set_text(&html, cx));
+            // In the format the state was made for.
+            let (TextSource::Markdown(text) | TextSource::Html(text)) =
+                rich.source(Some(&loaded.open_quotes));
+            state.update(cx, |state, cx| state.set_text(&text, cx));
         }
         self.list_state.remeasure_items(index..index + 1);
         cx.notify();

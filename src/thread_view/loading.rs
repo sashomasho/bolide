@@ -9,6 +9,7 @@ use crate::mail::filters;
 use crate::mail::message::{load_email, plain_text_to_rich_html};
 use crate::mail::notmuch_db::{DbRevision, ThreadDetail, load_thread_messages_if_changed};
 use crate::perf;
+use crate::text_style::message_text_state;
 use gpui_kit::component::text::TextViewState;
 use image::Frame;
 use smallvec::smallvec;
@@ -78,8 +79,8 @@ impl ThreadView {
 
                 let text_state = email.rich_text.as_ref().map(|text| {
                     let id = msg_id.clone();
-                    let state =
-                        cx.new(|cx| TextViewState::html(&text.folded_html(&HashSet::new()), cx));
+                    let source = text.source(Some(&HashSet::new()));
+                    let state = cx.new(|cx| message_text_state(&source, cx));
                     // Large (>4 KiB) bodies finish parsing on a background thread;
                     // re-measure this virtualized list item once the parsed text lands.
                     let last_rendered_len =

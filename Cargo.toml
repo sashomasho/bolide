@@ -48,6 +48,10 @@ toml_edit = "0.25"
 # and without it an X-only session gets no window (the app says so and exits).
 x11 = ["gpui-kit/x11"]
 
+[dev-dependencies]
+# What `TextView` parses Markdown with, to check the Markdown made of plain text.
+markdown = "1"
+
 [profile.dev]
 debug = "line-tables-only"
 

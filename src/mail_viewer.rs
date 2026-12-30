@@ -17,7 +17,7 @@ use crate::{
     blitz_view::{BlitzMailView, BlitzSizing},
     keymap, links,
     mail::message::ParsedEmail,
-    text_style::{copy_selection, message_text_box, message_text_style},
+    text_style::{copy_selection, message_text_box, message_text_state, message_text_style},
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -72,7 +72,7 @@ impl MailViewer {
         let text_state = email
             .rich_text
             .as_ref()
-            .map(|text| cx.new(|cx| TextViewState::html(&text.html(), cx)));
+            .map(|text| cx.new(|cx| message_text_state(&text.source(None), cx)));
         let blitz = email.html.clone().map(|blitz_html| {
             cx.new(|cx| {
                 BlitzMailView::new(

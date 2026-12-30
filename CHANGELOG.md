@@ -52,6 +52,7 @@ All notable changes to Bolide are listed here. Versions follow
 - starting a second Bolide no longer removes the attachments opened in the first
 - files that old mail programs wrote into the message text (uuencoded, `begin 644 name.pdf`) are
   attachments instead of pages of gibberish
+- the space after a link in plain-text messages no longer goes missing
 - replies in a thread are indented up to 12 levels instead of 5, in smaller steps, so long exchanges
   keep their shape
 

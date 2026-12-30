@@ -1,10 +1,30 @@
+use super::markdown::{Markdown, PARAGRAPH_END};
 use super::rich_text::{
-    MANY_PARAGRAPHS, MAX_QUOTE_LEVEL, PARAGRAPHS_PER_BLOCK, escape_html, keep_spaces,
+    MANY_PARAGRAPHS, MAX_QUOTE_LEVEL, PARAGRAPHS_PER_BLOCK, RichText, Run, escape_html,
+    keep_spaces, write_html,
 };
-use super::text_links::linkify_and_escape;
+use super::text_links::linkify;
 use super::*;
+use ::markdown::mdast::Node;
 use base64::Engine;
 use std::collections::HashSet;
+
+fn html(line: &str) -> String {
+    let (mut runs, mut out) = (Vec::new(), String::new());
+    linkify(line, &Run::default(), &mut runs);
+    write_html(&runs, &mut out);
+    out
+}
+
+impl RichBody {
+    fn html(&self) -> String {
+        self.write::<RichText>(None)
+    }
+
+    fn folded_html(&self, open: &HashSet<usize>) -> String {
+        self.write::<RichText>(Some(open))
+    }
+}
 
 #[test]
 fn parses_multipart_mail_with_cid_image() {
@@ -71,11 +91,6 @@ fn empty_quote_lines_are_one_gap_in_one_quote() {
 
 #[test]
 fn links_email_addresses() {
-    let html = |line: &str| {
-        let mut out = String::new();
-        linkify_and_escape(line, &mut out);
-        out
-    };
     let a = "<a href=\"mailto:a.b@x.bg\">a.b@x.bg</a>";
     assert_eq!(html("Write to a.b@x.bg."), format!("Write to {a}."));
     assert_eq!(html("Ann <a.b@x.bg>, hi"), format!("Ann &lt;{a}&gt;, hi"));
@@ -101,11 +116,6 @@ fn links_email_addresses() {
 
 #[test]
 fn repeated_addresses_are_one_link_unless_they_differ() {
-    let html = |line: &str| {
-        let mut out = String::new();
-        linkify_and_escape(line, &mut out);
-        out
-    };
     let a = "<a href=\"mailto:a.b@x.bg\">a.b@x.bg</a>";
     assert_eq!(html("a.b@x.bg<mailto:A.B@x.bg>."), format!("{a}."));
     assert_eq!(
@@ -141,11 +151,6 @@ fn repeated_addresses_are_one_link_unless_they_differ() {
 
 #[test]
 fn repeated_web_links_are_one_link_unless_they_differ() {
-    let html = |line: &str| {
-        let mut out = String::new();
-        linkify_and_escape(line, &mut out);
-        out
-    };
     let link = |href: &str, text: &str| format!("<a href=\"{href}\">{text}</a>");
     for (line, href, text) in [
         ("x.bg<https://x.bg>", "https://x.bg", "x.bg"),
@@ -720,4 +725,111 @@ fn extracts_all_headers_in_order_and_decodes_rfc2047() {
     assert_eq!(parsed.headers[0].value, "from a.example by b.example");
     assert_eq!(parsed.headers[0].raw, "from a.example\n\tby b.example");
     assert_eq!(parsed.headers[5].value, "hello");
+}
+
+/// What `TextView` makes of Markdown (its parser and options), written as the
+/// HTML that `RichText` writes for the same body.
+fn markdown_as_html(markdown: &str) -> String {
+    fn write(node: &Node, out: &mut String) {
+        let (open, close) = match node {
+            Node::Root(_) => ("", ""),
+            Node::Paragraph(_) => {
+                out.push_str("<p>");
+                for child in node.children().into_iter().flatten() {
+                    write(child, out);
+                }
+                if out.ends_with(PARAGRAPH_END) {
+                    out.pop();
+                }
+                return out.push_str("</p>");
+            }
+            Node::Blockquote(_) => ("<blockquote>", "</blockquote>"),
+            Node::Table(_) => ("<table>", "</table>"),
+            Node::TableRow(_) => ("<tr>", "</tr>"),
+            Node::TableCell(_) => ("<td>", "</td>"),
+            Node::Break(_) => return out.push_str("<br>"),
+            Node::Text(text) => return out.push_str(&escape_html(&text.value)),
+            Node::Html(tag) if ["<b>", "</b>", "<i>", "</i>"].contains(&tag.value.as_str()) => {
+                return out.push_str(&tag.value);
+            }
+            Node::Link(link) => {
+                out.push_str(&format!("<a href=\"{}\">", escape_html(&link.url)));
+                ("", "</a>")
+            }
+            other => panic!("not from plain text: {other:?}"),
+        };
+        out.push_str(open);
+        for child in node.children().into_iter().flatten() {
+            write(child, out);
+        }
+        out.push_str(close);
+    }
+    let mut options = ::markdown::ParseOptions::gfm();
+    options.constructs.math_text = true;
+    options.constructs.math_flow = true;
+    let mut out = String::new();
+    write(&::markdown::to_mdast(markdown, &options).unwrap(), &mut out);
+    out
+}
+
+#[test]
+fn markdown_shows_the_same_as_html() {
+    let many: String = (0..700)
+        .map(|i| format!("Line {i}\n\n> q\n>\n> r\n\n"))
+        .collect();
+    let paragraphs: String = (0..1205).map(|i| format!("> 1. {i}\n\n")).collect();
+    for text in [
+        "",
+        "Hello *you* and _me_, **a** `b` ~~c~~ $5 and $6 \\* a\\",
+        "1. one\n2) two\n- three\n+ four\n* five\n# six\n12.5 a) b.",
+        "Title\n=====\n\nTitle\n---\n\n---\n***\n___\n\n- - -",
+        "    code\n\tcode\n```\nfence\n```\n~~~\nfence\n~~~\n$$\nmath\n$$",
+        "a | b\n--|--\n1 | 2\n\n| a |\n|---|\n| b |\n:--\n:-:",
+        "<b>x</b> <!-- y --> &amp; &#42; <script>\n<div>\n</div>\n<https://x.bg/a_b*c?x=1&y=2>",
+        "www.x.bg WWW.x.bg http:x xmpp:a a@b.bg.c_ mailto:a@x.bg ftp://x.bg",
+        "[a](https://evil.com) ![b](c) [d]: https://x.bg\n[d]\n[^1] [^1]: note\n[ ] [x]",
+        "[https://x.bg/a](https://y.bg/b) https://x.bg/)>]\\(\n!https://x.bg",
+        "> a\n>> b\nc\n> d\n\ne\n>>> f\n> g\n> > h\n>\n> > i",
+        "> > a\n> - b\n> 1. c\n> # d\n>     e",
+        "+++\na\n+++\n\n---\na: b\n---\n: c\nimport x\n{a}",
+        "a \u{b} c\u{a0}\n\u{2028}d\n\u{feff}\n\n\u{feff}\n\u{feff}- e\n\u{200b}x",
+        &many,
+        &paragraphs,
+    ] {
+        let body = RichBody::from_plain(text);
+        let markdown = body.write::<Markdown>(None);
+        assert_eq!(markdown_as_html(&markdown), body.html(), "{markdown}");
+    }
+
+    // Characters that never show but would hide a mark from the escaping.
+    let odd = RichBody::from_plain("\u{feff}- a\r# b").write::<Markdown>(None);
+    assert_eq!(markdown_as_html(&odd), "<p>- a # b</p>");
+
+    let html = "<p>1. <b>- a</b> <i># b</i> <b><i>*c*</i></b>d<b>e</b></p><hr>\
+        <p><a href=\"https://x.bg/a_(b)?c=&quot;&lt;d&gt;\\\"><b>bold</b> link</a></p>\
+        <blockquote><p>q</p><hr><p>r</p><hr><hr></blockquote><hr>\
+        <p><b>1</b>. x</p><p><b> - </b>y</p>";
+    let body = RichBody::new(converted_lines(&html2text::convert(html), 0));
+    let markdown = body.write::<Markdown>(None);
+    assert_eq!(markdown_as_html(&markdown), body.html(), "{markdown}");
+}
+
+#[test]
+fn folded_quotes_are_the_same_in_markdown() {
+    let quote: String = (1..=30).map(|i| format!("> line {i}\n")).collect();
+    let body = RichBody::from_plain(&format!("Hi\n{quote}\nmine\n"));
+    for open in [HashSet::new(), HashSet::from([0])] {
+        let markdown = body.write::<Markdown>(Some(&open));
+        assert_eq!(markdown_as_html(&markdown), body.folded_html(&open));
+    }
+}
+
+#[test]
+fn only_very_long_text_is_html() {
+    let is_markdown = |text: &str| {
+        let body = RichBody::from_plain(text);
+        matches!(body.source(None), TextSource::Markdown(_))
+    };
+    assert!(is_markdown(&"word ".repeat(90_000)));
+    assert!(!is_markdown(&"word ".repeat(110_000)));
 }

@@ -10,15 +10,17 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
+mod markdown;
 mod parts;
 mod rich_text;
 mod sample;
 mod text_links;
 
+pub use markdown::PARAGRAPH_END;
 pub use parts::{attachment_parts, extract_attachments, inline_image_parts, part_mime};
 use parts::{body_pieces, inline_cid_images};
 pub(crate) use rich_text::plain_text_to_rich_html;
-pub use rich_text::{FOLD_SCHEME, RichBody};
+pub use rich_text::{FOLD_SCHEME, RichBody, TextSource};
 use rich_text::{converted_lines, is_forward, plain_text_lines};
 pub use sample::sample_email;
 
@@ -34,8 +36,8 @@ pub struct ParsedEmail {
     pub headers: Vec<HeaderField>,
     /// Genuine `text/html` body (with `cid:` attachments inlined), rendered by Blitz.
     pub html: Option<String>,
-    /// Genuine `text/plain` body formatted as semantic HTML (`<p>`, `<br>`,
-    /// `<blockquote>`, auto-linked `<a>`), rendered natively by GPUI `TextView`.
+    /// Genuine `text/plain` body with its paragraphs, quotes and links, rendered
+    /// natively by GPUI `TextView`.
     pub rich_text: Option<RichBody>,
     /// The text was converted from the HTML: the message has no text part.
     pub text_converted: bool,

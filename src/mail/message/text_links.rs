@@ -1,9 +1,19 @@
 //! Web and email addresses in plain text, as links.
 
-use super::rich_text::escape_html;
+use super::rich_text::Run;
 
-/// Append `line`, escaped, with its web and email addresses as links.
-pub(super) fn linkify_and_escape(line: &str, out: &mut String) {
+/// Append `line` in the given style, with its web and email addresses as
+/// links.
+pub(super) fn linkify(line: &str, style: &Run, out: &mut Vec<Run>) {
+    let mut push = |text: &str, link: Option<String>| {
+        if !text.is_empty() {
+            out.push(Run {
+                text: text.to_string(),
+                link,
+                ..*style
+            });
+        }
+    };
     let mut rest = line;
     loop {
         let link = match (find_url(rest), find_email(rest)) {
@@ -12,15 +22,11 @@ pub(super) fn linkify_and_escape(line: &str, out: &mut String) {
             (None, Some(email)) => email,
             (None, None) => break,
         };
-        out.push_str(&escape_html(&rest[..link.range.start]));
-        out.push_str("<a href=\"");
-        out.push_str(&escape_html(&link.href));
-        out.push_str("\">");
-        out.push_str(&escape_html(link.text));
-        out.push_str("</a>");
+        push(&rest[..link.range.start], None);
+        push(link.text, Some(link.href));
         rest = &rest[link.range.end..];
     }
-    out.push_str(&escape_html(rest));
+    push(rest, None);
 }
 
 /// A link found in plain text: what it replaces, shows and opens.

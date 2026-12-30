@@ -115,7 +115,7 @@ fn text_functions_survive_unicode() {
         let _ = crate::mail::message::plain_text_to_rich_html(s);
         let quoted = format!("Hi\n{}", format!("> {s}\n").repeat(30));
         let _ = crate::mail::message::RichBody::from_plain(&quoted)
-            .folded_html(&std::collections::HashSet::new());
+            .source(Some(&std::collections::HashSet::new()));
         let history = format!(
             "Hi\nFrom: {s}\nSent: x\nTo: y\n{}",
             format!("{s}\n").repeat(30)

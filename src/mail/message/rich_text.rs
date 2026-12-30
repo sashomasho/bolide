@@ -1,7 +1,9 @@
-//! Plain text as formatted HTML: paragraphs, quotes that nest and fold, and
-//! text converted from HTML.
+//! Plain text with its structure: paragraphs, links, quotes that nest and
+//! fold, and text converted from HTML. Written as Markdown (`markdown.rs`) or
+//! HTML for `TextView`.
 
-use super::text_links::{continues_address, continues_link, linkify_and_escape};
+use super::markdown::Markdown;
+use super::text_links::{continues_address, continues_link, linkify};
 use crate::mail::html2text::{self, Converted, Piece};
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -35,7 +37,49 @@ pub(super) struct RichLine {
     /// The header field it starts with, if it may be of a quoted header.
     field: Option<Field>,
     /// `None`: a rule across the text.
-    html: Option<String>,
+    runs: Option<Vec<Run>>,
+}
+
+impl RichLine {
+    /// Its text; `None` for a rule.
+    fn text(&self) -> Option<String> {
+        let runs = self.runs.as_ref()?;
+        Some(runs.iter().map(|run| run.text.as_str()).collect())
+    }
+}
+
+/// A piece of a line, all in one style.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Run {
+    pub(super) text: String,
+    /// The target of the link it is in.
+    pub(super) link: Option<String>,
+    pub(super) bold: bool,
+    pub(super) italic: bool,
+}
+
+impl Run {
+    /// `runs` with those of the same link together.
+    pub(super) fn by_link(runs: &[Run]) -> impl Iterator<Item = &[Run]> {
+        runs.chunk_by(|a, b| a.link.is_some() && a.link == b.link)
+    }
+}
+
+/// Text for `TextView`, in one of its formats.
+pub enum TextSource {
+    Markdown(String),
+    Html(String),
+}
+
+/// Writes a body line by line. Blank lines, and quote lines with nothing but
+/// `>`, only separate paragraphs, however many there are, and don't end a
+/// quote.
+pub(super) trait Document: Default {
+    fn blank_line(&mut self);
+    fn line(&mut self, level: usize, runs: &[Run]);
+    /// A line across the text.
+    fn rule(&mut self, level: usize);
+    fn finish(self) -> String;
 }
 
 /// A field of the header Outlook puts above the message replied to.
@@ -88,6 +132,10 @@ const LONG_QUOTE_ROWS: usize = 20;
 const FOLDED_ROWS: usize = 5;
 /// About how many characters fit on a row.
 const ROW_CHARS: usize = 100;
+
+/// Above this many bytes of text, a body is shown as HTML: `TextView` takes
+/// seconds to parse as much Markdown.
+const MAX_MARKDOWN: usize = 500_000;
 
 /// The target of the link that folds or unfolds a quote, before its number.
 /// Links in mail only get http(s) and `mailto:` targets.
@@ -151,13 +199,12 @@ impl RichBody {
         // What is above: the reply, then maybe a rule or a line such as
         // `-----Original Message-----`.
         let is_separator = |l: &RichLine| {
-            l.html
-                .as_ref()
-                .is_none_or(|html| html.starts_with("--") || html.starts_with("__"))
+            l.text()
+                .is_none_or(|text| text.starts_with("--") || text.starts_with("__"))
         };
         let above = &self.lines[..start];
-        let forwarded = above.last().and_then(|l| l.html.as_ref()).is_some_and(|l| {
-            let line = l.to_lowercase();
+        let forwarded = above.last().and_then(RichLine::text).is_some_and(|text| {
+            let line = text.to_lowercase();
             line.starts_with("--") && (line.contains("forward") || line.contains("препрат"))
         });
         if forwarded || above.iter().all(is_separator) {
@@ -193,22 +240,29 @@ impl RichBody {
         self.folds.iter().position(|f| f.text.contains(&at))
     }
 
-    /// Semantic HTML for `TextView`, all of it.
-    pub fn html(&self) -> String {
-        self.build(None)
-    }
-
-    /// The same with the long quotes folded, except the ones in `open`. Each
-    /// has a link that folds or unfolds it.
-    pub fn folded_html(&self, open: &HashSet<usize>) -> String {
-        self.build(Some(open))
-    }
-
-    fn build(&self, open: Option<&HashSet<usize>>) -> String {
-        if self.lines.is_empty() {
-            return "<p><em>(Empty email body)</em></p>".to_string();
+    /// The body for `TextView`, in the same format each time. With `open`,
+    /// its long quotes are folded, except the ones in there, and each has a
+    /// link that folds or unfolds it.
+    pub fn source(&self, open: Option<&HashSet<usize>>) -> TextSource {
+        let runs = self.lines.iter().filter_map(|l| l.runs.as_ref()).flatten();
+        if runs.map(|run| run.text.len()).sum::<usize>() > MAX_MARKDOWN {
+            TextSource::Html(self.write::<RichText>(open))
+        } else {
+            TextSource::Markdown(self.write::<Markdown>(open))
         }
-        let mut rich = RichText::default();
+    }
+
+    pub(super) fn write<D: Document>(&self, open: Option<&HashSet<usize>>) -> String {
+        let mut doc = D::default();
+        if self.lines.is_empty() {
+            let empty = Run {
+                text: "(Empty email body)".into(),
+                italic: true,
+                ..Run::default()
+            };
+            doc.line(0, &[empty]);
+            return doc.finish();
+        }
         let mut folds = self
             .folds
             .iter()
@@ -219,10 +273,8 @@ impl RichBody {
         while let Some(line) = self.lines.get(ix) {
             if let Some((n, fold)) = folds.next_if(|(_, f)| f.lines.start == ix) {
                 let is_open = open.is_some_and(|open| open.contains(&n));
-                rich.blank_line();
-                rich.start_line(fold.level);
-                rich.out.push_str(&format!(
-                    "<a href=\"{FOLD_SCHEME}{n}\"><i>{} {} {}</i></a>",
+                let text = format!(
+                    "{} {} {}",
                     if is_open { "▾ Hide" } else { "▸ Show" },
                     fold.lines.len(),
                     match (fold.lines.len(), is_open) {
@@ -231,36 +283,38 @@ impl RichBody {
                         (_, true) => "lines",
                         (_, false) => "more lines",
                     },
-                ));
-                rich.blank_line();
+                );
+                let link = Run {
+                    text,
+                    link: Some(format!("{FOLD_SCHEME}{n}")),
+                    italic: true,
+                    ..Run::default()
+                };
+                doc.blank_line();
+                doc.line(fold.level, &[link]);
+                doc.blank_line();
                 if !is_open {
                     ix = fold.lines.end;
                     continue;
                 }
             }
             if line.after_gap {
-                rich.blank_line();
+                doc.blank_line();
             }
-            match &line.html {
-                Some(html) => {
-                    rich.start_line(line.level);
-                    rich.out.push_str(html);
-                }
-                None => rich.rule(line.level),
+            match &line.runs {
+                Some(runs) => doc.line(line.level, runs),
+                None => doc.rule(line.level),
             }
             ix += 1;
         }
-        rich.finish()
+        doc.finish()
     }
 }
 
 /// Builds the HTML of a plain-text body for `TextView`, line by line:
 /// paragraphs, and reply quotes as a `<blockquote>` per level.
-///
-/// Blank lines, and quote lines with nothing but `>`, only separate
-/// paragraphs, however many there are, and don't end a quote.
 #[derive(Default)]
-struct RichText {
+pub(super) struct RichText {
     out: String,
     /// How many `<blockquote>`s are open.
     level: usize,
@@ -277,10 +331,6 @@ impl RichText {
         line.chars().all(|c| c == '>' || c.is_whitespace())
     }
 
-    fn blank_line(&mut self) {
-        self.gap = true;
-    }
-
     /// A line's quote level and what follows its `>`s (`>> a`, `> > a`).
     fn split_quote(line: &str) -> (usize, &str) {
         let (mut level, mut rest) = (0, line);
@@ -289,31 +339,6 @@ impl RichText {
             rest = quoted.strip_prefix(' ').unwrap_or(quoted);
         }
         (level.min(MAX_QUOTE_LEVEL), rest)
-    }
-
-    /// Start a line; its content then goes to `out`.
-    fn start_line(&mut self, level: usize) {
-        if self.paragraph && self.level == level {
-            self.out
-                .push_str(if self.gap { PARAGRAPH_BREAK } else { "<br>" });
-        } else {
-            self.go_to_level(level);
-            // The lines go in a `<p>` in quotes too: straight in the
-            // `<blockquote>`, each line and each `<br>` becomes a block.
-            self.out.push_str("<p>");
-            self.paragraph = true;
-        }
-        self.gap = false;
-    }
-
-    /// A line across the text. `TextView` draws nothing for an `<hr>`, so it
-    /// is a table, which nothing else here is, and the view styles it as a line.
-    fn rule(&mut self, level: usize) {
-        self.go_to_level(level);
-        self.out.push_str("<table><tr><td>");
-        self.out.push_str(html2text::RULE);
-        self.out.push_str("</td></tr></table>");
-        self.gap = false;
     }
 
     /// End the open paragraph, then open or close quotes up to `level`,
@@ -330,10 +355,62 @@ impl RichText {
         }
         self.level = level;
     }
+}
+
+impl Document for RichText {
+    fn blank_line(&mut self) {
+        self.gap = true;
+    }
+
+    fn line(&mut self, level: usize, runs: &[Run]) {
+        if self.paragraph && self.level == level {
+            self.out
+                .push_str(if self.gap { PARAGRAPH_BREAK } else { "<br>" });
+        } else {
+            self.go_to_level(level);
+            // The lines go in a `<p>` in quotes too: straight in the
+            // `<blockquote>`, each line and each `<br>` becomes a block.
+            self.out.push_str("<p>");
+            self.paragraph = true;
+        }
+        self.gap = false;
+        write_html(runs, &mut self.out);
+    }
+
+    /// `TextView` draws nothing for an `<hr>`, so it is a table, which nothing
+    /// else here is, and the view styles it as a line.
+    fn rule(&mut self, level: usize) {
+        self.go_to_level(level);
+        self.out.push_str("<table><tr><td>");
+        self.out.push_str(html2text::RULE);
+        self.out.push_str("</td></tr></table>");
+        self.gap = false;
+    }
 
     fn finish(mut self) -> String {
         self.go_to_level(0);
         group_paragraphs(self.out)
+    }
+}
+
+pub(super) fn write_html(runs: &[Run], out: &mut String) {
+    for link in Run::by_link(runs) {
+        let target = link[0].link.as_ref();
+        if let Some(target) = target {
+            out.push_str("<a href=\"");
+            out.push_str(&escape_html(target));
+            out.push_str("\">");
+        }
+        for run in link {
+            out.push_str(if run.bold { "<b>" } else { "" });
+            out.push_str(if run.italic { "<i>" } else { "" });
+            out.push_str(&escape_html(&run.text));
+            out.push_str(if run.italic { "</i>" } else { "" });
+            out.push_str(if run.bold { "</b>" } else { "" });
+        }
+        if target.is_some() {
+            out.push_str("</a>");
+        }
     }
 }
 
@@ -366,11 +443,10 @@ fn group_paragraphs(html: String) -> String {
     out
 }
 
-/// Format a plain-text email into clean semantic HTML for native GPUI `TextView`:
-/// preserves line breaks, renders `>` reply quotes as `<blockquote>`, and
+/// Format plain text into clean semantic HTML: preserves line breaks, renders `>` reply quotes as `<blockquote>`, and
 /// auto-links web and email addresses.
 pub(crate) fn plain_text_to_rich_html(text: &str) -> String {
-    RichBody::from_plain(text).html()
+    RichBody::from_plain(text).write::<RichText>(None)
 }
 
 const NBSP: char = '\u{a0}';
@@ -457,22 +533,23 @@ pub(super) fn plain_text_lines(text: &str) -> Vec<RichLine> {
     lines
         .into_iter()
         .map(|line| {
-            let mut html = String::new();
-            linkify_and_escape(&keep_spaces(&line.content, line.column), &mut html);
+            let mut runs = Vec::new();
+            let text = keep_spaces(&line.content, line.column);
+            linkify(&text, &Run::default(), &mut runs);
             RichLine {
                 at: line.at,
                 after_gap: line.after_gap,
                 level: line.level,
                 rows: line.content.chars().count() / ROW_CHARS + 1,
                 field: Field::of(&line.content),
-                html: Some(html),
+                runs: Some(runs),
             }
         })
         .collect()
 }
 
-/// The lines of an `html2text::Converted` document, with `<b>`, `<i>`,
-/// clickable `<a>` and rules, keeping link targets visible
+/// The lines of an `html2text::Converted` document, with bold, italic,
+/// links and rules, keeping link targets visible
 /// (`text [short-target]`) just like `notmuch-tauri`. Its text starts at
 /// `base` in the message's plain text.
 pub(super) fn converted_lines(converted: &Converted, base: usize) -> Vec<RichLine> {
@@ -530,35 +607,46 @@ pub(super) fn converted_lines(converted: &Converted, base: usize) -> Vec<RichLin
                 level,
                 rows: 1,
                 field: None,
-                html: None,
+                runs: None,
             });
             continue;
         }
 
         let chars: usize = line.iter().map(|p| p.text.chars().count()).sum();
         let field = line.first().and_then(|p| Field::of(p.text));
-        let mut html = String::new();
-        let out = &mut html;
+        let mut out = Vec::new();
         for piece in line {
-            let runs = converted.runs(piece.start..piece.start + piece.text.len());
+            let runs = converted
+                .runs(piece.start..piece.start + piece.text.len())
+                .map(|(text, bold, italic)| Run {
+                    text: text.to_string(),
+                    link: None,
+                    bold,
+                    italic,
+                });
             let Some(href) = piece.href else {
-                push_runs(runs, linkify_and_escape, out);
+                for run in runs {
+                    linkify(&run.text, &run, &mut out);
+                }
                 continue;
             };
-            let escape = |text: &str, out: &mut String| out.push_str(&escape_html(text));
+            let link = Some(href.to_string());
             if html2text::shows_target(piece.text, href) {
-                out.push_str("<a href=\"");
-                out.push_str(&escape_html(href));
-                out.push_str("\">");
-                push_runs(runs, escape, out);
-                out.push_str("</a>");
+                out.extend(runs.map(|run| Run {
+                    link: link.clone(),
+                    ..run
+                }));
             } else {
-                push_runs(runs, escape, out);
-                out.push_str(" <a href=\"");
-                out.push_str(&escape_html(href));
-                out.push_str("\">[");
-                out.push_str(&escape_html(&html2text::short_target(href)));
-                out.push_str("]</a>");
+                out.extend(runs);
+                out.push(Run {
+                    text: " ".into(),
+                    ..Run::default()
+                });
+                out.push(Run {
+                    text: format!("[{}]", html2text::short_target(href)),
+                    link,
+                    ..Run::default()
+                });
             }
         }
         rich.push(RichLine {
@@ -567,26 +655,8 @@ pub(super) fn converted_lines(converted: &Converted, base: usize) -> Vec<RichLin
             level,
             rows: chars / ROW_CHARS + 1,
             field,
-            html: Some(html),
+            runs: Some(out),
         });
     }
     rich
-}
-
-/// Append `(text, bold, italic)` runs, each written by `push`.
-fn push_runs<'a>(
-    runs: impl Iterator<Item = (&'a str, bool, bool)>,
-    push: impl Fn(&str, &mut String),
-    out: &mut String,
-) {
-    for (text, bold, italic) in runs {
-        let tags = [(bold, "<b>", "</b>"), (italic, "<i>", "</i>")];
-        for (_, open, _) in tags.iter().filter(|(on, ..)| *on) {
-            out.push_str(open);
-        }
-        push(text, out);
-        for (_, _, close) in tags.iter().rev().filter(|(on, ..)| *on) {
-            out.push_str(close);
-        }
-    }
 }

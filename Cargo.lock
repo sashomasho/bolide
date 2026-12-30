@@ -1009,6 +1009,7 @@ dependencies = [
  "keyboard-types",
  "lettre",
  "mail-parser",
+ "markdown",
  "notmuch",
  "parley",
  "serde",

@@ -1,10 +1,15 @@
 //! How message text is drawn in a `TextView`.
 
 use crate::config::AppConfig;
+use crate::mail::message::{PARAGRAPH_END, TextSource};
 use gpui_kit::base::TextSelection;
-use gpui_kit::component::{ActiveTheme, text::TextViewStyle};
+use gpui_kit::component::{
+    ActiveTheme,
+    text::{TextViewState, TextViewStyle},
+};
 use gpui_kit::{
-    App, ClipboardItem, Div, SharedString, StyleRefinement, Styled, Window, div, font, px, rems,
+    App, ClipboardItem, Context, Div, SharedString, StyleRefinement, Styled, Window, div, font, px,
+    rems,
 };
 use std::sync::OnceLock;
 
@@ -34,18 +39,28 @@ fn monospace(cx: &App) -> SharedString {
         .unwrap_or_else(|| cx.theme().mono_font_family.clone())
 }
 
-/// Copy the selected text with ordinary spaces: message text keeps its columns
-/// with no-break ones (`mail::message`), which break code and commands where
-/// they are pasted. False if nothing is selected.
+/// Copy the selected text. False if nothing is selected.
 pub fn copy_selection(window: &mut Window, cx: &mut App) -> bool {
-    let text = TextSelection::selected_text(window, cx).replace('\u{a0}', " ");
-    // Not the first line's indent, which belongs to the text.
-    let text = text.trim_end().trim_start_matches(['\r', '\n']);
+    let text = as_written(&TextSelection::selected_text(window, cx));
     if text.trim().is_empty() {
         return false;
     }
-    cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+    cx.write_to_clipboard(ClipboardItem::new_string(text));
     true
+}
+
+/// Selected message text without what is only there to show it
+/// (`mail::message`): the no-break spaces that keep its columns, which break
+/// code and commands where they are pasted, and the marks at the ends of
+/// paragraphs, which become blank lines.
+fn as_written(selected: &str) -> String {
+    let text = selected
+        .replace(&format!("{PARAGRAPH_END}\n"), "\n\n")
+        .replace('\u{a0}', " ");
+    text.trim_end_matches(|c: char| c.is_whitespace() || c == PARAGRAPH_END)
+        // Not the first line's indent, which belongs to the text.
+        .trim_start_matches(['\r', '\n', PARAGRAPH_END])
+        .to_string()
 }
 
 /// The style for message text, with clear gaps between paragraphs. A table in
@@ -63,4 +78,27 @@ pub fn message_text_style() -> TextViewStyle {
             .rounded_none()
             .overflow_hidden(),
     )
+}
+
+/// The state of a `TextView` that shows `source`.
+pub fn message_text_state(source: &TextSource, cx: &mut Context<TextViewState>) -> TextViewState {
+    match source {
+        TextSource::Markdown(text) => TextViewState::markdown(text, cx),
+        TextSource::Html(text) => TextViewState::html(text, cx),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::as_written;
+
+    #[::core::prelude::v1::test]
+    fn copied_text_has_nothing_invisible() {
+        assert_eq!(
+            as_written("\n  a\u{a0}\u{a0} b\nc\u{200b}\nd\u{200b}\n"),
+            "  a   b\nc\n\nd"
+        );
+        assert_eq!(as_written("whole paragraph\u{200b}"), "whole paragraph");
+        assert_eq!(as_written("\u{200b}\n"), "");
+    }
 }
