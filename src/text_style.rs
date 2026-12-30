@@ -3,10 +3,11 @@
 use gpui_kit::component::text::TextViewStyle;
 use gpui_kit::{StyleRefinement, Styled, px, rems};
 
-/// The style for message text. A table in it is a rule across the text (what
-/// an `<hr>` becomes, see `mail::message`): only its top border is drawn.
+/// The style for message text, with clear gaps between paragraphs. A table in
+/// it is a rule across the text (what an `<hr>` becomes, see `mail::message`):
+/// only its top border is drawn.
 pub fn message_text_style() -> TextViewStyle {
-    TextViewStyle::default().table(
+    TextViewStyle::default().paragraph_gap(rems(1.)).table(
         StyleRefinement::default()
             .h(px(1.))
             .mt(rems(0.25))
