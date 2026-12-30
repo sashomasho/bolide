@@ -29,6 +29,12 @@ struct CardTags {
     any: bool,
 }
 
+/// How far a reply `depth` levels down is indented: in small steps, so that
+/// long exchanges keep their shape, up to a limit that leaves room for the text.
+fn thread_indent_rems(depth: usize) -> f32 {
+    depth.min(12) as f32 * 0.7
+}
+
 impl ThreadView {
     /// Open or close an event card's attendee list or description.
     fn toggle_event_part(
@@ -66,7 +72,7 @@ impl ThreadView {
         // The focused card's border fades while focus is outside this view.
         let view_focused = self.focus_handle.contains_focused(window, cx);
         let marked = self.marked.contains(&slot.meta.id);
-        let indent_rems = (slot.meta.depth.min(5) as f32) * 1.0;
+        let indent_rems = thread_indent_rems(slot.meta.depth);
         let header_bg = self.card_header_bg(ix, cx);
 
         let mut card = div()
@@ -348,7 +354,7 @@ impl ThreadView {
             .filter(|t| !cfg.is_tag_hidden(t))
             .collect();
         let is_icon = |t: &str| cfg.pill_icon(t).is_some();
-        let indent_rems = (slot.meta.depth.min(5) as f32) * 1.0;
+        let indent_rems = thread_indent_rems(slot.meta.depth);
         // The sender's start: list and card padding, the card's border,
         // the thread indent, the mark box and the chevron.
         let lead_rem = 1.0 + 0.85 + indent_rems + self.mark_rem() + 1.4;

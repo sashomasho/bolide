@@ -33,6 +33,8 @@ All notable changes to Bolide are listed here. Versions follow
 - long quotes in plain text are folded to their first lines; click "Show … more lines" to open one,
   or press `z` for all in the message (`toggle-quotes`). The same goes for the older messages
   Outlook leaves below a reply, except in forwarded mail
+- replies in a thread are indented up to 12 levels instead of 5, in smaller steps, so long exchanges
+  keep their shape
 
 ## [0.1.0] - 2026-12-21
 
