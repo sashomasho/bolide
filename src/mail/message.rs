@@ -449,7 +449,6 @@ fn format_address(addr: Option<AddressList<'_>>) -> Option<String> {
 /// The one-message "thread" of an email that came attached to another, from
 /// its file. Its id is made up: the `Message-ID` it claims may be that of a
 /// message in the mailbox, which must not be taken for this one.
-#[allow(dead_code, reason = "used once attached emails open in a tab")]
 pub fn attached_thread(path: &Path) -> Result<ThreadDetail> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let raw = fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;

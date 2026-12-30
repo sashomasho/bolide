@@ -324,7 +324,7 @@ impl AppView {
             match &tab.kind {
                 TabKind::Search { view, .. } => view.update(cx, |_, cx| cx.notify()),
                 TabKind::Compose { view, .. } => view.update(cx, |_, cx| cx.notify()),
-                TabKind::Thread { .. } => {}
+                TabKind::Thread { .. } | TabKind::Attached { .. } => {}
             }
         }
     }
@@ -438,7 +438,7 @@ impl Render for AppView {
                 .size_full()
                 .child(view.clone())
                 .into_any_element(),
-            Some(TabKind::Thread { view, .. }) => div()
+            Some(TabKind::Thread { view, .. } | TabKind::Attached { view, .. }) => div()
                 .flex_1()
                 .min_h_0()
                 .size_full()

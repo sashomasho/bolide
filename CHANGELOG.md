@@ -43,6 +43,9 @@ All notable changes to Bolide are listed here. Versions follow
   views; each view left out the pieces of the other kind
 - attached emails without a file name are named by their subject instead of "attachment", and all of
   them end in `.eml`
+- attached emails open in a read-only tab of their own instead of the system's mail program, which
+  is still in their right-click menu as "Open with system"
+- starting a second Bolide no longer removes the attachments opened in the first
 - replies in a thread are indented up to 12 levels instead of 5, in smaller steps, so long exchanges
   keep their shape
 

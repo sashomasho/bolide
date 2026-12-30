@@ -421,7 +421,6 @@ impl ThreadView {
     /// A read-only view of an email (`attached_thread`) that came attached to
     /// the message with subject `attached_to`. Its remote images stay blocked
     /// until asked for, whatever the setting: it may not be what it claims.
-    #[allow(dead_code, reason = "used once attached emails open in a tab")]
     pub fn attached(
         detail: ThreadDetail,
         attached_to: String,

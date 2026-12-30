@@ -56,7 +56,10 @@ impl AppView {
             AttachmentOp::Preview => {
                 self.preview_attachment(message_path, index, window, cx);
             }
-            AttachmentOp::Open => {
+            AttachmentOp::Open if attachments::is_email(&name) => {
+                self.open_attached_email(message_path, index, window, cx);
+            }
+            AttachmentOp::Open | AttachmentOp::OpenWithSystem => {
                 self.open_attachment(message_path, index, false, window, cx);
             }
             AttachmentOp::Save => {

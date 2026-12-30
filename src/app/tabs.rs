@@ -5,6 +5,7 @@ use crate::{
     compose_view::{ComposeEvent, ComposeInit, ComposeView},
     config::{AppConfig, SavedSearch},
     icons::{effective_search_icon, lucide_icon},
+    mail::attachments,
     mail::autosave,
     mail::compose::ComposeStart,
     mail::notmuch_db::{self},
@@ -24,6 +25,7 @@ use gpui_kit::{
 };
 
 use super::*;
+use std::path::PathBuf;
 
 pub(super) enum TabKind {
     Search {
@@ -41,6 +43,17 @@ pub(super) enum TabKind {
         /// Search tab that spawned this thread (used for `J`/`K` stepping and
         /// returning cleanly when closing the thread tab).
         source_list: WeakEntity<ThreadListView>,
+        _sub: Subscription,
+    },
+    /// An email attached to a message, read-only. Not a `Thread`, so that
+    /// nothing done to those can reach it.
+    Attached {
+        view: Entity<ThreadView>,
+        subject: String,
+        /// The message's file, and which of its attachments this is.
+        source: (PathBuf, usize),
+        /// The tab it was opened from, to return to.
+        opener: Option<u64>,
         _sub: Subscription,
     },
     Compose {
@@ -62,7 +75,7 @@ impl WorkspaceTab {
                 let q = query.trim();
                 if q.is_empty() { "*" } else { q }
             }
-            TabKind::Thread { subject, .. } => subject,
+            TabKind::Thread { subject, .. } | TabKind::Attached { subject, .. } => subject,
             TabKind::Compose { title, .. } => title,
         }
     }
@@ -84,6 +97,10 @@ impl WorkspaceTab {
 
     pub(super) fn is_search(&self) -> bool {
         matches!(self.kind, TabKind::Search { .. })
+    }
+
+    fn is_attached(&self) -> bool {
+        matches!(self.kind, TabKind::Attached { .. })
     }
 
     fn is_compose(&self) -> bool {
@@ -124,7 +141,7 @@ impl AppView {
         self.tabs
             .iter()
             .filter_map(|tab| match &tab.kind {
-                TabKind::Thread { view, .. } => Some(view.clone()),
+                TabKind::Thread { view, .. } | TabKind::Attached { view, .. } => Some(view.clone()),
                 TabKind::Search { preview, .. } => preview.shown.as_ref().map(|p| p.view.clone()),
                 TabKind::Compose { .. } => None,
             })
@@ -139,7 +156,7 @@ impl AppView {
             TabKind::Search { view, .. } => {
                 view.update(cx, |list, cx| list.focus_list(window, cx));
             }
-            TabKind::Thread { view, .. } => {
+            TabKind::Thread { view, .. } | TabKind::Attached { view, .. } => {
                 view.update(cx, |t, cx| t.focus_thread(window, cx));
             }
             TabKind::Compose { view, .. } => {
@@ -356,7 +373,8 @@ impl AppView {
         let removed = self.tabs.remove(ix);
 
         if was_active {
-            // When closing a thread tab, jump back to the search tab that opened it if still open.
+            // When closing a thread tab, jump back to the search tab that opened it if still open,
+            // and from an attached email to the message it is attached to.
             let return_ix = match &removed.kind {
                 TabKind::Thread { source_list, .. } => source_list.upgrade().and_then(|src| {
                     self.tabs.iter().position(|t| match &t.kind {
@@ -364,6 +382,9 @@ impl AppView {
                         _ => false,
                     })
                 }),
+                TabKind::Attached { opener, .. } => {
+                    self.tabs.iter().position(|t| Some(t.id) == *opener)
+                }
                 TabKind::Search { .. } | TabKind::Compose { .. } => None,
             };
             self.active_tab =
@@ -766,6 +787,68 @@ impl AppView {
         }
     }
 
+    /// Open attachment `index` of a message, an email, in a read-only tab.
+    pub(super) fn open_attached_email(
+        &mut self,
+        message_path: PathBuf,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let source = (message_path, index);
+        let open = self
+            .tabs
+            .iter()
+            .position(|t| matches!(&t.kind, TabKind::Attached { source: s, .. } if *s == source));
+        if let Some(ix) = open {
+            self.attachment_modal = None;
+            self.select_tab(ix, window, cx);
+            // Already the active one: the modal had the focus.
+            self.focus_active_tab(window, cx);
+            cx.notify();
+            return;
+        }
+        let opener = self.tabs.get(self.active_tab).map(|t| t.id);
+        cx.spawn_in(window, async move |this, cx| {
+            let (path, index) = source.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move { attachments::attached_email(&path, index) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| match res {
+                Ok((detail, outer)) => {
+                    this.attachment_modal = None;
+                    let subject = detail.subject.clone();
+                    let use_tv = this.default_use_textview;
+                    let view = cx.new(|cx| ThreadView::attached(detail, outer, use_tv, window, cx));
+                    let tab_id = this.alloc_tab_id();
+                    let sub = this.subscribe_thread_view(&view, tab_id, false, window, cx);
+                    let ix = (this.active_tab + 1).min(this.tabs.len());
+                    this.tabs.insert(
+                        ix,
+                        WorkspaceTab {
+                            id: tab_id,
+                            kind: TabKind::Attached {
+                                view,
+                                subject,
+                                source,
+                                opener,
+                                _sub: sub,
+                            },
+                        },
+                    );
+                    this.active_tab = ix;
+                    this.sync_sidebar_active_query(cx);
+                    cx.notify();
+                }
+                Err(err) => {
+                    this.show_toast(format!("Could not open the email: {err:#}"), true, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     fn step_thread_in_tab(
         &mut self,
         tab_id: u64,
@@ -914,10 +997,15 @@ impl AppView {
                         .text_color(if active { fg } else { muted_fg })
                         .into_any_element(),
                 )
-            } else if tab.is_compose() {
+            } else if tab.is_compose() || tab.is_attached() {
+                let icon = if tab.is_attached() {
+                    "paperclip"
+                } else {
+                    "pen-line"
+                };
                 (
                     raw_title,
-                    lucide_icon("pen-line")
+                    lucide_icon(icon)
                         .size_4()
                         .flex_shrink_0()
                         .text_color(if active { fg } else { muted_fg })

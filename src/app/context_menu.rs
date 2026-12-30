@@ -438,16 +438,17 @@ impl AppView {
                     },
                 ));
             }
-            TabKind::Compose { title, .. } => entries.push(item(
-                "copy",
-                "Copy subject",
-                None,
-                true,
-                ContextMenuAction::Copy {
-                    text: title.clone(),
-                    what: "subject",
-                },
-            )),
+            TabKind::Attached { subject: title, .. } | TabKind::Compose { title, .. } => entries
+                .push(item(
+                    "copy",
+                    "Copy subject",
+                    None,
+                    true,
+                    ContextMenuAction::Copy {
+                        text: title.clone(),
+                        what: "subject",
+                    },
+                )),
         }
         entries.push(item(
             "plus",
@@ -649,19 +650,35 @@ impl AppView {
                 },
             });
         }
-        entries.extend([
-            ContextMenuEntry::Item {
+        let is_email = crate::mail::attachments::is_email(&name);
+        entries.push(ContextMenuEntry::Item {
+            icon: if is_email { "mail" } else { "external-link" },
+            label: "Open".to_string(),
+            shortcut: Some("Enter".into()),
+            enabled: true,
+            action: ContextMenuAction::Attachment {
+                message_path: message_path.clone(),
+                index,
+                name: name.clone(),
+                op: AttachmentOp::Open,
+            },
+        });
+        // Emails open in Bolide; this leaves the system's mail program at hand.
+        if is_email {
+            entries.push(ContextMenuEntry::Item {
                 icon: "external-link",
-                label: "Open".to_string(),
-                shortcut: Some("Enter".into()),
+                label: "Open with system".to_string(),
+                shortcut: None,
                 enabled: true,
                 action: ContextMenuAction::Attachment {
                     message_path: message_path.clone(),
                     index,
                     name: name.clone(),
-                    op: AttachmentOp::Open,
+                    op: AttachmentOp::OpenWithSystem,
                 },
-            },
+            });
+        }
+        entries.extend([
             ContextMenuEntry::Item {
                 icon: "download",
                 label: "Save".to_string(),

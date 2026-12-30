@@ -3,6 +3,7 @@
 //! sniffing), atomic unique saves, and private temp-dir management.
 
 use crate::mail::message::attachment_parts;
+use crate::mail::notmuch_db::ThreadDetail;
 use anyhow::{Context, Result, anyhow, bail};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -35,7 +36,9 @@ pub enum OpenOutcome {
 pub enum AttachmentOp {
     /// In the lightbox (image attachments).
     Preview,
+    /// An attached email opens in Bolide, anything else in its own program.
     Open,
+    OpenWithSystem,
     Save,
     SaveAs,
     SaveAll,
@@ -79,6 +82,30 @@ pub fn prepare_open_attachment(
     let dir = temp_dir()?;
     let dest = write_unique(&dir, &name, &bytes, true)?;
     Ok(OpenOutcome::Ready { name, path: dest })
+}
+
+/// Whether an attachment, by its [`part_name`], is an email. Those sent as
+/// emails always have such a name; some come as plain `.eml` files.
+pub fn is_email(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("eml"))
+}
+
+/// Attachment `index` of a message, an email itself, as a thread to show, with
+/// the subject of the message it is attached to. A copy of it goes into the
+/// private temp folder, where its own attachments are read from.
+pub fn attached_email(message_path: &Path, index: usize) -> Result<(ThreadDetail, String)> {
+    let raw = crate::mail::crypto::read_message(message_path)
+        .with_context(|| format!("failed to read message file: {}", message_path.display()))?;
+    let msg = crate::mail::message::parse_message(&raw)
+        .ok_or_else(|| anyhow!("failed to parse RFC 5322 / MIME message"))?;
+    let part = attachment_parts(&msg)
+        .nth(index)
+        .ok_or_else(|| anyhow!("no attachment #{index}"))?;
+    let file = write_unique(&temp_dir()?, &part_name(&part), &part.decoded(), true)?;
+    let outer = msg.subject().unwrap_or("(No subject)").trim().to_string();
+    Ok((crate::mail::message::attached_thread(&file)?, outer))
 }
 
 /// Save one attachment into `save_dir` without overwriting existing files.
@@ -140,9 +167,10 @@ fn temp_base() -> PathBuf {
     }
 }
 
-/// Private `0700` folder for opened attachments; cleaned on startup via [`clean_temp`].
+/// This process's private `0700` folder for opened attachments; a later start
+/// removes it, see [`clean_temp`].
 fn temp_dir() -> Result<PathBuf> {
-    let dir = temp_base();
+    let dir = temp_base().join(std::process::id().to_string());
     let mut b = fs::DirBuilder::new();
     b.recursive(true);
     #[cfg(unix)]
@@ -171,9 +199,27 @@ pub fn write_message_source(message_path: &Path, message_id: &str) -> Result<Pat
 }
 
 /// Remove attachments opened in earlier runs (cannot remove at exit since the
-/// external viewer may still be reading them).
+/// external viewer may still be reading them). Those of a Bolide that still
+/// runs stay: its attached emails are read from there.
 pub fn clean_temp() {
-    let _ = fs::remove_dir_all(temp_base());
+    clean_temp_in(&temp_base(), |pid| {
+        pid != std::process::id() && Path::new("/proc").join(pid.to_string()).exists()
+    });
+}
+
+fn clean_temp_in(base: &Path, runs: impl Fn(u32) -> bool) {
+    for entry in fs::read_dir(base).into_iter().flatten().flatten() {
+        let pid = entry.file_name().to_str().and_then(|n| n.parse().ok());
+        if pid.is_some_and(&runs) {
+            continue;
+        }
+        let path = entry.path();
+        // Files directly in it are from older versions.
+        let _ = match entry.file_type() {
+            Ok(t) if t.is_dir() => fs::remove_dir_all(path),
+            _ => fs::remove_file(path),
+        };
+    }
 }
 
 /// Atomically write `bytes` as `dir/name`, or `name (1).ext`, `name (2).ext`, …
@@ -744,6 +790,27 @@ mod tests {
         );
         assert!(risk_reason("notes", "text/plain", b"Dear Bob, see <svg> tags").is_none());
         assert!(risk_reason("app", "", b"# generated\n\n[Desktop Entry]\nExec=sh -c x").is_some());
+    }
+
+    #[::core::prelude::v1::test]
+    fn cleaning_keeps_the_files_of_a_running_bolide() {
+        let base = std::env::temp_dir().join(format!("bolide-clean-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        for dir in ["11", "22"] {
+            fs::create_dir_all(base.join(dir)).unwrap();
+            fs::write(base.join(dir).join("a.eml"), b"x").unwrap();
+        }
+        fs::write(base.join("old.pdf"), b"x").unwrap();
+        clean_temp_in(&base, |pid| pid == 22);
+        assert!(!base.join("11").exists() && !base.join("old.pdf").exists());
+        assert!(base.join("22").join("a.eml").exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[::core::prelude::v1::test]
+    fn emails_are_known_by_their_name() {
+        assert!(is_email("Hello.eml") && is_email("OLD.EML"));
+        assert!(!is_email("eml") && !is_email("a.eml.pdf") && !is_email("a.html"));
     }
 
     #[::core::prelude::v1::test]
