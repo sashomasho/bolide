@@ -373,11 +373,50 @@ pub(crate) fn plain_text_to_rich_html(text: &str) -> String {
     RichBody::from_plain(text).html()
 }
 
+const NBSP: char = '\u{a0}';
+
+/// `line` with the spaces that HTML would drop kept, for tables, patches and
+/// drawings: indents, and runs of spaces, whose last one stays an ordinary
+/// space for the line to wrap at. Tabs go to the next multiple of 8 columns;
+/// the line starts at `column`, after its quote marks.
+pub(super) fn keep_spaces(line: &str, column: usize) -> Cow<'_, str> {
+    let is_space = |c: char| matches!(c, ' ' | '\t' | NBSP);
+    let line = line.trim_end_matches(is_space);
+    if !line.starts_with(is_space) && !line.contains('\t') && !line.contains("  ") {
+        return line.into();
+    }
+    let mut out = String::with_capacity(line.len() + 16);
+    let mut at = column;
+    let mut rest = line;
+    while !rest.is_empty() {
+        let text = rest.trim_start_matches(is_space);
+        let start = at;
+        for c in rest[..rest.len() - text.len()].chars() {
+            at = if c == '\t' { (at / 8 + 1) * 8 } else { at + 1 };
+        }
+        let spaces = at - start;
+        if spaces > 0 {
+            let indent = out.is_empty();
+            out.extend(std::iter::repeat_n(NBSP, spaces - usize::from(!indent)));
+            if !indent {
+                out.push(' ');
+            }
+        }
+        let end = text.find(is_space).unwrap_or(text.len());
+        out.push_str(&text[..end]);
+        at += text[..end].chars().count();
+        rest = &text[end..];
+    }
+    out.into()
+}
+
 pub(super) fn plain_text_lines(text: &str) -> Vec<RichLine> {
     struct Line<'a> {
         at: usize,
         after_gap: bool,
         level: usize,
+        /// Where `content` starts in the line, after the quote marks.
+        column: usize,
         content: Cow<'a, str>,
     }
 
@@ -391,7 +430,8 @@ pub(super) fn plain_text_lines(text: &str) -> Vec<RichLine> {
             after_gap = true;
             continue;
         }
-        let (level, content) = RichText::split_quote(line.trim_end_matches(['\r', '\n']));
+        let line = line.trim_end_matches(['\r', '\n']);
+        let (level, content) = RichText::split_quote(line);
         match lines.last_mut() {
             Some(last) if continues_address(&last.content, content) => {
                 let joined = format!("{}{}", last.content.trim_end(), content.trim_start());
@@ -407,6 +447,7 @@ pub(super) fn plain_text_lines(text: &str) -> Vec<RichLine> {
                 at,
                 after_gap,
                 level,
+                column: line.len() - content.len(),
                 content: content.into(),
             }),
         }
@@ -417,7 +458,7 @@ pub(super) fn plain_text_lines(text: &str) -> Vec<RichLine> {
         .into_iter()
         .map(|line| {
             let mut html = String::new();
-            linkify_and_escape(&line.content, &mut html);
+            linkify_and_escape(&keep_spaces(&line.content, line.column), &mut html);
             RichLine {
                 at: line.at,
                 after_gap: line.after_gap,

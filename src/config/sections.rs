@@ -320,6 +320,14 @@ pub(super) fn parse_display(val: &toml::Value, cfg: &mut AppConfig) {
                     "`[display] font-family` must be a non-empty string".to_string(),
                 ),
             },
+            "text-font-family" => {
+                match v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(s) => cfg.text_font_family = Some(s.to_string()),
+                    None => cfg.errors.push(
+                        "`[display] text-font-family` must be a non-empty string".to_string(),
+                    ),
+                }
+            }
             "body" => match v.as_str().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
                 Some("html" | "blitz") => cfg.body = BodyPref::Html,
                 Some("text" | "plain" | "textview") => cfg.body = BodyPref::Text,

@@ -72,6 +72,11 @@
 # sans-serif font whose Regular and Bold faces render distinctly on Linux.
 # font-family = "DejaVu Sans"
 
+# Font of messages shown as text, any installed one. By default plain-text mail
+# has the system's monospace font, so that tables and patches line up, and text
+# converted from HTML has the UI font. The HTML view keeps the mail's own fonts.
+# text-font-family = "DejaVu Sans"
+
 # Default body view for emails that have an HTML part: "html" (default) or
 # "text" (the plain-text part). `H` toggles per message; `--mode` overrides.
 # body = "html"

@@ -63,6 +63,8 @@ impl AppView {
         let keys_changed = reloaded.keys != old_keys;
         let appearance_changed =
             reloaded.theme != old_theme || reloaded.font_family != old_font || keys_changed;
+        let font_changed = reloaded.font_family != old_font
+            || reloaded.text_font_family != AppConfig::global(cx).text_font_family;
         let zoom_changed = reloaded.zoom != old_zoom;
         let html_zoom_changed = (reloaded.html_zoom - old_html_zoom).abs() > 0.001;
         let preview_changed = reloaded.preview_pane != old_preview;
@@ -105,7 +107,8 @@ impl AppView {
         self.sidebar.update(cx, |s, cx| s.reload_from_config(cx));
         self.notify_lists_and_compose(cx);
         for view in self.thread_views() {
-            if zoom_changed || html_zoom_changed {
+            // Any of these changes the height of messages.
+            if zoom_changed || html_zoom_changed || font_changed {
                 view.update(cx, |t, cx| t.on_zoom_changed(cx));
             } else {
                 view.update(cx, |_, cx| cx.notify());

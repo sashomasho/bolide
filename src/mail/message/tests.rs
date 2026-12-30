@@ -1,4 +1,6 @@
-use super::rich_text::{MANY_PARAGRAPHS, MAX_QUOTE_LEVEL, PARAGRAPHS_PER_BLOCK, escape_html};
+use super::rich_text::{
+    MANY_PARAGRAPHS, MAX_QUOTE_LEVEL, PARAGRAPHS_PER_BLOCK, escape_html, keep_spaces,
+};
 use super::text_links::linkify_and_escape;
 use super::*;
 use base64::Engine;
@@ -356,6 +358,29 @@ fn a_mail_link_cannot_fold_quotes() {
     let body = RichBody::new(converted_lines(&html2text::convert(html), 0));
     assert!(!body.html().contains("href"));
     assert!(!plain_text_to_rich_html("<a href=\"bolide-quote:0\">").contains("<a "));
+}
+
+#[test]
+fn spaces_that_align_text_are_kept() {
+    // `_` for a no-break space.
+    let kept = |line: &str, column| keep_spaces(line, column).replace('\u{a0}', "_");
+    assert_eq!(kept("one two", 0), "one two");
+    assert_eq!(kept("Apple     10   1.50", 0), "Apple____ 10__ 1.50");
+    assert_eq!(kept("  if x {", 0), "__if x {");
+    assert_eq!(kept(" context", 0), "_context", "a patch's one space too");
+    assert_eq!(kept("end   ", 0), "end");
+    // Tabs stop at every 8 columns, counting the quote marks before them.
+    assert_eq!(kept("a\tb", 0), "a______ b");
+    assert_eq!(kept("a\tb", 2), "a____ b");
+    assert_eq!(kept("\tx", 0), "________x");
+    assert_eq!(kept("1234567\tx", 0), "1234567 x");
+    assert_eq!(kept("цена\tx", 0), "цена___ x");
+
+    let html = plain_text_to_rich_html("> a   https://x.bg   b\n");
+    assert!(
+        html.contains("a\u{a0}\u{a0} <a href=\"https://x.bg\">https://x.bg</a>\u{a0}\u{a0} b"),
+        "{html}"
+    );
 }
 
 #[test]

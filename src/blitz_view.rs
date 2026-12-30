@@ -31,6 +31,7 @@ use fit::{
     FIT_PASSES, OVERFLOW_SLACK_CSS, fit_factor, measure_content_height_css,
     measure_content_width_css, scaling_helped,
 };
+pub use fonts::system_monospace;
 use layout_fixes::rescue_blitz_table_layout;
 use net::NetResourceCache;
 use tiles::{MAX_TILE_HEIGHT_PX, OVERSCAN_TILES, RenderedTile, TileGeometry};

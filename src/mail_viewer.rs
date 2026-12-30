@@ -1,7 +1,7 @@
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Render, Styled, Window,
-    base::TextViewState,
+    base::{TextViewState, input::Copy},
     component::{
         ActiveTheme, Sizable,
         button::{Button, ButtonVariants},
@@ -17,7 +17,7 @@ use crate::{
     blitz_view::{BlitzMailView, BlitzSizing},
     keymap, links,
     mail::message::ParsedEmail,
-    text_style::message_text_style,
+    text_style::{copy_selection, message_text_box, message_text_style},
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -318,16 +318,21 @@ impl Render for MailViewer {
                     cx,
                 ))
                 .child(
-                    div().flex_1().min_h_0().p_4().overflow_hidden().child(
-                        TextView::new(text_state)
-                            .style(message_text_style())
-                            .scrollable(true)
-                            .selectable(true)
-                            .on_link_click(|url, _event, _window, cx| links::open(url, cx))
-                            .link_tooltip(|url, window, cx| {
-                                Tooltip::new(url.clone()).build(window, cx)
-                            }),
-                    ),
+                    message_text_box(self.email.text_converted, cx)
+                        .flex_1()
+                        .min_h_0()
+                        .p_4()
+                        .overflow_hidden()
+                        .child(
+                            TextView::new(text_state)
+                                .style(message_text_style())
+                                .scrollable(true)
+                                .selectable(true)
+                                .on_link_click(|url, _event, _window, cx| links::open(url, cx))
+                                .link_tooltip(|url, window, cx| {
+                                    Tooltip::new(url.clone()).build(window, cx)
+                                }),
+                        ),
                 );
 
             content = content.child(pane);
@@ -368,6 +373,12 @@ impl Render for MailViewer {
         div()
             .track_focus(&self.focus_handle)
             .key_context("MailViewer")
+            // Before the text view's own.
+            .capture_action(cx.listener(|_this, _: &Copy, window, cx| {
+                if copy_selection(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .on_action(cx.listener(|this, _: &BackToList, _, cx| {
                 if this.show_back {
                     cx.emit(CloseMessageEvent);

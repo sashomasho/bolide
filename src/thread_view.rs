@@ -22,8 +22,10 @@ use crate::mail::notmuch_db::{
 };
 use crate::mail::recipients::Recipients;
 use crate::menu::MenuRequest;
+use crate::text_style::copy_selection;
 use crate::zoom::AppZoom;
 use crate::{dates, keymap, wheel};
+use gpui_kit::base::input::Copy;
 use gpui_kit::component::{
     ActiveTheme, Sizable,
     button::ButtonVariants as _,
@@ -1226,6 +1228,17 @@ impl Render for ThreadView {
 
         div()
             .flex()
+            // Before the text view's own, but not for the find field's text.
+            .capture_action(cx.listener(|this, _: &Copy, window, cx| {
+                if !this
+                    .find_input
+                    .focus_handle(cx)
+                    .contains_focused(window, cx)
+                    && copy_selection(window, cx)
+                {
+                    cx.stop_propagation();
+                }
+            }))
             .flex_col()
             .size_full()
             .bg(bg)

@@ -45,6 +45,10 @@ All notable changes to Bolide are listed here. Versions follow
   them end in `.eml`
 - attached emails open in a read-only tab of their own instead of the system's mail program, which
   is still in their right-click menu as "Open with system"
+- plain-text messages are shown in the system's monospace font; HTML mail shown as text keeps the
+  app's. `[display] text-font-family` sets another font for both
+- plain-text messages keep their indents, tabs and runs of spaces, so tables, patches and drawings
+  line up; copied text has ordinary spaces
 - starting a second Bolide no longer removes the attachments opened in the first
 - replies in a thread are indented up to 12 levels instead of 5, in smaller steps, so long exchanges
   keep their shape

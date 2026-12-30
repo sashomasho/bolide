@@ -202,6 +202,9 @@ pub struct AppConfig {
     pub html_zoom: f32,
     /// Optional UI font family override from `[display] font-family`.
     pub font_family: Option<String>,
+    /// Font of message bodies shown as text from `[display] text-font-family`
+    /// (None → monospace, but the UI font for text converted from HTML).
+    pub text_font_family: Option<String>,
     /// Default body view from `[display] body`.
     pub body: BodyPref,
     /// Allow remote images by default from `[display] allow-remote-images`.
@@ -291,6 +294,7 @@ impl Default for AppConfig {
             zoom: None,
             html_zoom: 1.0,
             font_family: None,
+            text_font_family: None,
             body: BodyPref::Html,
             allow_remote_images: false,
             row_height_px: 34,

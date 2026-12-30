@@ -83,6 +83,7 @@ fn parses_full_valid_config() {
             zoom = 1.2
             html-zoom = 1.15
             font-family = "DejaVu Sans"
+            text-font-family = "DejaVu Sans Mono"
             body = "text"
             allow-remote-images = true
             line-spacing = "compact"
@@ -113,6 +114,7 @@ fn parses_full_valid_config() {
     assert_eq!(cfg.zoom, Some(1.2));
     assert!((cfg.html_zoom - 1.15).abs() < 1e-5);
     assert_eq!(cfg.font_family.as_deref(), Some("DejaVu Sans"));
+    assert_eq!(cfg.text_font_family.as_deref(), Some("DejaVu Sans Mono"));
     assert_eq!(cfg.body, BodyPref::Text);
     assert!(cfg.allow_remote_images);
     assert_eq!(cfg.row_height_px, 26);

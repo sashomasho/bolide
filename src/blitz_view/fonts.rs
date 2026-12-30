@@ -35,6 +35,13 @@ pub(super) fn font_context() -> FontContext {
     ctx
 }
 
+/// The family the system uses for `monospace`.
+pub fn system_monospace() -> Option<String> {
+    let mut fonts = FontContext::new().collection;
+    let family = fonts.generic_families(GenericFamily::Monospace).next()?;
+    fonts.family_name(family).map(str::to_string)
+}
+
 /// `families` with `emoji` moved (or added) right after the first, or
 /// `None` when it is already first or the list is empty.
 pub(super) fn emoji_second(mut families: Vec<FamilyId>, emoji: FamilyId) -> Option<Vec<FamilyId>> {

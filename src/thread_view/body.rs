@@ -7,7 +7,7 @@ use crate::mail::attachments::{
     self, AttachmentMeta, AttachmentOp, attachment_icon, attachment_kind, format_size,
 };
 use crate::mail::message::FOLD_SCHEME;
-use crate::text_style::message_text_style;
+use crate::text_style::{message_text_box, message_text_style};
 use gpui_kit::component::{
     ActiveTheme,
     text::{TextView, TextViewState},
@@ -354,6 +354,7 @@ impl ThreadView {
         border: Hsla,
         fg: Hsla,
         view: &Entity<Self>,
+        cx: &App,
     ) -> AnyElement {
         if !self.find_query.is_empty() {
             let matches = loaded.find_in_text(&self.find_query);
@@ -407,7 +408,7 @@ impl ThreadView {
                         .absolute()
                         .size_0()
                     });
-                return div()
+                return message_text_box(loaded.text_converted, cx)
                     .w_full()
                     .p_4()
                     .border_t_1()
@@ -419,7 +420,7 @@ impl ThreadView {
                     .into_any_element();
             }
         }
-        Self::render_textview_body(msg_ix, text_state, border, view)
+        Self::render_textview_body(msg_ix, text_state, loaded.text_converted, border, view, cx)
     }
 
     pub(super) fn render_empty_body(border: Hsla, muted_fg: Hsla) -> AnyElement {
@@ -490,11 +491,13 @@ impl ThreadView {
     fn render_textview_body(
         msg_ix: usize,
         state: &Entity<TextViewState>,
+        converted: bool,
         border: Hsla,
         view: &Entity<Self>,
+        cx: &App,
     ) -> AnyElement {
         let view = view.clone();
-        div()
+        message_text_box(converted, cx)
             .w_full()
             .p_4()
             .border_t_1()
