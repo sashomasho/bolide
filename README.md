@@ -62,7 +62,7 @@ It needs no GTK and no WebKit.
 ## Requirements
 
 - Linux with a Wayland compositor. X11 is an optional build feature (see [X11](#x11)).
-- A GPU with Vulkan support.
+- A GPU with Vulkan support: its driver and the Vulkan loader.
 - [notmuch](https://notmuchmail.org), both the library and the `notmuch` command, with a
   database already set up (`notmuch setup` and `notmuch new`). Bolide reads your notmuch
   config and does not fetch mail itself. [Setting up mail](docs/mail-setup.md) lists the tools
@@ -76,8 +76,10 @@ It needs no GTK and no WebKit.
 
 Every [release](https://github.com/sashomasho/bolide/releases) has tarballs for x86_64 and
 aarch64 Linux. They run on any distribution from Ubuntu 22.04 (glibc 2.35) onwards that has
-notmuch installed. Each tarball is laid out as an install prefix, so this puts the binary in
-`~/.local/bin` and the desktop entry and icons in `~/.local/share`:
+notmuch, the Vulkan loader and libxkbcommon-x11 installed (the last two are `libvulkan1` and
+`libxkbcommon-x11-0` on Debian and Ubuntu, `vulkan-loader` and `libxkbcommon-x11` on Fedora).
+Each tarball is laid out as an install prefix, so this puts the binary in `~/.local/bin` and the
+desktop entry and icons in `~/.local/share`:
 
 ```sh
 tar -xzf bolide-v*-x86_64-linux.tar.gz -C ~/.local --strip-components=1
