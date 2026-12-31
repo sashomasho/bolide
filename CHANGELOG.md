@@ -5,6 +5,8 @@ All notable changes to Bolide are listed here. Versions follow
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-31
+
 - tags without a `[tag-colors]` entry now get one of twelve evenly spaced hues instead of any hue,
   so their colors are easier to tell apart; most tags change color
 - tag pills in dark themes have more saturated backgrounds, so neighboring hues stay apart
@@ -75,5 +77,6 @@ The first public release.
   the app runs
 - Wayland, with X11 as an optional build feature; a Nix flake
 
-[Unreleased]: https://github.com/sashomasho/bolide/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/sashomasho/bolide/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/sashomasho/bolide/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/sashomasho/bolide/releases/tag/v0.1.0

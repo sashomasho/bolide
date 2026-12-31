@@ -21,7 +21,7 @@
 
 rustPlatform.buildRustPackage {
   pname = "bolide";
-  version = "0.1.0";
+  version = "0.2.0";
 
   # Tracked files only (a flake copies what git knows): no target/.
   src = ./.;
