@@ -1,7 +1,7 @@
-use super::markdown::{Markdown, PARAGRAPH_END};
+use super::markdown::PARAGRAPH_END;
 use super::rich_text::{
-    MANY_PARAGRAPHS, MAX_QUOTE_LEVEL, PARAGRAPHS_PER_BLOCK, RichText, Run, escape_html,
-    keep_spaces, write_html,
+    MANY_PARAGRAPHS, MAX_QUOTE_LEVEL, PARAGRAPHS_PER_BLOCK, Run, escape_html, keep_spaces,
+    write_html,
 };
 use super::text_links::linkify;
 use super::*;
@@ -14,16 +14,6 @@ fn html(line: &str) -> String {
     linkify(line, &Run::default(), &mut runs);
     write_html(&runs, &mut out);
     out
-}
-
-impl RichBody {
-    fn html(&self) -> String {
-        self.write::<RichText>(None)
-    }
-
-    fn folded_html(&self, open: &HashSet<usize>) -> String {
-        self.write::<RichText>(Some(open))
-    }
 }
 
 #[test]
@@ -59,7 +49,7 @@ fn parses_multipart_mail_with_cid_image() {
     let text_html = parsed
         .rich_text
         .expect("expected HTML-to-text fallback")
-        .html();
+        .html(None);
     assert!(text_html.contains("Hi!"));
     assert!(!text_html.contains("<h1>"));
 }
@@ -251,7 +241,7 @@ fn converted_html_keeps_emphasis_rules_and_gaps() {
         <div><b>From:</b> Bo &lt;b@x.bg&gt;</div><blockquote>q<hr>r</blockquote>";
     let rule = format!("<table><tr><td>{}</td></tr></table>", html2text::RULE);
     assert_eq!(
-        RichBody::new(converted_lines(&html2text::convert(html), 0)).html(),
+        RichBody::new(converted_lines(&html2text::convert(html))).html(None),
         format!(
             "<p>Hi</p><p><b>Ann &amp; co</b><br><a href=\"https://x.bg\"><i>x.bg</i></a></p>\
              {rule}<p><b>From:</b> Bo &lt;<a href=\"mailto:b@x.bg\">b@x.bg</a>&gt;</p>\
@@ -266,9 +256,9 @@ fn long_quotes_fold() {
     let text = format!("Hi\n{quote}\nmine\n> short\n");
     let body = RichBody::from_plain(&text);
     assert_eq!(body.folds(), 1);
-    assert!(!body.html().contains(FOLD_SCHEME));
+    assert!(!body.html(None).contains(FOLD_SCHEME));
 
-    let folded = body.folded_html(&HashSet::new());
+    let folded = body.html(Some(&HashSet::new()));
     assert!(
         folded.contains(
             "line 5</p><p><a href=\"bolide-quote:0\"><i>▸ Show 25 more lines</i></a></p>\
@@ -278,7 +268,7 @@ fn long_quotes_fold() {
     );
     assert!(!folded.contains("line 6"));
 
-    let open = body.folded_html(&HashSet::from([0]));
+    let open = body.html(Some(&HashSet::from([0])));
     assert!(
         open.contains(
             "line 5</p><p><a href=\"bolide-quote:0\"><i>▾ Hide 25 lines</i></a></p><p>line 6"
@@ -287,11 +277,12 @@ fn long_quotes_fold() {
     );
     assert!(open.contains("line 30</p></blockquote><p>mine</p>"));
 
-    let at = |s: &str| text.find(s).unwrap();
-    assert_eq!(body.fold_at(at("line 5\n")), None);
-    assert_eq!(body.fold_at(at("line 6\n")), Some(0));
-    assert_eq!(body.fold_at(at("line 30")), Some(0));
-    assert_eq!(body.fold_at(at("mine")), None);
+    let search = body.search_text();
+    let at = |s: &str| search.text.find(s).unwrap();
+    assert_eq!(body.fold_at(&search, at("line 5\n")), None);
+    assert_eq!(body.fold_at(&search, at("line 6\n")), Some(0));
+    assert_eq!(body.fold_at(&search, at("line 30")), Some(0));
+    assert_eq!(body.fold_at(&search, at("mine")), None);
 
     // All quote, or short: nothing to fold.
     assert_eq!(RichBody::from_plain(&quote).folds(), 0);
@@ -309,9 +300,10 @@ fn long_quotes_fold() {
         "<div>q</div>".repeat(30)
     );
     let conv = html2text::convert(&html);
-    let body = RichBody::new(converted_lines(&conv, 10));
+    let body = RichBody::new(converted_lines(&conv));
+    let search = body.search_text();
     assert_eq!(body.folds(), 1);
-    assert_eq!(body.fold_at(10 + conv.text.len() - 1), Some(0));
+    assert_eq!(body.fold_at(&search, search.text.len() - 1), Some(0));
 }
 
 #[test]
@@ -319,7 +311,7 @@ fn unquoted_history_folds_below_its_header() {
     let old: String = (1..=30).map(|i| format!("old {i}\n")).collect();
     let folded = |text: &str| {
         let body = RichBody::from_plain(text).fold_history();
-        (body.folds(), body.folded_html(&HashSet::new()))
+        (body.folds(), body.html(Some(&HashSet::new())))
     };
     let header = "From: Ann <a@x.bg>\nSent: Monday\nTo: Bo; Cy;\n Di\nSubject: Re: x\n";
     let (folds, html) = folded(&format!("Thanks\n\n{header}\n{old}\n> {old}"));
@@ -339,7 +331,7 @@ fn unquoted_history_folds_below_its_header() {
         "<p>Hi</p><hr><div><b>From:</b> Ann<br><b>Sent:</b> x<br><b>To:</b> Bo</div>{}",
         "<div>old</div>".repeat(30)
     );
-    let body = RichBody::new(converted_lines(&html2text::convert(&conv), 0)).fold_history();
+    let body = RichBody::new(converted_lines(&html2text::convert(&conv))).fold_history();
     assert_eq!(body.folds(), 1);
 
     // Nothing written above it, a forwarded message, a short one, and
@@ -360,8 +352,8 @@ fn unquoted_history_folds_below_its_header() {
 #[test]
 fn a_mail_link_cannot_fold_quotes() {
     let html = "<p><a href=\"bolide-quote:0\">x</a> bolide-quote:0</p>";
-    let body = RichBody::new(converted_lines(&html2text::convert(html), 0));
-    assert!(!body.html().contains("href"));
+    let body = RichBody::new(converted_lines(&html2text::convert(html)));
+    assert!(!body.html(None).contains("href"));
     assert!(!plain_text_to_rich_html("<a href=\"bolide-quote:0\">").contains("<a "));
 }
 
@@ -445,7 +437,7 @@ fn plain_text_only_email_has_no_html_part() {
         parsed.html.is_none(),
         "plain-text-only email must not expose an HTML part"
     );
-    let text_html = parsed.rich_text.expect("expected text part").html();
+    let text_html = parsed.rich_text.expect("expected text part").html(None);
     assert!(text_html.contains("<blockquote><p>Quoted line</p></blockquote>"));
     assert!(text_html.contains("<a href=\"https://gpui.rs\">https://gpui.rs</a>"));
 }
@@ -473,7 +465,7 @@ fn multipart_alternative_exposes_both_html_and_text_separately() {
 
     let parsed = parse_rfc822(raw.as_bytes(), "alt.eml".into()).unwrap();
     let html = parsed.html.as_deref().expect("expected HTML part");
-    let text_html = parsed.rich_text.expect("expected text part").html();
+    let text_html = parsed.rich_text.expect("expected text part").html(None);
     assert!(html.contains("<h1>HTML version here</h1>"));
     assert!(!parsed.text_converted);
     assert!(text_html.contains("Plain version here"));
@@ -500,7 +492,7 @@ fn html_only_email_converts_to_clean_plain_text_with_links() {
     let text_html = parsed
         .rich_text
         .expect("expected converted plain-text fallback")
-        .html();
+        .html(None);
     assert!(parsed.text_converted);
     assert!(!text_html.contains("secret preheader"));
     assert!(
@@ -580,15 +572,10 @@ fn separate_pieces_of_both_kinds_show_in_both_views() {
     assert!(!email.text_converted);
     let rich = email.rich_text.unwrap();
     assert_eq!(
-        rich.html(),
+        rich.html(None),
         "<p>My &lt;note&gt;</p><p>The <b>letter</b></p><blockquote><p>Footer</p></blockquote>"
     );
-    let starts: Vec<&str> = rich
-        .lines
-        .iter()
-        .map(|l| &email.plain_text[l.at..])
-        .collect();
-    assert!(starts[1].starts_with("The letter") && starts[2].starts_with("> Footer"));
+    assert_eq!(rich.search_text().text, "My <note>\nThe letter\nFooter");
 
     // A blank text version: the text comes from the HTML.
     let email = mail("alternative", &[("text/plain", " "), letter]);
@@ -797,21 +784,21 @@ fn markdown_shows_the_same_as_html() {
         &paragraphs,
     ] {
         let body = RichBody::from_plain(text);
-        let markdown = body.write::<Markdown>(None);
-        assert_eq!(markdown_as_html(&markdown), body.html(), "{markdown}");
+        let markdown = body.markdown(None);
+        assert_eq!(markdown_as_html(&markdown), body.html(None), "{markdown}");
     }
 
     // Characters that never show but would hide a mark from the escaping.
-    let odd = RichBody::from_plain("\u{feff}- a\r# b").write::<Markdown>(None);
+    let odd = RichBody::from_plain("\u{feff}- a\r# b").markdown(None);
     assert_eq!(markdown_as_html(&odd), "<p>- a # b</p>");
 
     let html = "<p>1. <b>- a</b> <i># b</i> <b><i>*c*</i></b>d<b>e</b></p><hr>\
         <p><a href=\"https://x.bg/a_(b)?c=&quot;&lt;d&gt;\\\"><b>bold</b> link</a></p>\
         <blockquote><p>q</p><hr><p>r</p><hr><hr></blockquote><hr>\
         <p><b>1</b>. x</p><p><b> - </b>y</p>";
-    let body = RichBody::new(converted_lines(&html2text::convert(html), 0));
-    let markdown = body.write::<Markdown>(None);
-    assert_eq!(markdown_as_html(&markdown), body.html(), "{markdown}");
+    let body = RichBody::new(converted_lines(&html2text::convert(html)));
+    let markdown = body.markdown(None);
+    assert_eq!(markdown_as_html(&markdown), body.html(None), "{markdown}");
 }
 
 #[test]
@@ -819,8 +806,8 @@ fn folded_quotes_are_the_same_in_markdown() {
     let quote: String = (1..=30).map(|i| format!("> line {i}\n")).collect();
     let body = RichBody::from_plain(&format!("Hi\n{quote}\nmine\n"));
     for open in [HashSet::new(), HashSet::from([0])] {
-        let markdown = body.write::<Markdown>(Some(&open));
-        assert_eq!(markdown_as_html(&markdown), body.folded_html(&open));
+        let markdown = body.markdown(Some(&open));
+        assert_eq!(markdown_as_html(&markdown), body.html(Some(&open)));
     }
 }
 
@@ -828,8 +815,81 @@ fn folded_quotes_are_the_same_in_markdown() {
 fn only_very_long_text_is_html() {
     let is_markdown = |text: &str| {
         let body = RichBody::from_plain(text);
-        matches!(body.source(None), TextSource::Markdown(_))
+        !body.is_long()
     };
     assert!(is_markdown(&"word ".repeat(90_000)));
     assert!(!is_markdown(&"word ".repeat(110_000)));
+}
+
+#[test]
+fn find_searches_what_shows() {
+    let quote: String = (1..=30).map(|i| format!("> line {i}\n")).collect();
+    let text = format!("Item    Qty\n\n\u{200b} x.bg<https://x.bg>  line\n{quote}\nmine\n");
+    let body = RichBody::from_plain(&text);
+    let search = body.search_text();
+    assert!(
+        search
+            .text
+            .starts_with("Item    Qty\n\u{200b} x.bg  line\nline 1\n")
+    );
+    assert!(search.text.ends_with("line 30\nmine"));
+
+    // As `TextView` renders it: no-break spaces, marks and breaks of its own.
+    let rendered = |open: &HashSet<usize>| {
+        let mut hidden = 0..0;
+        if !open.contains(&0) {
+            hidden = 6..31;
+        }
+        let lines: String = (1..=30)
+            .filter(|i| !hidden.contains(i))
+            .map(|i| format!("line {i}\n"))
+            .collect();
+        let (shown, after) = lines.split_at(lines.find("line 6").unwrap_or(lines.len()));
+        let link = if hidden.is_empty() {
+            "▾ Hide 25 lines"
+        } else {
+            "▸ Show 25 more lines"
+        };
+        format!(
+            "Item\u{a0}\u{a0}\u{a0} Qty\u{200b}\n\u{200b} x.bg\u{a0} line\u{200b}\n\
+             {}\u{200b}\n{link}\u{200b}\n{after}\n\nmine\n",
+            shown.trim_end()
+        )
+    };
+    let places = |query: &str, open: &HashSet<usize>| -> Vec<Option<String>> {
+        let found = crate::mail::find::find_matches_in_text(&search.text, query);
+        let rendered = rendered(open);
+        body.rendered_ranges(&search, &found, open, &rendered)
+            .into_iter()
+            .map(|range| range.map(|range| rendered[range.start..].chars().take(9).collect()))
+            .collect()
+    };
+    let (folded, open) = (HashSet::new(), HashSet::from([0]));
+    let some = |s: &str| Some(s.to_string());
+    assert_eq!(
+        places("m    q", &folded),
+        [some("m\u{a0}\u{a0}\u{a0} Qty\u{200b}")]
+    );
+    assert_eq!(places("MINE", &folded), []);
+    assert_eq!(places("mine", &folded), [some("mine\n")]);
+    // Spaces at the start of a line.
+    let indented = RichBody::from_plain("one\n\n    two\n");
+    let spaces = indented.rendered_ranges(
+        &indented.search_text(),
+        std::slice::from_ref(&(4..8)),
+        &folded,
+        "one\u{200b}\n\u{a0}\u{a0}\u{a0} two\n",
+    );
+    assert_eq!(spaces, [Some(7..14)]);
+    // The link's own "lines" are no match.
+    let lines = places("line", &folded);
+    assert_eq!(lines.len(), 31);
+    assert_eq!(lines[0], some("line\u{200b}\nlin"));
+    assert_eq!(lines[5], some("line 5\u{200b}\n▸"));
+    assert!(lines[6..].iter().all(Option::is_none));
+    let lines = places("line", &open);
+    assert_eq!(
+        (&lines[6], &lines[30]),
+        (&some("line 6\nli"), &some("line 30\n\n"))
+    );
 }

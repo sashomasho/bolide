@@ -352,75 +352,30 @@ impl ThreadView {
         loaded: &LoadedMessage,
         text_state: &Entity<TextViewState>,
         border: Hsla,
-        fg: Hsla,
         view: &Entity<Self>,
         cx: &App,
     ) -> AnyElement {
-        if !self.find_query.is_empty() {
-            let matches = loaded.find_in_text(&self.find_query);
-            if !matches.is_empty() {
-                let active_local = self.active_match_in_message(msg_ix);
-                let highlights = matches
-                    .iter()
-                    .cloned()
-                    .enumerate()
-                    .map(|(local_ix, range)| {
-                        let is_cur = active_local == Some(local_ix);
-                        let style = if is_cur {
-                            HighlightStyle {
-                                background_color: Some(rgba(0xff9632ff).into()),
-                                color: Some(rgba(0x000000ff).into()),
-                                ..Default::default()
-                            }
-                        } else {
-                            HighlightStyle {
-                                background_color: Some(rgba(0xffe066ff).into()),
-                                color: Some(rgba(0x000000ff).into()),
-                                ..Default::default()
-                            }
-                        };
-                        (range, style)
-                    });
-                let text = StyledText::new(loaded.plain_text.clone()).with_highlights(highlights);
-                // Jumping to a match: scroll once the text, drawn before this
-                // canvas, says where it is.
-                let reveal = active_local
-                    .filter(|_| self.find_reveal)
-                    .and_then(|local_ix| matches.get(local_ix))
-                    .map(|range| {
-                        let (start, layout) = (range.start, text.layout().clone());
-                        let card_top = Rc::clone(&self.messages[msg_ix].card_top);
-                        let view = view.clone();
-                        canvas(
-                            move |_, window, cx| {
-                                let Some(at) = layout.position_for_index(start) else {
-                                    return;
-                                };
-                                let y = f32::from(at.y) - card_top.get();
-                                window.defer(cx, move |_, cx| {
-                                    view.update(cx, |this, cx| {
-                                        this.reveal_text_match(msg_ix, y, cx);
-                                    });
-                                });
-                            },
-                            |_, _, _, _| {},
-                        )
-                        .absolute()
-                        .size_0()
-                    });
-                return message_text_box(loaded.text_converted, cx)
-                    .w_full()
-                    .p_4()
-                    .border_t_1()
-                    .border_color(border)
-                    .text_sm()
-                    .text_color(fg)
-                    .child(text)
-                    .children(reveal)
-                    .into_any_element();
-            }
+        let body =
+            Self::render_textview_body(msg_ix, text_state, loaded.text_converted, border, view, cx);
+        if !self.reveals_in(msg_ix) {
+            return body;
         }
-        Self::render_textview_body(msg_ix, text_state, loaded.text_converted, border, view, cx)
+        // Jumping to a match: scroll once the text, painted before this
+        // canvas, knows where it is.
+        let view = view.clone();
+        let reveal = canvas(
+            |_, _, _| {},
+            move |_, _, window, cx| {
+                window.defer(cx, move |_, cx| {
+                    view.update(cx, |this, cx| this.reveal_text_match(msg_ix, cx));
+                });
+            },
+        );
+        div()
+            .w_full()
+            .child(body)
+            .child(reveal.absolute().size_0())
+            .into_any_element()
     }
 
     pub(super) fn render_empty_body(border: Hsla, muted_fg: Hsla) -> AnyElement {

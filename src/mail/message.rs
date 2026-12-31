@@ -20,7 +20,7 @@ pub use markdown::PARAGRAPH_END;
 pub use parts::{attachment_parts, extract_attachments, inline_image_parts, part_mime};
 use parts::{body_pieces, inline_cid_images};
 pub(crate) use rich_text::plain_text_to_rich_html;
-pub use rich_text::{FOLD_SCHEME, RichBody, TextSource};
+pub use rich_text::{FOLD_SCHEME, RichBody, SearchText};
 use rich_text::{converted_lines, is_forward, plain_text_lines};
 pub use sample::sample_email;
 
@@ -41,8 +41,7 @@ pub struct ParsedEmail {
     pub rich_text: Option<RichBody>,
     /// The text was converted from the HTML: the message has no text part.
     pub text_converted: bool,
-    /// Plain-text body (from `text/plain` or converted from HTML via `html2text`),
-    /// used for in-thread find and highlighted plain-text rendering.
+    /// Plain-text body (from `text/plain` or converted from HTML via `html2text`).
     pub plain_text: String,
     /// Downloadable/openable MIME attachments (excluding `cid:` inline images and signatures).
     pub attachments: Vec<AttachmentMeta>,
@@ -247,16 +246,10 @@ pub(crate) fn parse_rfc822_unguarded(raw: &[u8], source_label: String) -> Result
             if !plain.is_empty() {
                 plain.push_str("\n\n");
             }
-            let base = plain.len();
             let mut piece = match &conv {
-                Some(conv) => converted_lines(conv, base),
+                Some(conv) => converted_lines(conv),
                 None => plain_text_lines(shown),
             };
-            if conv.is_none() {
-                for line in &mut piece {
-                    line.at += base;
-                }
-            }
             if let Some(first) = piece.first_mut() {
                 first.after_gap = true;
             }

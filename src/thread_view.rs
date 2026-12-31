@@ -16,7 +16,7 @@ use crate::mail::compose::ComposeStart;
 use crate::mail::crypto::{InlinePgp, Signatures};
 use crate::mail::filters::FilteredPart;
 use crate::mail::find::{MatchCache, Matches};
-use crate::mail::message::{HeaderField, RichBody, TextSource};
+use crate::mail::message::{HeaderField, RichBody, SearchText};
 use crate::mail::notmuch_db::{
     DbRevision, TagUpdate, ThreadDetail, ThreadMessageMeta, from_sender_query,
 };
@@ -35,7 +35,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -173,17 +173,26 @@ struct LoadedMessage {
     /// Persistent `TextViewState` entity built strictly from the email's genuine
     /// `text/plain` part (or `html2text` conversion for HTML-only emails).
     text_state: Option<Entity<TextViewState>>,
+    _text_sub: Option<Subscription>,
+    /// `text_state` is Markdown, not HTML as very long text first is: only
+    /// there can find highlight matches.
+    is_markdown: bool,
+    /// The Markdown for very long text, while it is parsed for find.
+    next_text: Option<(Entity<TextViewState>, Subscription)>,
     /// What `text_state` shows, to fold its long quotes and open them.
     rich_text: Option<RichBody>,
     /// The long quotes not folded, by number.
     open_quotes: HashSet<usize>,
+    /// Those that are only open because find has matches in them.
+    found_quotes: HashSet<usize>,
     /// `text_state` was converted from the HTML: there is no text part.
     text_converted: bool,
-    /// Plain-text body string used for smart-case in-thread find and
-    /// `StyledText` match highlighting when find is active.
-    plain_text: SharedString,
-    /// Where the find query matches `plain_text`.
+    /// What find searches in `rich_text`.
+    search: OnceCell<SearchText>,
+    /// Where the find query matches it.
     text_matches: MatchCache,
+    /// The matches `text_state` highlights.
+    highlighted: Option<find::Highlighted>,
     /// Built strictly from the email's genuine `text/html` part, rendered by Blitz.
     blitz: Option<Entity<BlitzMailView>>,
     /// When a message has both HTML and plain-text parts, toggles between them (`H`).
@@ -237,9 +246,29 @@ impl LoadedMessage {
         self.blitz.is_some() && self.text_state.is_some()
     }
 
-    /// Matches of the find `query` in the plain-text body.
+    /// What find searches in the plain-text body.
+    fn search(&self) -> Option<&SearchText> {
+        let rich = self.rich_text.as_ref()?;
+        Some(self.search.get_or_init(|| rich.search_text()))
+    }
+
+    /// Matches of the find `query` in it.
     fn find_in_text(&self, query: &str) -> Matches {
-        self.text_matches.matches(&self.plain_text, query)
+        let text = self.search().map_or("", |search| &search.text);
+        self.text_matches.matches(text, &text_query(query))
+    }
+
+    /// The long quotes that show.
+    fn shown_quotes(&self) -> HashSet<usize> {
+        self.open_quotes
+            .union(&self.found_quotes)
+            .copied()
+            .collect()
+    }
+
+    /// The long quote that `at`, a range of what find searches, is in.
+    fn fold_of(&self, at: &std::ops::Range<usize>) -> Option<usize> {
+        self.rich_text.as_ref()?.fold_at(self.search()?, at.start)
     }
 
     /// Whether the text, with quotes that can be folded, is what shows.
@@ -258,6 +287,16 @@ impl LoadedMessage {
 struct PanelText {
     state: Entity<TextViewState>,
     _sub: Subscription,
+}
+
+/// The find `query` for a plain-text body, which has ordinary spaces only.
+fn text_query(query: &str) -> String {
+    query.replace('\u{a0}', " ")
+}
+
+/// The gap above message `ix`'s card in the list, in px.
+fn card_gap(ix: usize) -> f32 {
+    if ix == 0 { 16.0 } else { 0.0 }
 }
 
 struct MessageSlot {
@@ -374,8 +413,8 @@ pub struct ThreadView {
     /// `(message_ix, local_match_ix)` pairs across all messages in thread order.
     find_matches: Vec<(usize, usize)>,
     find_cursor: usize,
-    /// Scroll to the current match, in plain text, once it is laid out.
-    find_reveal: bool,
+    /// Scroll to a match in plain text once it is drawn.
+    find_reveal: Option<find::Reveal>,
     find_generation: u64,
     /// Match counts found in collapsed (unloaded) messages via background scan.
     collapsed_match_counts: HashMap<usize, usize>,
@@ -571,7 +610,7 @@ impl ThreadView {
             find_query: String::new(),
             find_matches: Vec::new(),
             find_cursor: 0,
-            find_reveal: false,
+            find_reveal: None,
             find_generation: 0,
             collapsed_match_counts: HashMap::new(),
             scanning_collapsed: 0,
@@ -709,7 +748,8 @@ impl ThreadView {
     /// Fold or unfold long quote number `quote` of a plain-text message.
     fn toggle_quote(&mut self, index: usize, quote: usize, cx: &mut Context<Self>) {
         if let Some(Some(Ok(loaded))) = self.messages.get_mut(index).map(|s| s.loaded.as_mut()) {
-            if !loaded.open_quotes.remove(&quote) {
+            let found = loaded.found_quotes.remove(&quote);
+            if !loaded.open_quotes.remove(&quote) && !found {
                 loaded.open_quotes.insert(quote);
             }
             self.show_quotes(index, cx);
@@ -726,23 +766,28 @@ impl ThreadView {
             return;
         }
         let folds = loaded.rich_text.as_ref().map_or(0, RichBody::folds);
-        if loaded.open_quotes.len() == folds {
+        if loaded.shown_quotes().len() == folds {
             loaded.open_quotes.clear();
+            loaded.found_quotes.clear();
         } else {
             loaded.open_quotes = (0..folds).collect();
         }
         self.show_quotes(index, cx);
     }
 
-    /// Show a message's text again after its `open_quotes` changed.
+    /// Show a message's text again after its `shown_quotes` changed.
     fn show_quotes(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(Some(Ok(loaded))) = self.messages.get(index).map(|s| s.loaded.as_ref()) else {
             return;
         };
         if let (Some(rich), Some(state)) = (&loaded.rich_text, &loaded.text_state) {
+            let open = Some(&loaded.shown_quotes());
             // In the format the state was made for.
-            let (TextSource::Markdown(text) | TextSource::Html(text)) =
-                rich.source(Some(&loaded.open_quotes));
+            let text = if loaded.is_markdown {
+                rich.markdown(open)
+            } else {
+                rich.html(open)
+            };
             state.update(cx, |state, cx| state.set_text(&text, cx));
         }
         self.list_state.remeasure_items(index..index + 1);
@@ -1203,7 +1248,7 @@ impl Render for ThreadView {
                     div()
                         .w_full()
                         .px_4()
-                        .pt(if ix == 0 { px(16.0) } else { px(0.0) })
+                        .pt(px(card_gap(ix)))
                         .pb_3()
                         .child(card)
                         .into_any_element()

@@ -53,6 +53,10 @@ All notable changes to Bolide are listed here. Versions follow
 - files that old mail programs wrote into the message text (uuencoded, `begin 644 name.pdf`) are
   attachments instead of pages of gibberish
 - the space after a link in plain-text messages no longer goes missing
+- find in thread highlights matches in plain-text messages as they are shown, with their quotes and
+  links, instead of switching to the raw text; it also searches only what is shown
+- long quotes open while find has matches in them and fold again after, except the one with the
+  current match
 - replies in a thread are indented up to 12 levels instead of 5, in smaller steps, so long exchanges
   keep their shape
 

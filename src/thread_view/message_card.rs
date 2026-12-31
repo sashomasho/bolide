@@ -661,15 +661,7 @@ impl ThreadView {
         });
         let plain = || {
             loaded.text_state.as_ref().map(|text_state| {
-                self.render_plain_body(
-                    ix,
-                    loaded,
-                    text_state,
-                    theme.border,
-                    theme.foreground,
-                    view,
-                    cx,
-                )
+                self.render_plain_body(ix, loaded, text_state, theme.border, view, cx)
             })
         };
         let body = if loaded.show_text {

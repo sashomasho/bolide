@@ -26,8 +26,6 @@ pub struct RichBody {
 
 #[derive(Clone, Debug)]
 pub(super) struct RichLine {
-    /// Where the line starts in the message's plain text.
-    pub(super) at: usize,
     /// Blank lines come before it.
     pub(super) after_gap: bool,
     /// Quote level.
@@ -65,10 +63,26 @@ impl Run {
     }
 }
 
-/// Text for `TextView`, in one of its formats.
-pub enum TextSource {
-    Markdown(String),
-    Html(String),
+/// What find searches in a body: its lines as they show, with no quote folded
+/// and with ordinary spaces.
+pub struct SearchText {
+    pub text: String,
+    /// Where each line starts.
+    starts: Vec<usize>,
+}
+
+impl SearchText {
+    fn line(&self, ix: usize) -> Range<usize> {
+        let next = self.starts.get(ix + 1);
+        self.starts[ix]..next.map_or(self.text.len(), |next| next - 1)
+    }
+}
+
+/// A line of a body as it shows.
+enum Shown<'a> {
+    Line(usize, &'a RichLine),
+    /// The link that folds or unfolds a quote, at the quote level given.
+    FoldLink(usize, Run),
 }
 
 /// Writes a body line by line. Blank lines, and quote lines with nothing but
@@ -122,8 +136,6 @@ struct Fold {
     /// Quote level of its link.
     level: usize,
     lines: Range<usize>,
-    /// The same in the message's plain text.
-    text: Range<usize>,
 }
 
 /// Quotes longer than this many rows can be folded...
@@ -133,8 +145,8 @@ const FOLDED_ROWS: usize = 5;
 /// About how many characters fit on a row.
 const ROW_CHARS: usize = 100;
 
-/// Above this many bytes of text, a body is shown as HTML: `TextView` takes
-/// seconds to parse as much Markdown.
+/// Above this many bytes of text, a body is long: `TextView` takes seconds to
+/// parse as much Markdown.
 const MAX_MARKDOWN: usize = 500_000;
 
 /// The target of the link that folds or unfolds a quote, before its number.
@@ -162,11 +174,9 @@ impl RichBody {
                         hide
                     });
                     if let Some(first) = first_hidden.map(|ix| start + ix) {
-                        let text_end = lines.get(end).map_or(usize::MAX, |l| l.at);
                         folds.push(Fold {
                             level: 1,
                             lines: first..end,
-                            text: lines[first].at..text_end,
                         });
                     }
                 }
@@ -224,7 +234,6 @@ impl RichBody {
         self.folds.retain(|f| f.lines.end <= start);
         self.folds.push(Fold {
             level: 0,
-            text: self.lines[hidden.start].at..usize::MAX,
             lines: hidden,
         });
         self
@@ -235,24 +244,31 @@ impl RichBody {
         self.folds.len()
     }
 
-    /// The fold that hides byte `at` of the message's plain text.
-    pub fn fold_at(&self, at: usize) -> Option<usize> {
-        self.folds.iter().position(|f| f.text.contains(&at))
+    /// The fold that hides byte `at` of the text find searches.
+    pub fn fold_at(&self, search: &SearchText, at: usize) -> Option<usize> {
+        let line = search.starts.partition_point(|&start| start <= at) - 1;
+        self.folds.iter().position(|f| f.lines.contains(&line))
     }
 
-    /// The body for `TextView`, in the same format each time. With `open`,
-    /// its long quotes are folded, except the ones in there, and each has a
-    /// link that folds or unfolds it.
-    pub fn source(&self, open: Option<&HashSet<usize>>) -> TextSource {
+    /// Whether the text is so long that it should first show as HTML.
+    pub fn is_long(&self) -> bool {
         let runs = self.lines.iter().filter_map(|l| l.runs.as_ref()).flatten();
-        if runs.map(|run| run.text.len()).sum::<usize>() > MAX_MARKDOWN {
-            TextSource::Html(self.write::<RichText>(open))
-        } else {
-            TextSource::Markdown(self.write::<Markdown>(open))
-        }
+        runs.map(|run| run.text.len()).sum::<usize>() > MAX_MARKDOWN
     }
 
-    pub(super) fn write<D: Document>(&self, open: Option<&HashSet<usize>>) -> String {
+    /// The body for `TextView`, as Markdown. With `open`, its long quotes are
+    /// folded, except the ones in there, and each has a link that folds or
+    /// unfolds it.
+    pub fn markdown(&self, open: Option<&HashSet<usize>>) -> String {
+        self.write::<Markdown>(open)
+    }
+
+    /// The same as HTML, which `TextView` can't highlight parts of.
+    pub fn html(&self, open: Option<&HashSet<usize>>) -> String {
+        self.write::<RichText>(open)
+    }
+
+    fn write<D: Document>(&self, open: Option<&HashSet<usize>>) -> String {
         let mut doc = D::default();
         if self.lines.is_empty() {
             let empty = Run {
@@ -263,6 +279,26 @@ impl RichBody {
             doc.line(0, &[empty]);
             return doc.finish();
         }
+        self.each_shown(open, |shown| match shown {
+            Shown::FoldLink(level, link) => {
+                doc.blank_line();
+                doc.line(level, &[link]);
+                doc.blank_line();
+            }
+            Shown::Line(_, line) => {
+                if line.after_gap {
+                    doc.blank_line();
+                }
+                match &line.runs {
+                    Some(runs) => doc.line(line.level, runs),
+                    None => doc.rule(line.level),
+                }
+            }
+        });
+        doc.finish()
+    }
+
+    fn each_shown<'a>(&'a self, open: Option<&HashSet<usize>>, mut show: impl FnMut(Shown<'a>)) {
         let mut folds = self
             .folds
             .iter()
@@ -290,24 +326,131 @@ impl RichBody {
                     italic: true,
                     ..Run::default()
                 };
-                doc.blank_line();
-                doc.line(fold.level, &[link]);
-                doc.blank_line();
+                show(Shown::FoldLink(fold.level, link));
                 if !is_open {
                     ix = fold.lines.end;
                     continue;
                 }
             }
-            if line.after_gap {
-                doc.blank_line();
-            }
-            match &line.runs {
-                Some(runs) => doc.line(line.level, runs),
-                None => doc.rule(line.level),
-            }
+            show(Shown::Line(ix, line));
             ix += 1;
         }
-        doc.finish()
+    }
+
+    /// What find searches. It has no text for a rule.
+    pub fn search_text(&self) -> SearchText {
+        let mut search = SearchText {
+            text: String::new(),
+            starts: Vec::with_capacity(self.lines.len()),
+        };
+        for line in &self.lines {
+            if !search.starts.is_empty() {
+                search.text.push('\n');
+            }
+            search.starts.push(search.text.len());
+            for run in line.runs.iter().flatten() {
+                let ordinary = |c| {
+                    if matches!(c, NBSP | '\r' | '\n') {
+                        ' '
+                    } else {
+                        c
+                    }
+                };
+                search.text.extend(run.text.chars().map(ordinary));
+            }
+        }
+        search
+    }
+
+    /// Where `found`, ranges of the text find searches in order, are in
+    /// `rendered`, the text `TextView` made of the body with `open` quotes.
+    /// `None` for those in a folded quote.
+    pub fn rendered_ranges(
+        &self,
+        search: &SearchText,
+        found: &[Range<usize>],
+        open: &HashSet<usize>,
+        rendered: &str,
+    ) -> Vec<Option<Range<usize>>> {
+        let mut out = vec![None; found.len()];
+        let mut rendered = Rendered {
+            text: rendered,
+            at: 0,
+        };
+        self.each_shown(Some(open), |shown| {
+            let ix = match shown {
+                Shown::FoldLink(_, link) => return rendered.skip(&link.text),
+                Shown::Line(_, RichLine { runs: None, .. }) => {
+                    return rendered.skip(html2text::RULE);
+                }
+                Shown::Line(ix, _) => ix,
+            };
+            rendered.skip_breaks();
+            let line = search.line(ix);
+            let first = found.partition_point(|range| range.start < line.start);
+            let mut wanted = (first..found.len()).take_while(|&n| found[n].start < line.end);
+            let mut next = wanted.next();
+            for (at, c) in search.text[line.clone()].char_indices() {
+                let at = line.start + at;
+                let place = rendered.find(c);
+                while next.is_some_and(|n| found[n].end <= at) {
+                    next = wanted.next();
+                }
+                if let (Some(n), Some(place)) = (next, place)
+                    && found[n].contains(&at)
+                {
+                    let range = out[n].get_or_insert(place.clone());
+                    range.end = place.end;
+                }
+            }
+        });
+        out
+    }
+}
+
+/// Follows the text `TextView` renders, which has the body's characters in
+/// their order, but breaks between blocks of its own and maybe other spaces.
+struct Rendered<'a> {
+    text: &'a str,
+    at: usize,
+}
+
+impl Rendered<'_> {
+    /// Where the next character is, if it shows.
+    fn find(&mut self, c: char) -> Option<Range<usize>> {
+        let blank =
+            |c: char| c.is_whitespace() || c.is_control() || matches!(c, '\u{200b}' | '\u{feff}');
+        while let Some(next) = self.text[self.at..].chars().next() {
+            let place = self.at..self.at + next.len_utf8();
+            if next == c || matches!((next, c), (NBSP, ' ')) {
+                self.at = place.end;
+                return Some(place);
+            }
+            // The parser writes U+FFFD for a NUL.
+            if !blank(next) && next != char::REPLACEMENT_CHARACTER || blank(c) && next == '\n' {
+                return None;
+            }
+            self.at = place.end;
+        }
+        None
+    }
+
+    /// Go to the start of the next line, which may be a space.
+    fn skip_breaks(&mut self) {
+        let mut rest = &self.text[self.at..];
+        while let Some(after) = rest
+            .strip_prefix('\n')
+            .or_else(|| rest.strip_prefix("\u{200b}\n"))
+        {
+            rest = after;
+        }
+        self.at = self.text.len() - rest.len();
+    }
+
+    fn skip(&mut self, text: &str) {
+        for c in text.chars() {
+            self.find(c);
+        }
     }
 }
 
@@ -446,7 +589,7 @@ fn group_paragraphs(html: String) -> String {
 /// Format plain text into clean semantic HTML: preserves line breaks, renders `>` reply quotes as `<blockquote>`, and
 /// auto-links web and email addresses.
 pub(crate) fn plain_text_to_rich_html(text: &str) -> String {
-    RichBody::from_plain(text).write::<RichText>(None)
+    RichBody::from_plain(text).html(None)
 }
 
 const NBSP: char = '\u{a0}';
@@ -488,7 +631,6 @@ pub(super) fn keep_spaces(line: &str, column: usize) -> Cow<'_, str> {
 
 pub(super) fn plain_text_lines(text: &str) -> Vec<RichLine> {
     struct Line<'a> {
-        at: usize,
         after_gap: bool,
         level: usize,
         /// Where `content` starts in the line, after the quote marks.
@@ -498,10 +640,7 @@ pub(super) fn plain_text_lines(text: &str) -> Vec<RichLine> {
 
     let mut lines: Vec<Line<'_>> = Vec::new();
     let mut after_gap = false;
-    let mut next = 0;
     for line in text.split_inclusive('\n') {
-        let at = next;
-        next += line.len();
         if RichText::is_blank(line) {
             after_gap = true;
             continue;
@@ -520,7 +659,6 @@ pub(super) fn plain_text_lines(text: &str) -> Vec<RichLine> {
                 last.content = joined.into();
             }
             _ => lines.push(Line {
-                at,
                 after_gap,
                 level,
                 column: line.len() - content.len(),
@@ -537,7 +675,6 @@ pub(super) fn plain_text_lines(text: &str) -> Vec<RichLine> {
             let text = keep_spaces(&line.content, line.column);
             linkify(&text, &Run::default(), &mut runs);
             RichLine {
-                at: line.at,
                 after_gap: line.after_gap,
                 level: line.level,
                 rows: line.content.chars().count() / ROW_CHARS + 1,
@@ -550,9 +687,8 @@ pub(super) fn plain_text_lines(text: &str) -> Vec<RichLine> {
 
 /// The lines of an `html2text::Converted` document, with bold, italic,
 /// links and rules, keeping link targets visible
-/// (`text [short-target]`) just like `notmuch-tauri`. Its text starts at
-/// `base` in the message's plain text.
-pub(super) fn converted_lines(converted: &Converted, base: usize) -> Vec<RichLine> {
+/// (`text [short-target]`) just like `notmuch-tauri`.
+pub(super) fn converted_lines(converted: &Converted) -> Vec<RichLine> {
     // First split the piece stream into logical lines, preserving links inline.
     let mut lines: Vec<Vec<Piece<'_>>> = vec![Vec::new()];
     for piece in converted.pieces() {
@@ -585,7 +721,6 @@ pub(super) fn converted_lines(converted: &Converted, base: usize) -> Vec<RichLin
             continue;
         }
 
-        let at = base + line[0].start;
         let after_gap = std::mem::take(&mut after_gap);
         let mut level = 0;
         if let Some(first) = line.first_mut().filter(|first| first.href.is_none()) {
@@ -602,7 +737,6 @@ pub(super) fn converted_lines(converted: &Converted, base: usize) -> Vec<RichLin
             }]
         ) {
             rich.push(RichLine {
-                at,
                 after_gap,
                 level,
                 rows: 1,
@@ -650,7 +784,6 @@ pub(super) fn converted_lines(converted: &Converted, base: usize) -> Vec<RichLin
             }
         }
         rich.push(RichLine {
-            at,
             after_gap,
             level,
             rows: chars / ROW_CHARS + 1,

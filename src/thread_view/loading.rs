@@ -9,14 +9,12 @@ use crate::mail::filters;
 use crate::mail::message::{load_email, plain_text_to_rich_html};
 use crate::mail::notmuch_db::{DbRevision, ThreadDetail, load_thread_messages_if_changed};
 use crate::perf;
-use crate::text_style::message_text_state;
 use gpui_kit::component::text::TextViewState;
 use image::Frame;
 use smallvec::smallvec;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use super::header::escape_html;
@@ -30,6 +28,25 @@ impl ThreadView {
             self.list_state.remeasure_items(ix..ix + 1);
             cx.notify();
         }
+    }
+
+    /// Keep up with the text of message `id`: large (>4 KiB) bodies finish
+    /// parsing on a background thread.
+    pub(super) fn watch_text(
+        id: String,
+        state: &Entity<TextViewState>,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        let last_len = Cell::new(state.read(cx).rendered_text().len());
+        cx.observe(state, move |this, state, cx| {
+            let len = state.read(cx).rendered_text().len();
+            if len != last_len.replace(len) {
+                this.remeasure_message(&id, cx);
+            }
+            if let Some(ix) = this.messages.iter().position(|s| s.meta.id == id) {
+                this.highlight_text(ix, cx);
+            }
+        })
     }
 
     /// Blitz failed on message `id`: show its text instead, when it has one
@@ -78,21 +95,16 @@ impl ThreadView {
                 let mut subscriptions = Vec::new();
 
                 let text_state = email.rich_text.as_ref().map(|text| {
-                    let id = msg_id.clone();
-                    let source = text.source(Some(&HashSet::new()));
-                    let state = cx.new(|cx| message_text_state(&source, cx));
-                    // Large (>4 KiB) bodies finish parsing on a background thread;
-                    // re-measure this virtualized list item once the parsed text lands.
-                    let last_rendered_len =
-                        Rc::new(Cell::new(state.read(cx).rendered_text().as_str().len()));
-                    subscriptions.push(cx.observe(&state, move |this, state, cx| {
-                        let next_len = state.read(cx).rendered_text().as_str().len();
-                        if next_len != last_rendered_len.get() {
-                            last_rendered_len.set(next_len);
-                            this.remeasure_message(&id, cx);
-                        }
-                    }));
-                    state
+                    let folded = Some(&HashSet::new());
+                    let state = if text.is_long() {
+                        let html = text.html(folded);
+                        cx.new(|cx| TextViewState::html(&html, cx))
+                    } else {
+                        let markdown = text.markdown(folded);
+                        cx.new(|cx| TextViewState::markdown(&markdown, cx))
+                    };
+                    let sub = Self::watch_text(msg_id.clone(), &state, cx);
+                    (state, sub)
                 });
 
                 let blitz = email.html.map(|blitz_html| {
@@ -151,6 +163,8 @@ impl ThreadView {
 
                 // Blitz may already have failed on it, building the document.
                 let blitz_failed = blitz.as_ref().is_some_and(|b| b.read(cx).failed());
+                let is_markdown = email.rich_text.as_ref().is_some_and(|t| !t.is_long());
+                let (text_state, text_sub) = text_state.unzip();
                 let show_text = blitz.is_none()
                     || (text_state.is_some() && (default_use_textview || blitz_failed));
                 LoadedMessage {
@@ -166,11 +180,16 @@ impl ThreadView {
                     decrypted_subject,
                     inline_pgp: inline_pgp(&email.plain_text),
                     text_state,
+                    _text_sub: text_sub,
+                    is_markdown,
+                    next_text: None,
                     rich_text: email.rich_text,
                     open_quotes: HashSet::new(),
                     text_converted: email.text_converted,
-                    plain_text: email.plain_text.into(),
+                    found_quotes: HashSet::new(),
+                    search: OnceCell::new(),
                     text_matches: MatchCache::default(),
+                    highlighted: None,
                     blitz,
                     show_text,
                     attachments: email.attachments,

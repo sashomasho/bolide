@@ -1,14 +1,12 @@
 //! How message text is drawn in a `TextView`.
 
 use crate::config::AppConfig;
-use crate::mail::message::{PARAGRAPH_END, TextSource};
+use crate::mail::message::PARAGRAPH_END;
 use gpui_kit::base::TextSelection;
-use gpui_kit::component::{
-    ActiveTheme,
-    text::{TextViewState, TextViewStyle},
-};
+use gpui_kit::component::{ActiveTheme, text::TextViewStyle};
+use gpui_kit::rgba;
 use gpui_kit::{
-    App, ClipboardItem, Context, Div, SharedString, StyleRefinement, Styled, Window, div, font, px,
+    App, ClipboardItem, Div, Hsla, SharedString, StyleRefinement, Styled, Window, div, font, px,
     rems,
 };
 use std::sync::OnceLock;
@@ -80,12 +78,15 @@ pub fn message_text_style() -> TextViewStyle {
     )
 }
 
-/// The state of a `TextView` that shows `source`.
-pub fn message_text_state(source: &TextSource, cx: &mut Context<TextViewState>) -> TextViewState {
-    match source {
-        TextSource::Markdown(text) => TextViewState::markdown(text, cx),
-        TextSource::Html(text) => TextViewState::html(text, cx),
-    }
+/// The backgrounds of the find matches and of the current one. The text over
+/// them keeps its color, so they are dark where that is light.
+pub fn match_backgrounds(cx: &App) -> (Hsla, Hsla) {
+    let (other, current) = if cx.theme().foreground.l > 0.5 {
+        (0x5c5000ff, 0x8a3d00ff)
+    } else {
+        (0xffe066ff, 0xff9632ff)
+    };
+    (rgba(other).into(), rgba(current).into())
 }
 
 #[cfg(test)]
