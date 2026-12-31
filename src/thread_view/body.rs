@@ -395,6 +395,7 @@ impl ThreadView {
         ix: usize,
         fx: usize,
         f: &FilteredView,
+        view: &Entity<Self>,
         cx: &App,
     ) -> AnyElement {
         let theme = cx.theme();
@@ -417,7 +418,7 @@ impl ThreadView {
             .child(lucide_icon("funnel").size_3p5())
             .child(label);
         let body = match (&f.state, &f.part.error) {
-            (Some((state, _)), _) => div()
+            (Some((state, _)), _) => Self::with_copy_menu(div(), view)
                 .px_4()
                 .pb_2()
                 .child(TextView::new(state).scrollable(false).selectable(true))
@@ -451,8 +452,9 @@ impl ThreadView {
         view: &Entity<Self>,
         cx: &App,
     ) -> AnyElement {
+        let text_box = Self::with_copy_menu(message_text_box(converted, cx), view);
         let view = view.clone();
-        message_text_box(converted, cx)
+        text_box
             .w_full()
             .p_4()
             .border_t_1()

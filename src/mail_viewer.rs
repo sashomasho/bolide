@@ -1,10 +1,11 @@
 use gpui_kit::{
-    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, Render, Styled, Window,
+    App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window,
     base::{TextViewState, input::Copy},
     component::{
         ActiveTheme, Sizable,
         button::{Button, ButtonVariants},
+        menu::{ContextMenuExt, PopupMenuItem},
         text::TextView,
         tooltip::Tooltip,
     },
@@ -17,7 +18,7 @@ use crate::{
     blitz_view::{BlitzMailView, BlitzSizing},
     keymap, links,
     mail::message::ParsedEmail,
-    text_style::{copy_selection, message_text_box, message_text_style},
+    text_style::{copy_selection, message_text_box, message_text_style, selected_text},
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -337,7 +338,20 @@ impl Render for MailViewer {
                                 .link_tooltip(|url, window, cx| {
                                     Tooltip::new(url.clone()).build(window, cx)
                                 }),
-                        ),
+                        )
+                        // Left empty, and so not shown, when nothing is selected.
+                        .context_menu(|menu, window, cx| match selected_text(window, cx) {
+                            Some(text) => menu.item(
+                                PopupMenuItem::new("Copy").action(Box::new(Copy)).on_click(
+                                    move |_, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            text.clone(),
+                                        ));
+                                    },
+                                ),
+                            ),
+                            None => menu,
+                        }),
                 );
 
             content = content.child(pane);

@@ -129,7 +129,7 @@ impl ThreadView {
             })
             .when_some(headers_state, |el, state| {
                 el.child(
-                    div()
+                    Self::with_copy_menu(div(), view)
                         .w_full()
                         .text_xs()
                         .text_color(theme.foreground)

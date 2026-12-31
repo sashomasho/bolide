@@ -602,7 +602,7 @@ impl ThreadView {
             }
         }
         for (fx, f) in loaded.filtered.iter().enumerate() {
-            out.push(Self::render_filtered_part(ix, fx, f, cx));
+            out.push(Self::render_filtered_part(ix, fx, f, view, cx));
         }
         if !loaded.attachments.is_empty() {
             let thumbs = match &loaded.thumbs {

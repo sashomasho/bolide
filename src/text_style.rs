@@ -37,12 +37,17 @@ fn monospace(cx: &App) -> SharedString {
         .unwrap_or_else(|| cx.theme().mono_font_family.clone())
 }
 
+/// The selected text, as it is to be copied. None if nothing is selected.
+pub fn selected_text(window: &mut Window, cx: &mut App) -> Option<String> {
+    let text = as_written(&TextSelection::selected_text(window, cx));
+    (!text.trim().is_empty()).then_some(text)
+}
+
 /// Copy the selected text. False if nothing is selected.
 pub fn copy_selection(window: &mut Window, cx: &mut App) -> bool {
-    let text = as_written(&TextSelection::selected_text(window, cx));
-    if text.trim().is_empty() {
+    let Some(text) = selected_text(window, cx) else {
         return false;
-    }
+    };
     cx.write_to_clipboard(ClipboardItem::new_string(text));
     true
 }

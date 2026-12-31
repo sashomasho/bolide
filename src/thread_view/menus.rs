@@ -4,6 +4,7 @@ use crate::keymap;
 use crate::links;
 use crate::mail::notmuch_db::from_sender_query;
 use crate::menu::{self, MenuItem, MenuRequest, MenuRun};
+use crate::text_style::selected_text;
 
 use super::message_card::{CONVERTED_ICON, HTML_ICON, TEXT_ICON};
 use super::*;
@@ -381,6 +382,38 @@ impl ThreadView {
             header: Some(header),
             items: menu::tidy(items),
         }));
+    }
+
+    /// `text_box`, which shows selectable text, with a right-click menu to copy
+    /// what is selected. No menu when nothing is.
+    pub(super) fn with_copy_menu(text_box: Div, view: &Entity<Self>) -> Div {
+        let view = view.clone();
+        text_box.on_mouse_down(
+            MouseButton::Right,
+            move |event: &MouseDownEvent, window, cx| {
+                // Taken now: choosing the item may clear the selection.
+                let Some(text) = selected_text(window, cx) else {
+                    return;
+                };
+                cx.stop_propagation();
+                let request = MenuRequest {
+                    position: event.position,
+                    header: None,
+                    items: vec![MenuItem::Item {
+                        icon: "copy",
+                        label: "Copy".into(),
+                        shortcut: menu::shortcut(window, &Copy, None),
+                        enabled: true,
+                        run: MenuRun::new(move |_, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                        }),
+                    }],
+                };
+                view.update(cx, |_, cx| {
+                    cx.emit(ThreadViewEvent::OpenContextMenu(request));
+                });
+            },
+        )
     }
 
     /// The right-click menu of a link in an HTML message: open it, copy it

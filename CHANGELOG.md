@@ -5,6 +5,8 @@ All notable changes to Bolide are listed here. Versions follow
 
 ## [Unreleased]
 
+- right-click on selected text in a plain-text message, or in the header fields, to copy it
+
 ## [0.2.0] - 2026-12-31
 
 - tags without a `[tag-colors]` entry now get one of twelve evenly spaced hues instead of any hue,
